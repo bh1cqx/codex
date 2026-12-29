@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use crate::RemoteAppServerEndpoint;
 use crate::SessionArchiveCommandOptions;
+use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
+use crate::app_server_session::is_method_not_found;
 use crate::session_export_command::same_history_build;
 use crate::session_turn_command::open_saved_turns;
 use codex_app_server_client::TypedRequestError;
@@ -75,41 +77,7 @@ pub async fn session_worktree_directories(
         cwd.is_absolute(),
         "The session returned a non-absolute working directory."
     );
-    let handle = server.request_handle();
-    let request_id = server.next_request_id();
-    let result = if same_history_build(&server) {
-        handle
-            .request_typed::<ThreadLatestCommandCwdResponse>(
-                ClientRequest::ThreadLatestCommandCwd {
-                    request_id,
-                    params: ThreadLatestCommandCwdParams {
-                        thread_id: thread.id.clone(),
-                    },
-                },
-            )
-            .await
-            .map(|response| response.cwd.map(|cwd| cwd.to_path_buf()))
-    } else {
-        handle
-            .request_typed::<Page>(ClientRequest::ThreadTurnsList {
-                request_id,
-                params: ThreadTurnsListParams {
-                    thread_id: thread.id.clone(),
-                    cursor: None,
-                    limit: Some(ThreadLatestCommandCwdParams::TURN_LIMIT),
-                    sort_direction: Some(SortDirection::Desc),
-                    items_view: Some(TurnItemsView::Full),
-                    defer_tool_output: false,
-                    defer_images: false,
-                    omit_audio_data: false,
-                    omit_errors: false,
-                    error_filter: None,
-                    started_at_range: None,
-                },
-            })
-            .await
-            .map(Page::latest_command)
-    };
+    let result = read_command_cwd(&mut server, &thread.id).await;
     let command = match result {
         Ok(cwd) => cwd,
         Err(TypedRequestError::Server { source, .. })
@@ -121,6 +89,49 @@ pub async fn session_worktree_directories(
         Err(error) => return Err(error).wrap_err("Could not read recent command directories."),
     };
     Ok((cwd.to_owned(), command))
+}
+
+async fn read_command_cwd(
+    server: &mut AppServerSession,
+    thread_id: &str,
+) -> Result<Option<PathBuf>, TypedRequestError> {
+    let handle = server.request_handle();
+    let matched = same_history_build(server);
+    if matched {
+        let result = handle
+            .request_typed::<ThreadLatestCommandCwdResponse>(
+                ClientRequest::ThreadLatestCommandCwd {
+                    request_id: server.next_request_id(),
+                    params: ThreadLatestCommandCwdParams {
+                        thread_id: thread_id.to_owned(),
+                    },
+                },
+            )
+            .await;
+        match result {
+            Err(error) if is_method_not_found(&error) => {}
+            other => return other.map(|response| response.cwd.map(|cwd| cwd.to_path_buf())),
+        }
+    }
+    handle
+        .request_typed::<Page>(ClientRequest::ThreadTurnsList {
+            request_id: server.next_request_id(),
+            params: ThreadTurnsListParams {
+                thread_id: thread_id.to_owned(),
+                cursor: None,
+                limit: Some(ThreadLatestCommandCwdParams::TURN_LIMIT),
+                sort_direction: Some(SortDirection::Desc),
+                items_view: Some(TurnItemsView::Full),
+                defer_tool_output: matched,
+                defer_images: matched,
+                omit_audio_data: matched,
+                omit_errors: false,
+                error_filter: None,
+                started_at_range: None,
+            },
+        })
+        .await
+        .map(Page::latest_command)
 }
 
 #[cfg(test)]

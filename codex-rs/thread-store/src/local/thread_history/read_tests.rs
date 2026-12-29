@@ -69,9 +69,13 @@ async fn latest_command_cwd_follows_visible_turn_and_item_order() {
         (child, "same", 9, "relative", "commandExecution"),
         (child, "new", 12, "relative", "commandExecution"),
     ] {
-        let id = format!("item-{ordinal}");
+        let id = if ordinal == 2 || ordinal == 8 {
+            "repeated-command".to_owned()
+        } else {
+            format!("item-{ordinal}")
+        };
         insert_item(db, owner, turn, &id, ordinal).await;
-        let value = serde_json::json!({"type":"commandExecution","id":id,"cwd":cwd});
+        let value = serde_json::json!({"type":"commandExecution","id":id,"cwd":cwd,"command":"pwd","status":"completed","commandActions":[]});
         sqlx::query("UPDATE thread_items SET item_json = ?, item_type = ? WHERE thread_id = ? AND item_id = ?")
             .bind(value.to_string()).bind(kind).bind(owner.to_string()).bind(&id).execute(db).await.unwrap();
     }
@@ -80,7 +84,7 @@ async fn latest_command_cwd_follows_visible_turn_and_item_order() {
         store.latest_command_cwd(child, 2).await.unwrap(),
         Some(continued)
     );
-    sqlx::query("DELETE FROM thread_items WHERE thread_id = ? AND item_id = 'item-8'")
+    sqlx::query("DELETE FROM thread_items WHERE thread_id = ? AND item_id = 'repeated-command'")
         .bind(child.to_string())
         .execute(db)
         .await

@@ -284,28 +284,45 @@ impl LocalThreadStore {
         if page.rows.is_empty() {
             return Ok(None);
         }
+        let ranks: HashMap<_, _> = page
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(rank, turn)| (turn.turn_id.as_str(), rank))
+            .collect();
         let lineage = walk.finish().await?;
         let mut db = pool.begin().await?;
-        for turn in &page.rows {
-            // A fork can continue its parent's turn. Check the child segment first.
-            for segment in lineage.segments().iter().rev() {
-                let mut query = selected_turn_items(
-                    "SELECT item_json -> '$.cwd'",
-                    segment,
-                    std::iter::once(turn.turn_id.as_str()),
-                )?;
-                query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution')) ORDER BY rollout_ordinal DESC");
-                let mut rows = query.build_query_scalar::<String>().fetch(&mut *db);
-                while let Some(value) = rows.try_next().await? {
-                    let cwd: String =
-                        serde_json::from_str(&value).map_err(super::thread_history_error)?;
-                    if Path::new(&cwd).is_absolute() {
-                        return Ok(Some(cwd));
+        let mut best = page.rows.len();
+        let mut cwd = None;
+        // Newer segments take precedence within a turn continued across a fork.
+        for segment in lineage.segments().iter().rev() {
+            if best == 0 {
+                break;
+            }
+            let mut query = selected_turn_items(
+                "SELECT turn_id, item_json -> '$.cwd'",
+                segment,
+                page.rows[..best].iter().map(|turn| turn.turn_id.as_str()),
+            )?;
+            query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution')) ORDER BY turn_id, rollout_ordinal DESC");
+            let mut rows = query.build_query_as::<(String, String)>().fetch(&mut *db);
+            while let Some((turn, raw)) = rows.try_next().await? {
+                let rank = ranks[turn.as_str()];
+                if rank < best {
+                    let path: String =
+                        serde_json::from_str(&raw).map_err(super::thread_history_error)?;
+                    if Path::new(&path).is_absolute() {
+                        best = rank;
+                        cwd = Some(path);
+                        if rank == 0 {
+                            break;
+                        }
                     }
                 }
             }
         }
-        Ok(None)
+        db.commit().await?;
+        Ok(cwd)
     }
 
     /// Find the latest saved assistant excerpt within the visible rollout ranges.
