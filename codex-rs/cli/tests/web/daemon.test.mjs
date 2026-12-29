@@ -366,6 +366,37 @@ const projectRow = (n, time = n, fields = {}) =>
     ...fields,
   });
 
+test("a saved catalog preview can use the selected session's complete opening turn", async t => {
+  for (const [itemsView, changed, expectedReads] of [["full", false, 0], ["notLoaded", false, 1], ["full", true, 1]]) {
+    const root = projectRow(820), visible = new Set(), reads = [];
+    const latest = { ...turn("latest", [user("question", "Actual prompt"), assistant("answer", "Actual reply")]), itemsView };
+    const {client, peer} = await fixture(t, (p, q) => {
+      if (q.method === "thread/list") p.respond(q, page(!q.params.sectionId && !q.params.sourceKinds?.length ? [root] : []));
+      else if (q.method === "thread/resume") p.respond(q, { thread:root, initialTurnsPage:page([latest]) });
+      else if (q.method === "thread/turns/list") { reads.push(q); p.respond(q, page([latest])); }
+      else if (q.method === "thread/items/list") p.respond(q, page(latest.items.toReversed().map(item => ({item}))));
+      else return false;
+      return true;
+    }, {visiblePreviewIds:visible});
+    await until(() => client.catalogSessionById(root.id));
+    await client.openThread(root.id);
+    if (changed) peer.notify("thread/reverted", { threadId:root.id });
+    client.loadVisiblePreviews();
+    if (expectedReads) {
+      await setImmediate();
+      assert.equal(reads.length, 0);
+      visible.add(root.id);
+      client.loadVisiblePreviews();
+    }
+    await until(() => client.catalogRow(root.id)?.lastMessage === "Actual reply");
+    assert.equal(client.catalogRow(root.id).latestPrompt, "Actual prompt");
+    assert.equal(reads.length, expectedReads);
+    visible.add(root.id);
+    peer.notify("thread/reverted", { threadId:root.id });
+    await until(() => reads.length > expectedReads);
+  }
+});
+
 test("metadata notifications only replace catalog rows when a displayed field changes", async (t) => {
   const entry = projectRow(1);
   const { client, peer } = await fixture(t, (p, q) => {

@@ -159,6 +159,7 @@ const CATALOG_PAGE_TTL_MS = 60_000;
 const METADATA_READ_CONCURRENCY = 8;
 export const THREAD_LIST_ID_LIMIT = 100;
 const PREVIEW_WORKERS = 3;
+const CATALOG_ITEM_PAGE_SIZE = 16;
 // Keep at most one suspended row for each worker.
 const MAX_PREVIEW_SCANS = PREVIEW_WORKERS * 2;
 export const RECENT_DIRECTORY_LIMIT = 8;
@@ -2925,6 +2926,7 @@ export function createAgentClient({
   let acceptsSearchTurn = true;
   let legacySearchUnavailable = false;
   const previewQueue = new Map();
+  let openingPreview;
   const previewChildren = new Map();
   const pendingChildPreviews = new Set();
   let visiblePreviewFamily, childPreviewParent, preferChildPreview = true;
@@ -3615,7 +3617,7 @@ export function createAgentClient({
     return {
       threadId,
       turnId,
-      limit: 16,
+      limit: CATALOG_ITEM_PAGE_SIZE,
       sortDirection: "desc",
       cursor,
       deferOutput: { commandExecution: true, mcpToolCall: true },
@@ -3681,6 +3683,13 @@ export function createAgentClient({
     return current;
   }
 
+  function selectedPreviewTurn(row) {
+    if (openingPreview && row?.id === openingPreview.id && hasCatalogMembership(row.id) &&
+        subscription === row.id && hasLoadedHistory(row.id) && state.turns.at(-1) === openingPreview.turn &&
+        openingPreview.version === version(row))
+      return openingPreview.turn;
+  }
+
   async function latestExchange(row, current, job, read, includeFirstItems = false) {
     const legacy = row.historyMode === "legacy";
     // Legacy rollouts support turn reads but do not have a paginated item index.
@@ -3696,6 +3705,12 @@ export function createAgentClient({
       (row.status.type === "idle" || row.status.type === "notLoaded") &&
       spawnedSessionParent(row) && row.id === exactSessionId(row.id);
     let firstPage = compact ? await readAgentPreview(row, current, read) : null;
+    // The first catalog refresh can use a complete turn just received by the selected writer.
+    const selectedTurn = selectedPreviewTurn(row);
+    if (selectedTurn) {
+      firstPage = { data: [selectedTurn], nextCursor: null };
+      openingPreview = null;
+    }
     const doneQuestions = () => !canAnswer || scan.complete;
     const complete = () =>
       doneQuestions() &&
@@ -3731,7 +3746,7 @@ export function createAgentClient({
         let cursor;
         do {
           if (!current()) return null;
-          const page = legacy
+          const page = legacy || turn === selectedTurn
             ? { data: turn.items.toReversed().map((item) => ({ item })) }
             : (!cursor && firstItems) || await read(
                 "thread/items/list", catalogItemPageParams(row.id, turn.id, cursor),
@@ -3743,7 +3758,7 @@ export function createAgentClient({
             turn.status === "inProgress" &&
             row.status.type === "active"
           ) {
-            for (const entry of page.data.slice(0, 16)) {
+            for (const entry of page.data.slice(0, CATALOG_ITEM_PAGE_SIZE)) {
               const item = entry.item,
                 started = entry.startedAtMs ?? item.startedAtMs;
               if (liveAtStart?.turn.id === turn.id && liveAtStart.finished.has(item.id)) continue;
@@ -3984,6 +3999,7 @@ export function createAgentClient({
   }
 
   function forgetPreviews() {
+    openingPreview = null;
     details.clear();
     liveCatalogTurns.clear();
     catalogPreviewUnsupported = false;
@@ -4140,6 +4156,7 @@ export function createAgentClient({
   }
 
   function invalidatePreview(id, history = false, reverted = false) {
+    if (openingPreview?.id === id) openingPreview = null;
     if (decisionCheck?.status === "checking") decisionCheck.dirty.add(id);
     if (
       decisionCheck?.checked.has(id) &&
@@ -4263,7 +4280,8 @@ export function createAgentClient({
       ) {
         const all = !visiblePreviewIds || scanAllPreviews || backgroundPreviews;
         first = previewQueue.values().next().value;
-        row = previewQueue.get(focusedPreviewId);
+        const selected = openingPreview && previewQueue.get(openingPreview.id);
+        row = previewQueue.get(focusedPreviewId) ?? (selectedPreviewTurn(selected) && selected);
         if (!row && !visibleOnly && preferChildPreview) child = nextChildPreview();
         if (!child && !row && (visibleOnly || preferFilteredPreview || !all)) {
           if (visiblePreviewIds?.size) {
@@ -8948,6 +8966,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    openingPreview = null;
     worktreeCommand = undefined;
     worktreeScopeChanged = false;
     state.openingMessage = null;
@@ -9236,6 +9255,12 @@ export function createAgentClient({
           rememberSavedPage(page, undefined);
           const recent = page.data.toReversed().map(safeTurn);
           state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent, legacySearchAnchors) : recent;
+          const latest = recent[0];
+          if (!singleThreadId && !sideStorage && !readOnlyNotice && history === INITIAL_HISTORY &&
+              thread.historyMode === "paginated" && thread.status?.type === "idle" && page.nextCursor === null &&
+              recent.length === 1 && latest.itemsView === "full" && latest.status === "completed" &&
+              Array.isArray(latest.items) && latest.items.length <= CATALOG_ITEM_PAGE_SIZE)
+            openingPreview = { id, version: version(thread), turn: latest };
           restoreWorktreeCommand(state.turns);
           loadedHistoryAccount = account;
           if (state.thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
