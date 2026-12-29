@@ -16,7 +16,11 @@ pub(super) async fn encode(
         return Ok(ThreadListCompressedResponse::Page(page));
     }
     tokio::task::spawn_blocking(move || {
-        if let Ok(bytes) = serde_json::to_vec(&page)
+        if page.data.iter().any(|row| {
+            let preview = row.preview.as_bytes();
+            let sample = &preview[..preview.len().min(2048)];
+            preview.len() >= 1024 && gzip(sample).is_some()
+        }) && let Ok(bytes) = serde_json::to_vec(&page)
             && bytes.len() < 128 << 20
             && let Some(encoded) = gzip(&bytes)
         {
