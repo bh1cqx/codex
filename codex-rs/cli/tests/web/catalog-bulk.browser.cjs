@@ -652,6 +652,10 @@ async function copyDirectory(browser, mobile) {
     const target = api.records.find((t) => t.id === b);
     target.cwd = cwd;
     target.name = title;
+    const unnamed = api.records.find((t) => t.id === d);
+    const promptTitle = "Review the quarterly report. ".repeat(14) + "Southern station";
+    unnamed.name = null;
+    unnamed.preview = promptTitle;
     delete api.records.find((t) => t.id === f).cwd;
     await api.setup(p);
     await p.addInitScript(mockClipboard);
@@ -710,6 +714,10 @@ async function copyDirectory(browser, mobile) {
     );
     await use(copy);
     assert.equal(await p.evaluate(() => window.copied), cwd);
+    await open(d);
+    assert.equal(await caption.textContent(), promptTitle);
+    assert.equal(await menu(p).getAttribute("aria-label"), `Actions for ${promptTitle}`);
+    await p.keyboard.press("Escape");
     await open(f);
     assert(await copy.isHidden());
     await p.keyboard.press("Escape");

@@ -5496,7 +5496,8 @@ const rowMenu = installRowMenu($("session-list"), {
     const text = row.querySelector(".row-title > bdi");
     if (!text) return;
     const label = text.parentElement;
-    const name = sessionById(row.dataset.threadId)?.name;
+    const name = row.closest(".session-entry")?.catalogSearch?.fullTitle ??
+      sessionById(row.dataset.threadId)?.name;
     if (
       name &&
       (text.textContent !== name ||
@@ -7313,6 +7314,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous &&
     previous.match === match &&
     previous.title === title &&
+    previous.fullTitle === search.fullTitle &&
     previous.titlePattern === search.titlePattern &&
     previous.branch === search.branch &&
     previous.preview === search.preview &&
@@ -9589,6 +9591,7 @@ function renderCatalog(calendarChanged = false) {
     const search = {
       match: rowMatch,
       title: titlePattern ? title : ccxBoot.catalogLabel(title),
+      fullTitle: title,
       titlePattern,
       preview: savedMatch === "title" && thread.preview,
       operation,
