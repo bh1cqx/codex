@@ -358,7 +358,7 @@ impl WebState {
                     .await
                     .ok_or("the restart check was interrupted")??;
             }
-            Ok(())
+            RestartVote::Ok(())
         };
         tokio::pin!(wait_for_votes);
         tokio::select! {
