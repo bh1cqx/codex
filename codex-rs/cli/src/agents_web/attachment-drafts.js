@@ -17,7 +17,7 @@ export function fileDataUrl(blob) {
 const fileDatabase = "ccx-draft-files";
 const maxStoredFiles = 64;
 const fileLifetime = 7 * 24 * 60 * 60 * 1000;
-let database, tabOwner;
+let database, tabOwner, storeBlobs = true;
 function tabFiles() {
   return tabOwner ??= Promise.resolve().then(() => {
     const previous = sessionStorage.getItem("ccx-draft-tab");
@@ -103,8 +103,13 @@ async function draftFile(key, action, bytes) {
         const count = store.count(), existing = store.getKey(key);
         existing.onsuccess = () => {
           if (count.result < maxStoredFiles || existing.result !== undefined) {
-            store.put({ bytes, expires: now + fileLifetime }, key);
-            value = true;
+            try {
+              store.put({ bytes, expires: now + fileLifetime }, key);
+              value = true;
+            } catch (error) {
+              reject(error);
+              tx.abort();
+            }
           }
         };
       };
@@ -178,8 +183,9 @@ export class TabAttachmentDrafts {
     const part = file.storedPart;
     let bytes;
     try { bytes = await this.#file(thread, file.id, "read"); } catch {}
-    if (bytes instanceof ArrayBuffer) {
-      file.part = { ...part, blob: new Blob([bytes], { type: "application/octet-stream" }) };
+    if (bytes instanceof ArrayBuffer) bytes = new Blob([bytes], { type: "application/octet-stream" });
+    if (bytes instanceof Blob) {
+      file.part = { ...part, blob: bytes };
     } else {
       let url;
       try { url = sessionStorage.getItem(this.scope + bodyKey(thread, file.id)); } catch {}
@@ -345,9 +351,19 @@ export class TabAttachmentDrafts {
           if (previous.get(file.id) === file) continue;
           const current = () => this.get(thread).includes(file) || this.retained(thread, file.id);
           this.#saving.add(file);
-          void file.part.blob.arrayBuffer().then(bytes => {
+          const write = async () => {
+            if (storeBlobs) {
+              try { return await this.#file(thread, file.id, "write", file.part.blob); }
+              catch (error) {
+                if (error?.name !== "DataCloneError" && error?.name !== "UnknownError") throw error;
+                // Some private browser profiles accept ArrayBuffers but reject Blobs.
+                storeBlobs = false;
+              }
+            }
+            const bytes = await file.part.blob.arrayBuffer();
             if (current()) return this.#file(thread, file.id, "write", bytes);
-          }).catch(() => false).then(async saved => {
+          };
+          void write().catch(() => false).then(async saved => {
             if (!current()) return;
             if (!saved) {
               const url = await fileDataUrl(file.part.blob);

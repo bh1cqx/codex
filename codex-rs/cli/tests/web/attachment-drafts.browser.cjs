@@ -582,10 +582,28 @@ async function draftFileRetention(browser) {
         files.set("thread-a", [file]);
         await changed;
       };
+      const put = IDBObjectStore.prototype.put, writes = [];
+      IDBObjectStore.prototype.put = function (value, key) {
+        writes.push(value.bytes instanceof Blob ? "blob" : "buffer");
+        return put.call(this, value, key);
+      };
       await update(body);
+      IDBObjectStore.prototype.put = put;
       const open = indexedDB.open("ccx-draft-files");
       const db = await new Promise(resolve => { open.onsuccess = () => resolve(open.result); });
       const refs = sessionStorage.getItem("owner-a:codex-attachments:thread-a");
+      const key = [sessionStorage.getItem("ccx-draft-tab"), "owner-a:", "thread-a", body.id];
+      let legacyRestored;
+      const written = db.transaction("files", "readwrite");
+      written.objectStore("files").put({ bytes: Uint8Array.of(0, 255).buffer, expires: Date.now() + 60_000 }, key);
+      await new Promise((resolve, reject) => {
+        written.oncomplete = resolve;
+        written.onabort = () => reject(written.error);
+      });
+      const ready = new Promise(resolve => { legacyRestored = resolve; });
+      const [legacyFile] = new TabAttachmentDrafts(legacyRestored, "owner-a:").get("thread-a");
+      await ready;
+      const legacy = [...new Uint8Array(await legacyFile.part.blob.arrayBuffer())];
       async function copy(scope, thread) {
         sessionStorage.setItem(scope + "codex-attachments:" + thread, refs);
         let ready;
@@ -609,9 +627,12 @@ async function draftFileRetention(browser) {
       const count = db.transaction("files").objectStore("files").count();
       const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
       db.close();
-      return { otherAccount, otherSession, filled, size };
+      return { writes, legacy, otherAccount, otherSession, filled, size };
     });
-    assert.deepEqual(result, { otherAccount: true, otherSession: true, filled: true, size: 64 });
+    const { writes, ...retained } = result;
+    assert(writes.length === 1 || writes.length === 2);
+    assert.deepEqual(writes, ["blob", "buffer"].slice(0, writes.length));
+    assert.deepEqual(retained, { legacy: [0, 255], otherAccount: true, otherSession: true, filled: true, size: 64 });
   } finally { await page.close(); }
 }
 async function readAttachmentReferences(browser) {
