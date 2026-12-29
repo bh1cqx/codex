@@ -15196,7 +15196,7 @@ function renderSessionContext() {
   panel.toggleAttribute("data-empty", isEmpty);
 }
 
-function renderHistory(changedThread) {
+function renderHistory(changedThread, deferFirstAlignment = false) {
   if (changedThread || !state.thread) answersOnly = false;
   $("full-history").hidden = !answersOnly;
   const liveTurn =
@@ -15673,12 +15673,8 @@ function renderHistory(changedThread) {
         build: () => renderRequest(r),
       })),
   );
-  if (firstPage && followingLatest) {
-    // Align the first page after the composer has its final size, before paint.
-    historyResize.unobserve(scroller);
-    historyResize.observe(scroller);
-    updateNewMessageNotice();
-  } else finishHistoryScroll(anchor, oldHeight);
+  if (firstPage && followingLatest && deferFirstAlignment) return true;
+  finishHistoryScroll(anchor, oldHeight);
 }
 function finishHistoryScroll(anchor, oldHeight) {
   if (followingLatest) alignHistoryBottom();
@@ -24578,11 +24574,12 @@ function render() {
       ? openingMessage ? "Latest saved reply · Opening conversation…" : "Opening conversation…"
       : "No messages yet.";
   setText(empty, emptyMessage);
+  let alignFirstPage;
   if (!$("diff-panel").open) {
     const reset = changedThread || disclosureThread !== id;
     renderChildAgents(reset);
     renderSessionContext();
-    renderHistory(reset);
+    alignFirstPage = renderHistory(reset, true);
     reconnectInputs.restore(state);
     restoreReadingPosition();
     followTurnLink();
@@ -24591,6 +24588,7 @@ function render() {
   renderQueue();
   composerState();
   syncModelTrial();
+  if (alignFirstPage && followingLatest) alignHistoryBottom();
   if (turnChangeAnchor && !followingLatest)
     restoreHistoryReadingAnchor(turnChangeAnchor);
   if (

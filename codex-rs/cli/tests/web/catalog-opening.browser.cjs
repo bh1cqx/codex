@@ -60,12 +60,22 @@ async function verify(browser, mode) {
         for (const callback of pending) previous.call(window, callback);
       };
     });
+    await page.locator("#messages").evaluate(messages => {
+      const observer = new MutationObserver(() => {
+        if (!messages.querySelector(".message.agent")) return;
+        observer.disconnect();
+        const h = document.getElementById("history");
+        window.firstTranscriptGap = h.scrollHeight - h.clientHeight - h.scrollTop;
+      });
+      observer.observe(messages, { childList: true, subtree: true });
+    });
     resume();
     await expect(page.locator("#messages")).toContainText(other);
     await expect(preview).toHaveText("");
     await expect(input).toHaveValue("A draft while opening");
     await expect(page.locator("#send")).toBeEnabled();
     const history = page.locator("#history");
+    assert(Math.abs(await page.evaluate(() => window.firstTranscriptGap)) <= 1);
     await expect.poll(() => history.evaluate(el => el.scrollTop > 0 &&
       Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1)).toBe(true);
     await page.evaluate(() => window.releaseOpeningFrames());
