@@ -4516,7 +4516,7 @@ struct BrowserTab {
     daemon_release: Option<(u32, u32, u32, bool)>,
     matching_daemon_build: bool,
     confirmed_agent_parent: Option<agent_parent::Relation>,
-    worktree_command: Option<current_worktree::Command>,
+    worktree_commands: current_worktree::Commands,
     worktree_page: Option<RequestId>,
     started_here: bool,
     resumed_here: bool,
@@ -4986,7 +4986,7 @@ impl BrowserTab {
     fn invalidate_selection(&mut self) {
         self.queue_previews.clear();
         self.worktree_page = None;
-        self.worktree_command = None;
+        self.worktree_commands = Default::default();
         self.contended_writer = None;
         self.statusline_lifetime = None;
         self.selection_generation += 1;
@@ -5188,7 +5188,7 @@ impl BrowserTab {
                             && p["sortDirection"] == "desc"
                             && p["itemsView"] == "full"
                     })
-                    && self.worktree_command.is_none() =>
+                    && self.worktree_commands.is_empty() =>
             {
                 self.worktree_page = Some(req.id.clone());
             }
@@ -5289,7 +5289,7 @@ impl BrowserTab {
         {
             if envelope.method == Some("thread/reverted") {
                 self.worktree_page = None;
-                self.worktree_command = None;
+                self.worktree_commands = Default::default();
             }
             self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
             if envelope.method != Some("thread/queue/changed") {
@@ -5374,9 +5374,10 @@ impl BrowserTab {
                 }
                 self.account_attached &= attached;
                 self.interactive_attachment = attached;
-                self.worktree_command = result
-                    .initial_turns_page
-                    .and_then(|raw| current_worktree::initial_command(raw.get(), &thread.id));
+                self.worktree_commands = current_worktree::initial_commands(
+                    result.initial_turns_page.map(|raw| raw.get()),
+                    &thread.id,
+                );
                 self.thread = Some(thread);
             } else if let Some(id) = &self.resume_selection {
                 if attached
@@ -5454,7 +5455,7 @@ impl BrowserTab {
                 };
             if environment_changed || cwd_changed {
                 self.worktree_page = None;
-                self.worktree_command = None;
+                self.worktree_commands = Default::default();
                 self.selection_generation += 1;
             }
             thread.side_settings.update(settings);

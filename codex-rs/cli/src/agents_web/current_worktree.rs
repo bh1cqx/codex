@@ -18,11 +18,37 @@ struct Request {
     item_id: Option<String>,
 }
 
-pub(super) struct Command {
+struct Command {
     thread_id: String,
     turn_id: String,
     id: String,
     cwd: PathBuf,
+    settled: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Commands {
+    page: Option<Command>,
+    live: Option<Command>,
+}
+
+impl Commands {
+    pub(super) fn is_empty(&self) -> bool {
+        self.page.is_none() && self.live.is_none()
+    }
+
+    fn directory(&self, thread: &str, turn: &str, item: &str, paginated: bool) -> Option<&Path> {
+        // A focus request for the settled page can cross the next live command.
+        let page = self
+            .page
+            .as_ref()
+            .filter(|cmd| self.live.is_none() || paginated && cmd.settled);
+        self.live
+            .iter()
+            .chain(page)
+            .find(|cmd| cmd.thread_id == thread && cmd.turn_id == turn && cmd.id == item)
+            .map(|cmd| cmd.cwd.as_path())
+    }
 }
 
 #[derive(Deserialize)]
@@ -34,7 +60,7 @@ struct HistoryItem {
 }
 
 impl HistoryItem {
-    fn command(self, thread: &str, turn: &str) -> Option<Command> {
+    fn command(self, thread: &str, turn: &str, settled: bool) -> Option<Command> {
         let cwd = self.cwd?;
         if self.kind != "commandExecution" || !cwd.is_absolute() {
             return None;
@@ -44,6 +70,7 @@ impl HistoryItem {
             turn_id: turn.into(),
             id: self.id?,
             cwd,
+            settled,
         })
     }
 }
@@ -58,6 +85,7 @@ struct Page {
 #[derive(Deserialize)]
 struct Turn {
     id: Option<String>,
+    status: Option<String>,
     #[serde(default)]
     items: Vec<HistoryItem>,
 }
@@ -66,10 +94,11 @@ impl Page {
     fn command(self, thread: &str) -> Option<Command> {
         self.data.into_iter().find_map(|turn| {
             let id = turn.id?;
+            let settled = turn.status.as_deref() == Some("completed");
             turn.items
                 .into_iter()
                 .rev()
-                .find_map(|item| item.command(thread, &id))
+                .find_map(|item| item.command(thread, &id, settled))
         })
     }
 }
@@ -105,16 +134,17 @@ impl Lookup {
             }
         };
         let lookup = if let Some((turn, item)) = hint {
-            match &tab.worktree_command {
-                Some(cmd)
-                    if cmd.thread_id == thread_id && cmd.turn_id == turn && cmd.id == item =>
-                {
-                    Self::Command(cmd.cwd.clone())
-                }
-                _ if thread.history_mode.as_deref() == Some("legacy") || thread.ephemeral => {
-                    Self::Session
-                }
-                _ => Self::Saved { turn, item },
+            let mode = thread.history_mode.as_deref();
+            let paginated = mode == Some("paginated") && !thread.ephemeral;
+            if let Some(dir) = tab
+                .worktree_commands
+                .directory(&thread_id, &turn, &item, paginated)
+            {
+                Self::Command(dir.to_owned())
+            } else if mode == Some("legacy") || thread.ephemeral {
+                Self::Session
+            } else {
+                Self::Saved { turn, item }
             }
         } else {
             Self::Session
@@ -168,16 +198,17 @@ fn may_contain_command(text: &str) -> bool {
     text.contains("commandExecution") || text.contains(r"\u")
 }
 
-pub(super) fn initial_command(text: &str, thread: &str) -> Option<Command> {
-    if !may_contain_command(text) {
-        return None;
-    }
-    serde_json::from_str::<Page>(text).ok()?.command(thread)
+pub(super) fn initial_commands(text: Option<&str>, thread: &str) -> Commands {
+    let page = text
+        .filter(|text| may_contain_command(text))
+        .and_then(|text| serde_json::from_str::<Page>(text).ok())
+        .and_then(|page| page.command(thread));
+    Commands { page, live: None }
 }
 
 pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
     if !tab.readable_selection
-        || (!started && tab.worktree_command.is_some())
+        || (!started && !tab.worktree_commands.is_empty())
         || !may_contain_command(text)
     {
         return;
@@ -193,9 +224,9 @@ pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
         return;
     };
     if tab.owns_readable_thread(&note.thread_id)
-        && let Some(command) = note.item.command(&note.thread_id, &note.turn_id)
+        && let Some(command) = note.item.command(&note.thread_id, &note.turn_id, false)
     {
-        tab.worktree_command = Some(command);
+        tab.worktree_commands.live = Some(command);
     }
 }
 
@@ -204,12 +235,12 @@ pub(super) fn observe_read_page(tab: &mut BrowserTab, text: &str) {
     struct Reply {
         result: Page,
     }
-    if tab.worktree_command.is_none()
+    if tab.worktree_commands.is_empty()
         && let Some(thread) = &tab.thread
         && tab.owns_readable_thread(&thread.id)
         && may_contain_command(text)
         && let Ok(reply) = serde_json::from_str::<Reply>(text)
     {
-        tab.worktree_command = reply.result.command(&thread.id);
+        tab.worktree_commands.page = reply.result.command(&thread.id);
     }
 }

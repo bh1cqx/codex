@@ -1857,7 +1857,7 @@ fn unsupported_worktree_history_does_not_block_session_attachment() -> anyhow::R
         }});
         assert!(forward_daemon(&reply.to_string(), &mut tab));
         assert!(tab.owns_readable_thread(&id));
-        assert!(tab.worktree_command.is_none());
+        assert!(tab.worktree_commands.is_empty());
     }
     Ok(())
 }
@@ -1885,7 +1885,7 @@ fn attached_session_reads_launch_settings_without_decoding_the_initial_page() ->
         &format!("{}0{}", "[".repeat(160), "]".repeat(160)),
     );
     assert!(forward_daemon(&wire, &mut tab));
-    assert!(tab.worktree_command.is_none());
+    assert!(tab.worktree_commands.is_empty());
     let thread = tab.thread.expect("the verified session was attached");
     assert_eq!(thread.id, parent);
     assert_eq!(
@@ -2989,6 +2989,57 @@ fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environmen
         ))
     ));
     Ok(())
+}
+
+#[test]
+fn worktree_focus_can_cross_a_new_command_after_a_settled_paginated_page() {
+    use current_worktree::Lookup;
+    for (mode, status, reusable) in [
+        ("paginated", "completed", true),
+        ("paginated", "inProgress", false),
+        ("legacy", "completed", false),
+        ("", "completed", false),
+    ] {
+        let mut tab = BrowserTab::default();
+        let params = json!({"threadId":"owner"});
+        client_message(
+            &json!({"id":1,"method":"thread/resume","params":params}).to_string(),
+            &mut tab,
+            "/fixture",
+        )
+        .unwrap();
+        forward_daemon(
+            &json!({"id":1,"result":{"thread":{"id":"owner","cwd":"/root","historyMode":mode},
+            "initialTurnsPage":{"data":[{"id":"saved","status":status,"items":[
+                {"type":"commandExecution","id":"cmd","cwd":"/old"}]}]}}})
+            .to_string(),
+            &mut tab,
+        );
+        forward_daemon(
+            r#"{"method":"item/started","params":{"threadId":"owner","turnId":"live","item":{"type":"commandExecution","id":"cmd","cwd":"/new"}}}"#,
+            &mut tab,
+        );
+        let hint = |turn| json!({"threadId":"owner","turnId":turn,"itemId":"cmd"});
+        let command = |tab: &BrowserTab, turn| {
+            let (_, lookup, _) = Lookup::parse(hint(turn), tab).unwrap();
+            if let Lookup::Command(path) = lookup {
+                Some(path)
+            } else {
+                None
+            }
+        };
+        assert_eq!(command(&tab, "live").as_deref(), Some(Path::new("/new")));
+        assert_eq!(
+            command(&tab, "saved").as_deref(),
+            reusable.then_some(Path::new("/old"))
+        );
+        assert_eq!(command(&tab, "another"), None);
+        forward_daemon(
+            r#"{"method":"thread/reverted","params":{"threadId":"owner"}}"#,
+            &mut tab,
+        );
+        assert_eq!(command(&tab, "saved"), None);
+    }
 }
 
 #[test]
