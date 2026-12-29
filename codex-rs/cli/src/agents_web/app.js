@@ -3268,8 +3268,14 @@ function updateWorktreeLabel(thread, refresh = false) {
   };
   worktreeVisit = visit;
   if (!same) worktreeLabel.hidden = true;
+  const requestedItem = hint?.itemId;
   client.currentWorktree().then(tree => {
     if (!currentWorktreeVisit(visit)) return;
+    if (tree?.source !== "command" && hint?.itemId !== requestedItem) {
+      visit.loading = false;
+      updateWorktreeLabel(thread, true);
+      return;
+    }
     const previous = visit.tree;
     visit.tree = previous && tree && previous.path === tree.path &&
       previous.branch === tree.branch && previous.source === tree.source ? previous : tree;

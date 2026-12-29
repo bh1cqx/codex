@@ -10,7 +10,7 @@ const cmd = (id, cwd) => ({ id, type: "commandExecution", cwd, command: "pwd", s
 async function check(browser, phone) {
   const page = await browser.newPage({ viewport: { width: phone ? 390 : 1280, height: 800 } });
   const reads = [];
-  let wire, held, race, busy, branch = null;
+  let wire, held, race, busy, latestCommand, branch = null;
   const initialPage = { data: [{ id: "now", items: [cmd("saved", root + "/src")], status: "inProgress" }], nextCursor: "older" };
   const status = page.locator("#session-worktree"), message = page.locator("#message");
   const row = id => page.locator(`.session-row[data-thread-id="${id}"]`);
@@ -32,7 +32,8 @@ async function check(browser, phone) {
         } else if (params.itemId === "hold") held = reply;
         else if (params.itemId?.startsWith("switch")) race = reply;
         else if (params.threadId === other) reply({ worktree: null });
-        else if (params.itemId && params.itemId !== "saved") reply({ worktree: { path: linked, branch, source: "command" } });
+        else if (params.itemId && params.itemId === latestCommand)
+          reply({ worktree: { path: params.itemId === "next-in-flight" ? twin : linked, branch, source: "command" } });
         else reply({ worktree: { path: root, branch: "main", source: "session" } });
       } else return false;
       return true;
@@ -49,7 +50,10 @@ async function check(browser, phone) {
     await expect(status).toHaveAttribute("title", "Worktree · " + root + " · main");
     await expect(page.locator("#thread-location")).toHaveText(root + "/src");
     await message.fill("Keep my draft");
-    const sendItem = (method, item) => notice(method, { threadId: parent, turnId: "now", item });
+    const sendItem = (method, item) => {
+      if (method === "item/started") latestCommand = item.id;
+      notice(method, { threadId: parent, turnId: "now", item });
+    };
     sendItem("item/started", cmd("hold", twin));
     await expect.poll(() => Boolean(held)).toBe(true);
     sendItem("item/started", cmd("go", linked));
@@ -88,6 +92,7 @@ async function check(browser, phone) {
     branch = "new-topic";
     notice("turn/completed", { threadId: parent, turn: { id: "now", items: [], status: "completed" } });
     await expect(status).toHaveText("Command worktree · " + linked + " · new-topic");
+    assert.deepEqual(reads.at(-1), { threadId: parent, turnId: "now", itemId: "same" });
     const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
     busy = true;
     await focus();
@@ -102,6 +107,16 @@ async function check(browser, phone) {
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
       configurable: true, value: { writeText: async value => { window.worktreeCopy = value; } },
     }));
+    sendItem("item/started", cmd("switch-in-flight", twin));
+    await expect.poll(() => Boolean(race)).toBe(true);
+    sendItem("item/started", cmd("next-in-flight", twin));
+    await expect(page.locator('[data-item-id="next-in-flight"]')).toBeAttached();
+    race({ worktree: { path: root, branch: "main", source: "session" } });
+    race = undefined;
+    await expect.poll(() => reads.at(-1)?.itemId).toBe("next-in-flight");
+    await expect(status).toHaveText("Command worktree · " + twin + " · new-topic");
+    sendItem("item/started", cmd("return", linked));
+    await expect(status).toHaveText("Command worktree · " + linked + " · new-topic");
     const beforeReport = reads.length;
     await openReport();
     await report.getByRole("button", { name: "Copy Command worktree", exact: true }).click();

@@ -1807,8 +1807,12 @@ export function createAgentClient({
 
   function rememberWorktreeCommand(turnId, command) {
     if (!turnId || !command?.id || typeof command.cwd !== "string" || !command.cwd) return;
-    if (worktreeCommand?.turnId !== turnId || worktreeCommand.cwd !== command.cwd)
+    if (worktreeCommand?.turnId === turnId && worktreeCommand.cwd === command.cwd) {
+      // Reuse the displayed checkout but refresh with the latest native command.
+      worktreeCommand.itemId = command.id;
+    } else {
       worktreeCommand = { turnId, itemId: command.id, cwd: command.cwd };
+    }
   }
 
   function restoreWorktreeCommand(turns) {
