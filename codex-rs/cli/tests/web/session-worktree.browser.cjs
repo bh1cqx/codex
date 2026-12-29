@@ -1,0 +1,89 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+
+const [parent, other] = [1, 2].map(n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0"));
+const root = "/work/repository", linked = "/work/sessions/topic", twin = "/work/archive/topic";
+const cmd = (id, cwd) => ({ id, type: "commandExecution", cwd, command: "pwd", status: "inProgress" });
+
+async function check(browser, phone) {
+  const page = await browser.newPage({ viewport: { width: phone ? 390 : 1280, height: 800 } });
+  const reads = [];
+  let wire, held, race;
+  const initialPage = { data: [{ id: "now", items: [cmd("saved", root + "/src")], status: "inProgress" }], nextCursor: "older" };
+  const status = page.locator("#session-worktree"), message = page.locator("#message");
+  const row = id => page.locator(`.session-row[data-thread-id="${id}"]`);
+  const notice = (method, params) => wire.send(JSON.stringify({ method, params }));
+  try {
+    await fixture([parent, other], ({ peer, method, params, id }) => {
+      wire = peer;
+      const reply = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "thread/read" || method === "thread/resume") {
+        reply({ thread: { id: params.threadId, cwd: root + "/src", name: "Worktree session",
+          status: { type: "idle" }, historyMode: "paginated" }, initialTurnsPage: initialPage });
+      } else if (method === "thread/turns/list" && params.cursor === "older") {
+        reply({ data: [{ id: "old", status: "completed", items: [cmd("old-item", twin)] }], nextCursor: null });
+      } else if (method === "web/worktree/current") {
+        reads.push(params);
+        if (params.itemId === "hold") held = reply;
+        else if (params.itemId === "switch") race = reply;
+        else if (params.threadId === other) reply({ worktree: null });
+        else if (params.itemId && params.itemId !== "saved") reply({ worktree: { path: linked, branch: null, source: "command" } });
+        else reply({ worktree: { path: root, branch: "main", source: "session" } });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    await row(parent).waitFor();
+    assert.deepEqual(reads, []);
+    await row(parent).click();
+    if (phone) await page.locator("#session-details-toggle").click();
+    await expect(status).toBeVisible();
+    await expect(status).toHaveText("Worktree · " + root + " · main");
+    await expect(page.locator('[data-item-id="old-item"]')).toBeAttached();
+    notice("item/completed", { threadId: parent, turnId: "old", item: { ...cmd("old-item", twin), status: "completed" } });
+    await expect(status).toHaveAttribute("title", "Worktree · " + root + " · main");
+    await expect(page.locator("#thread-location")).toHaveText(root + "/src");
+    await message.fill("Keep my draft");
+    const sendItem = (method, item) => notice(method, { threadId: parent, turnId: "now", item });
+    sendItem("item/started", cmd("hold", twin));
+    await expect.poll(() => Boolean(held)).toBe(true);
+    sendItem("item/started", cmd("go", linked));
+    await expect(status).toHaveText("Command worktree · " + linked + " · detached HEAD");
+    held({ worktree: { path: twin, branch: "other", source: "command" } });
+    sendItem("item/completed", { ...cmd("hold", twin), status: "completed" });
+    sendItem("item/started", cmd("same", linked));
+    notice("item/commandExecution/outputDelta", { threadId: parent, turnId: "now", itemId: "same", delta: "one" });
+    await expect(page.locator('[data-item-id="same"]')).toBeAttached();
+    await expect(status).toHaveText("Command worktree · " + linked + " · detached HEAD");
+    assert.deepEqual(reads, [
+      { threadId: parent, turnId: "now", itemId: "saved" }, { threadId: parent, turnId: "now", itemId: "hold" },
+      { threadId: parent, turnId: "now", itemId: "go" },
+    ]);
+    await expect(message).toHaveValue("Keep my draft");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const prefs = { colorScheme: "system", palette: "github", activityGroups: "auto" };
+    const profile = phone ? "mobileHeader" : "desktopHeader";
+    notice("web/preferences/changed", { ...prefs, [profile]: { directory: false } });
+    await expect(status).toBeHidden();
+    await expect(page.locator("#thread-location")).toBeHidden();
+    sendItem("item/started", cmd("switch", twin));
+    await expect(page.locator('[data-item-id="switch"]')).toBeAttached();
+    assert.equal(race, undefined);
+    notice("web/preferences/changed", prefs);
+    await expect.poll(() => Boolean(race)).toBe(true);
+    if (phone) await page.locator("#back").click();
+    await row(other).click();
+    await expect.poll(() => reads.at(-1)?.threadId).toBe(other);
+    race({ worktree: { path: twin, branch: "other", source: "command" } });
+    await expect(status).toBeHidden();
+  } finally {
+    await page.close();
+  }
+}
+(async () => {
+  const engine = process.argv.includes("--webkit") ? webkit : chromium;
+  const browser = await engine.launch();
+  try { for (const phone of [false, true]) await check(browser, phone); }
+  finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

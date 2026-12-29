@@ -545,6 +545,8 @@ In a writable session, choose **Session actions (…) → Create goal** and ente
 
 Choose **Goal → Edit budget** to change an existing goal’s total allowance. The form shows how many tokens the goal has already used and how many the new total leaves. **Save budget** updates the allowance. If a goal has exhausted its budget, enter a total above its usage and choose **Save and resume** to continue the same goal. You can clear the field and save to restore the session default.
 
+The session header shows the Git worktree path and branch when CCX can identify the checkout. **Command worktree** identifies a different checkout used by the latest observed command. The working directory stays visible alongside it. A detached checkout shows **detached HEAD**. The **Working directory** header preference controls both fields.
+
 On a phone, the session title and rename pencil share the top bar. Tap **Details** to see the full title, working directory, model, effort, context usage and **Permissions**. Tap it again to give the space back to the conversation. An amber open padlock on the closed **Details** button means Full Access is enabled. On desktop these details are visible in the header.
 
 Use **Permissions** to see or change the session’s permission mode. The shared daemon supplies the available profiles and enforces any restrictions. Choosing **Full Access** asks for confirmation. Changes apply to subsequent turns and appear in other clients attached to the session.

@@ -373,6 +373,7 @@ const draftScope = installDraftScope(
   (key, value) => attachmentDrafts.saveValue(key, value),
   () => {
     accountResetting = true;
+    clearWorktreeLabel();
     workspaceTerminal.reset({ restoreFocus: false });
     client.close();
     try {
@@ -485,6 +486,7 @@ const client = createAgentClient({
     return "";
   },
   beforeDisconnect(current) {
+    clearWorktreeLabel();
     disconnectedCatalogRows = current.threads;
     clearOpeningCatalog();
     filePreviewConnected = false;
@@ -3232,6 +3234,33 @@ document.addEventListener("click", followFileLink);
 document.addEventListener("auxclick", followFileLink);
 
 let worktreeLinks;
+const worktreeLabel = $("session-worktree");
+let worktreeVisit;
+function clearWorktreeLabel() {
+  if (!worktreeVisit) return;
+  worktreeVisit = undefined;
+  worktreeLabel.hidden = true;
+}
+function updateWorktreeLabel(thread) {
+  if (!lastHeaderProfile?.directory || !thread || thread.id !== state.selectedId ||
+      state.connection !== "connected" || state.loadingThread || state.sessionUnavailable)
+    return clearWorktreeLabel();
+  const hint = client.worktreeCommand;
+  if (worktreeVisit?.current() && worktreeVisit.cwd === thread.cwd &&
+      (worktreeVisit.hint === hint || worktreeVisit.unsupported)) return;
+  const visit = worktreeVisit = { current: client.sessionVisit(thread.id), cwd: thread.cwd, hint };
+  worktreeLabel.hidden = true;
+  client.currentWorktree().then(tree => {
+    if (worktreeVisit !== visit || !visit.current() || client.worktreeCommand !== hint ||
+        state.thread?.cwd !== visit.cwd || state.loadingThread || state.sessionUnavailable ||
+        accountResetting || draftScope.pending || !tree) return;
+    const label = tree.source === "command" ? "Command worktree" : "Worktree";
+    const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
+    setText(worktreeLabel, text);
+    setTitle(worktreeLabel, text);
+    worktreeLabel.hidden = false;
+  }).catch(error => { visit.unsupported = error.code === -32601; });
+}
 const WORKTREE_DISCOVERY_INTERVAL_MS = 3000;
 function syncWorktreeOwner() {
   if (!worktreeLinks) return;
@@ -16415,7 +16444,7 @@ const headerFields = [
   },
   { key: "connection", name: "Connection", node: $("connection") },
   { key: "status", name: "Session status", node: $("thread-status") },
-  { key: "directory", name: "Working directory", node: $("thread-location") },
+  { key: "directory", name: "Working directory", node: $("session-location") },
   { key: "model", name: "Model", node: $("session-model") },
   { key: "effort", name: "Reasoning effort", node: $("session-effort") },
   {
@@ -24024,6 +24053,7 @@ function render() {
   showDaemonDrain();
   showRestartStatus();
   if (draftScope.pending) {
+    clearWorktreeLabel();
     $("connection").dataset.state = state.connection;
     return;
   }
@@ -24232,6 +24262,7 @@ function render() {
   }
   renderGoal();
   if (!detail) {
+    clearWorktreeLabel();
     stopPinnedPrompt();
     if (savedChildren) renderChildAgents(true);
     setTabTitle("Agents");
@@ -24260,6 +24291,7 @@ function render() {
     directory.textContent = cwd;
     directory.title = cwd;
   }
+  updateWorktreeLabel(state.thread);
   renderRuntime(thread);
   renderPermissions();
   const statusSlot = $("thread-status");

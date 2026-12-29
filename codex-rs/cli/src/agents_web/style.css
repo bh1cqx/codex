@@ -2920,7 +2920,7 @@ kbd {
   flex-wrap: wrap;
   gap: 1px 14px;
 }
-.session-info .thread-location {
+#session-location {
   flex: 1 1 8rem;
   min-width: 0;
 }

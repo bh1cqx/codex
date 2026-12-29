@@ -1795,6 +1795,21 @@ export function createAgentClient({
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
+  let worktreeCommand;
+
+  function rememberWorktreeCommand(turns, reset = false) {
+    if (reset) worktreeCommand = undefined;
+    // Item order survives output updates and out-of-order completions.
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const turn = turns[i];
+      const command = turn.items?.findLast(item =>
+        item.type === "commandExecution" && item.id && typeof item.cwd === "string" && item.cwd);
+      if (!command || !turn.id) continue;
+      if (worktreeCommand?.turnId !== turn.id || worktreeCommand.cwd !== command.cwd)
+        worktreeCommand = { turnId: turn.id, itemId: command.id, cwd: command.cwd };
+      return;
+    }
+  }
   const pending = new Map();
   let savedSearchVisit, savedSearchRenames, savedFinder, childAgentVisit;
   let visible = THREAD_PAGE;
@@ -8887,6 +8902,7 @@ export function createAgentClient({
   }
 
   function clearThread() {
+    worktreeCommand = undefined;
     state.openingMessage = null;
     stopWriterRetry();
     legacySearchAnchors.clear();
@@ -9173,6 +9189,7 @@ export function createAgentClient({
           rememberSavedPage(page, undefined);
           const recent = page.data.toReversed().map(safeTurn);
           state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent, legacySearchAnchors) : recent;
+          rememberWorktreeCommand(state.turns, true);
           loadedHistoryAccount = account;
           if (state.thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.activeTurnId = readOnlyNotice
@@ -9675,6 +9692,7 @@ export function createAgentClient({
               else snapshot[i] = mergeSavedTurn(snapshot[i], live);
             }
             state.turns = state.thread?.historyMode === "legacy" ? markLegacyAttempts(snapshot, legacySearchAnchors) : snapshot;
+            rememberWorktreeCommand(state.turns, true);
             olderCursor = page.nextCursor;
             state.hasOlderTurns = Boolean(olderCursor);
             changed();
@@ -12487,6 +12505,8 @@ export function createAgentClient({
       } else {
         state.turns = replaceById(state.turns, mergeSavedTurn(prior, turn));
       }
+      if (turn.items?.length && state.turns.at(-1)?.id === turn.id)
+        rememberWorktreeCommand([state.turns.at(-1)]);
       if (state.historyTurn?.id === turn.id) {
         const anchor = searchTurnCursor(state.historyTurn);
         if (anchor && state.historyTurn[legacyAttempt] !== anchor)
@@ -12592,6 +12612,9 @@ export function createAgentClient({
         executingToolByItems.set(items, commandOutput && latest === previous ? item : latest);
       }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
+      if (item.type === "commandExecution" && (method === "item/started" || method === "item/completed") &&
+          (turnIndex === -1 || turnIndex === before.length - 1))
+        rememberWorktreeCommand([state.turns.at(-1)]);
       if (
         typeof p.delta === "string" && p.delta && turn === before.at(-1) &&
         turn.id === state.activeTurnId && turn.status === "inProgress" &&
@@ -13768,6 +13791,15 @@ export function createAgentClient({
           "The daemon returned an invalid background command list.",
         );
       return result;
+    },
+    get worktreeCommand() { return worktreeCommand; },
+    async currentWorktree() {
+      const params = worktreeCommand ? { turnId: worktreeCommand.turnId, itemId: worktreeCommand.itemId } : {};
+      const { worktree } = await worktreeRequest("web/worktree/current", params);
+      if (typeof worktree?.path === "string" && worktree.path &&
+          (worktree.branch === null || typeof worktree.branch === "string") &&
+          (worktree.source === "session" || worktree.source === "command")) return worktree;
+      return null;
     },
     async listWorktrees() {
       const { worktrees } = await worktreeRequest("web/worktree/list");
