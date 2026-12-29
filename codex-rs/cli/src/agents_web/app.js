@@ -18441,10 +18441,13 @@ function addFiles(files, replacementId) {
     replacementId &&
     old.find((file) => file.id === replacementId && file.missingInput);
   if (replacementId && !replacement) return;
-  const oversized = files.find((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
-  if (oversized) {
-    showError(`“${oversized.name}” exceeds the 16 MiB encoded upload limit. Choose a file smaller than 12 MiB.`);
-    return;
+  const oversized = files.filter((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
+  if (oversized.length) {
+    const rejected = new Set(oversized);
+    files = files.filter((file) => !rejected.has(file));
+    const names = oversized.map((file) => `“${file.name}”`).join(", ");
+    showError(`Skipped ${names}. Each file must fit in a 16 MiB encoded upload.`);
+    if (!files.length) return;
   }
   const batch = files.map((file) => ({ id: crypto.randomUUID(), name: file.name, size: 0 }));
   const next = replacement

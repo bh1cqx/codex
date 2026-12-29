@@ -380,7 +380,13 @@ async function verifyFileUploads(browser) {
     const ready = () => page.waitForFunction(() => !document.getElementById("send").disabled);
     await page.getByRole("button", { name: "Attach files" }).waitFor();
     assert.equal(await picker.getAttribute("accept"), null);
-    await picker.setInputFiles(word);
+    const oversized = { name: "Large archive.zip", mimeType: "application/zip", buffer: Buffer.alloc(12 * 1024 * 1024) };
+    await picker.setInputFiles([oversized, word]);
+    await page.locator("#notice").getByText(/Large archive\.zip/).waitFor();
+    await attachments.getByText(name, { exact: true }).waitFor({ timeout: 3000 });
+    assert.deepEqual(await attachments.locator(".attachment-name").allTextContents(), [name]);
+    await picker.setInputFiles(oversized);
+    assert.deepEqual(await attachments.locator(".attachment-name").allTextContents(), [name]);
     await ready();
     await page.reload();
     await attachments.getByText(name, { exact: true }).waitFor();
