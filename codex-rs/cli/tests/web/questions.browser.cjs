@@ -178,6 +178,7 @@ async function verify(browser, mobile) {
       },
       71,
     );
+    assert.equal(await messages.getByText("Where next?", { exact: true }).count(), 0);
     const form = p.locator("#requests form");
     await form.getByText("Question", { exact: true }).waitFor();
     await form
@@ -197,6 +198,20 @@ async function verify(browser, mobile) {
     const chosen = paired("Where next?");
     const secret = paired("Password?");
     await chosen.getByText("Submitted answer", { exact: true }).waitFor();
+    send("hook/completed", {
+      ...scope,
+      run: { id: "before-answer", eventName: "preToolUse", status: "failed", entries: [] },
+    });
+    send("item/completed", { ...scope, item: text("follow-on", "After the question.") });
+    await messages.getByText("After the question.", { exact: true }).waitFor();
+    const sequence = await messages.locator(
+      '[data-item-id="anchor"], [data-item-id="before-answer"], .transcript-question, [data-item-id="follow-on"]',
+    ).evaluateAll(nodes => nodes.map(node =>
+      node.dataset.itemId ?? node.querySelector(".question-prompt")?.textContent
+    ));
+    const anchor = sequence.indexOf("anchor");
+    assert.deepEqual(sequence.slice(anchor, anchor + 5),
+      ["anchor", "before-answer", "Where next?", "Password?", "follow-on"]);
     assert.equal(await chosen.locator(".question-answer").innerText(), "Left");
     assert.ok(selectedResponse);
     send("serverRequest/resolved", { threadId, requestId: 71 });

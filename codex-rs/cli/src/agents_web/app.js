@@ -12892,6 +12892,8 @@ function firstUnreadFor(threadId) {
 }
 let projectedHistory;
 const questionEntriesByItems = new WeakMap();
+const observationItemIds = new WeakMap();
+const questionsByTurn = new Map();
 const earlierAttemptViews = new WeakMap();
 const recordedTurnId = Symbol("recorded turn ID");
 function transcriptTurn(turn) {
@@ -15368,7 +15370,15 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
   renderedUnread = unreadKey;
   previousFirst = first;
   previousRequests = state.requests;
-  previousQuestions = state.observedQuestions;
+  if (previousQuestions !== state.observedQuestions) {
+    previousQuestions = state.observedQuestions;
+    questionsByTurn.clear();
+    for (const record of previousQuestions) {
+      if (record.status === "pending") continue;
+      if (!questionsByTurn.has(record.turnId)) questionsByTurn.set(record.turnId, []);
+      questionsByTurn.get(record.turnId).push(record);
+    }
+  }
   previousSubmittedQuestions = state.submittedQuestions;
   previousUnconfirmedQuestions = state.unconfirmedQuestions;
   previousQuestionAvailability = availability;
@@ -15439,22 +15449,29 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
       addActivityRun(entries, activities, groupMode);
       activities = [];
     }
+    const turnQuestions = questionsByTurn.get(turn.id);
+    const turnHooks = hooks.get(turn.id);
+    let itemIds;
+    if (turnQuestions || turnHooks) {
+      itemIds = observationItemIds.get(items);
+      if (!itemIds) {
+        itemIds = new Set(items.map(item => item.id));
+        observationItemIds.set(items, itemIds);
+      }
+    }
     const syncByAnchor = new Map();
     const hooksByAnchor = new Map();
-    for (const row of hooks.get(turn.id) || []) {
+    for (const row of turnHooks ?? []) {
       const after = row.activity.after;
       const anchor =
-        after === null || items.some((i) => i.id === after)
+        after === null || itemIds.has(after)
           ? after
           : (items.at(-1)?.id ?? null);
       if (!hooksByAnchor.has(anchor)) hooksByAnchor.set(anchor, []);
       hooksByAnchor.get(anchor).push(row);
     }
-    for (const record of state.observedQuestions) {
-      if (record.turnId !== turn.id || record.status === "pending") continue;
-      const after = items.some((item) => item.id === record.after)
-        ? record.after
-        : null;
+    for (const record of turnQuestions ?? []) {
+      const after = itemIds.has(record.after) ? record.after : null;
       if (!syncByAnchor.has(after)) syncByAnchor.set(after, []);
       syncByAnchor.get(after).push(record);
     }
