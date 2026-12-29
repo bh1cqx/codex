@@ -1598,11 +1598,18 @@ function canLinkTurn() {
       ["online", "offline"].includes(client.historyAvailability(thread.id)),
   );
 }
+const turnButtonTemplates = new Map();
 function turnIconButton(label, symbol, click) {
-  const action = button("", "turn-action", click);
-  action.title = label;
-  action.setAttribute("aria-label", label);
-  action.append(icon(symbol));
+  let template = turnButtonTemplates.get(symbol);
+  if (!template) {
+    template = button("", "turn-action");
+    template.title = label;
+    template.setAttribute("aria-label", label);
+    template.append(icon(symbol));
+    turnButtonTemplates.set(symbol, template);
+  }
+  const action = template.cloneNode(true);
+  action.onclick = click;
   return action;
 }
 

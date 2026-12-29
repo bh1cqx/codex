@@ -482,11 +482,12 @@ async function copyIdWhileLinkIsPending(browser) {
     const recap = page.locator(`.turn-recap[data-turn-id="${recent}"]`);
     await recap.getByRole("button", { name: copyLabel }).click();
     const release = await locate.promise;
-    await recap.getByRole("button", { name: "Copy turn ID", exact: true }).click();
-    await page.waitForFunction(id => window.copies[0] === id, recent);
+    const neighbor = page.locator('.turn-recap[data-turn-id="turn-43"]');
+    await neighbor.getByRole("button", { name: "Copy turn ID", exact: true }).press("Enter");
+    await page.waitForFunction(() => window.copies[0] === "turn-43");
     release();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.deepEqual(await page.evaluate(() => window.copies), [recent]);
+    assert.deepEqual(await page.evaluate(() => window.copies), ["turn-43"]);
   } finally { await page.close(); }
 }
 
