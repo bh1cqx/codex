@@ -350,8 +350,13 @@ impl LocalThreadStore {
                 .transpose()?
                 .unwrap_or(i64::MAX);
             // Keep the uncached text JSON-encoded so embedded NULs survive.
-            let latest = sqlx::query_as::<_, (bool, String)>(
-                r#"SELECT p.opening_reply IS NOT NULL, COALESCE(p.opening_reply, i.item_json -> '$.text')
+            let mut connection = pool.acquire().await?;
+            let rollout = segment.rollout_id().to_string();
+            let latest = sqlx::query_as::<_, (i64, bool, Option<i64>, String)>(
+                r#"SELECT i.rollout_ordinal, p.opening_reply IS NOT NULL,
+                          CASE WHEN p.opening_reply IS NULL AND octet_length(i.item_json) > 4096
+                               THEN (SELECT data_version FROM pragma_data_version) END,
+                          COALESCE(p.opening_reply, i.item_json -> '$.text')
                    FROM thread_items i INDEXED BY idx_thread_items_message_page
                    JOIN thread_turns t ON t.thread_id = i.thread_id AND t.turn_id = i.turn_id
                    LEFT JOIN thread_message_previews p
@@ -364,17 +369,26 @@ impl LocalThreadStore {
                      AND (p.opening_reply IS NOT NULL OR (i.item_json -> '$.text') <> '""')
                    ORDER BY i.rollout_ordinal DESC LIMIT 1"#,
             )
-            .bind(segment.rollout_id().to_string())
+            .bind(&rollout)
             .bind(start)
             .bind(end)
-            .fetch_optional(pool).await?;
-            if let Some((cached, value)) = latest {
+            .fetch_optional(&mut *connection).await?;
+            if let Some((ordinal, cached, version, value)) = latest {
                 if cached {
                     return Ok(Some(value));
                 }
-                return serde_json::from_str(&value)
-                    .map(|text| Some(ThreadLatestReplyResponse::excerpt(text)))
-                    .map_err(super::thread_history_error);
+                let text: String =
+                    serde_json::from_str(&value).map_err(super::thread_history_error)?;
+                let Some(excerpt) = ThreadLatestReplyResponse::truncated_excerpt(&text) else {
+                    return Ok(Some(text));
+                };
+                // Backfill only when the excerpt saves at least one SQLite page.
+                if let Some(version) = version
+                    && text.len().saturating_sub(excerpt.len()) >= 4096
+                {
+                    cache_opening_reply(connection, &rollout, ordinal, version, &excerpt).await;
+                }
+                return Ok(Some(excerpt));
             }
             depth += 1;
         }
@@ -438,6 +452,41 @@ impl LocalThreadStore {
         db.commit().await?;
         Ok(items)
     }
+}
+
+async fn cache_opening_reply(
+    mut connection: sqlx::pool::PoolConnection<Sqlite>,
+    rollout: &str,
+    ordinal: i64,
+    version: i64,
+    excerpt: &str,
+) {
+    // Keep the zero lock timeout local to this optional write.
+    connection.close_on_drop();
+    if sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut *connection)
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    // data_version is comparable only on the connection that read this item.
+    let _ = sqlx::query(
+        r#"INSERT INTO thread_message_previews (thread_id, turn_id, item_id, opening_reply)
+           SELECT thread_id, turn_id, item_id, ?4 FROM thread_items
+           WHERE thread_id = ?1 AND rollout_ordinal = ?2
+             AND (SELECT data_version FROM pragma_data_version) = ?3
+           ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE
+           SET opening_reply = excluded.opening_reply
+           WHERE thread_message_previews.opening_reply IS NULL"#,
+    )
+    .bind(rollout)
+    .bind(ordinal)
+    .bind(version)
+    .bind(excerpt)
+    .execute(&mut *connection)
+    .await;
 }
 
 async fn load_full_turn_items(

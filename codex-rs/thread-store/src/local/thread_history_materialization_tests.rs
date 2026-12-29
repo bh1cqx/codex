@@ -942,7 +942,7 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
 -> Result<(), Box<dyn std::error::Error>> {
     let home = TempDir::new()?;
     let (store, thread_id) = readable_projection_store(home.path()).await;
-    let text = format!("a\0{}", "🧵".repeat(4600));
+    let text = format!("a\0{}", "🧵".repeat(6000));
     let excerpt = codex_app_server_protocol::ThreadLatestReplyResponse::excerpt(text.clone());
     let mut item = agent_message("answer", MessagePhase::FinalAnswer);
     let TurnItem::AgentMessage(message) = &mut item else {
@@ -1012,13 +1012,26 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
     );
     let pool = store.thread_history_db().await?;
     let exists = "SELECT COUNT(*) FROM thread_message_previews WHERE thread_id=?";
-    let mut copied = pool.begin().await?;
-    let cached: String =
-        sqlx::query_scalar("SELECT opening_reply FROM thread_message_previews WHERE thread_id=?")
-            .bind(thread_id.to_string())
-            .fetch_one(&mut *copied)
-            .await?;
+    let opening = "SELECT opening_reply FROM thread_message_previews WHERE thread_id=?";
+    let cached: String = sqlx::query_scalar(opening)
+        .bind(thread_id.to_string())
+        .fetch_one(pool)
+        .await?;
     assert_eq!(cached, excerpt);
+    sqlx::query("UPDATE thread_message_previews SET opening_reply = NULL WHERE thread_id = ?")
+        .bind(thread_id.to_string())
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        store.latest_reply_excerpt(child).await?,
+        Some(excerpt.clone())
+    );
+    let mut copied = pool.begin().await?;
+    let restored: String = sqlx::query_scalar(opening)
+        .bind(thread_id.to_string())
+        .fetch_one(&mut *copied)
+        .await?;
+    assert_eq!(restored, excerpt);
     sqlx::query("INSERT OR REPLACE INTO thread_items SELECT * FROM thread_items WHERE thread_id=?")
         .bind(thread_id.to_string())
         .execute(&mut *copied)
@@ -1082,6 +1095,24 @@ async fn stored_message_previews_follow_writes_and_preserve_full_reads()
         0
     );
     deleted.rollback().await?;
+
+    let pool = rebuilt.thread_history_db().await?;
+    sqlx::query("DELETE FROM thread_message_previews WHERE thread_id = ?")
+        .bind(thread_id.to_string())
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        rebuilt.latest_reply_excerpt(thread_id).await?,
+        Some(cached.clone())
+    );
+    let row: (Option<String>, String) = sqlx::query_as(
+        "SELECT preview_json, opening_reply FROM thread_message_previews WHERE thread_id = ?",
+    )
+    .bind(thread_id.to_string())
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(row, (None, cached));
+    assert!(!read(&rebuilt, thread_id, true).await.1);
     Ok(())
 }
 

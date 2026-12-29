@@ -44,6 +44,40 @@ use crate::local::test_support::test_config;
 use crate::local::thread_history_materialization::materialize_to_sqlite;
 
 #[tokio::test]
+async fn opening_reply_cache_skips_changed_and_read_only_snapshots() -> sqlx::Result<()> {
+    let (_home, store, thread) = store_with_mode(ThreadHistoryMode::Paginated).await;
+    let db = history_db(&store).await;
+    insert_item(db, thread, "turn", "reply", 2).await;
+    let id = thread.to_string();
+    let count = "SELECT count(*) FROM thread_message_previews WHERE thread_id = ?";
+    for read_only in [false, true] {
+        let mut connection = db.acquire().await?;
+        let version = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut *connection)
+            .await?;
+        if read_only {
+            sqlx::query("PRAGMA query_only = ON")
+                .execute(&mut *connection)
+                .await?;
+        } else {
+            sqlx::query("UPDATE thread_items SET item_json = json_set(item_json, '$.text', 'changed') WHERE thread_id = ?")
+                .bind(&id)
+                .execute(db)
+                .await?;
+        }
+        cache_opening_reply(connection, &id, 2, version, "old excerpt").await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(count)
+                .bind(&id)
+                .fetch_one(db)
+                .await?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn latest_command_cwd_follows_visible_turn_and_item_order() {
     let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let parent = ThreadId::default();
