@@ -22,6 +22,10 @@ const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
 enum QueueResponse {
     Success,
+    Read {
+        json: bool,
+        wrong_id: bool,
+    },
     List {
         changed: bool,
         json: bool,
@@ -82,15 +86,23 @@ where
 
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
-    let method = if matches!(response, QueueResponse::List { .. }) {
-        "thread/queue/list"
-    } else {
-        "thread/queue/add"
+    let method = match response {
+        QueueResponse::Read { .. } => "thread/queue/read",
+        QueueResponse::List { .. } => "thread/queue/list",
+        _ => "thread/queue/add",
     };
     assert_eq!(request["method"], method);
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
+        QueueResponse::Read { wrong_id, .. } => {
+            assert_eq!(request["params"]["queuedSubmissionId"], "selected");
+            json!({"id":request["id"],"result":{"queuedSubmission":{
+                "id": if wrong_id { "unrelated" } else { "selected" },
+                "clientUserMessageId":"retry-selection",
+                "input":[{"type":"text","text":"  First\n\u{1b}[31mSecond\u{1b}[0m\n"},{"type":"image","url":"data:image/png;base64,aQ=="}]
+            }}})
+        }
         QueueResponse::List { .. } => json!({
             "id": request["id"], "result": {"nextCursor": "next", "data": [
                 {"id":"first", "clientUserMessageId":"one", "responsesapiClientMetadata":{"key":"value"}, "input":[
@@ -227,6 +239,33 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
         String::from_utf8(output.stdout)?,
         "first\tCheck notes. [Image]\nsecond\tFollow up.\n"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_reads_one_submission_without_flattening_its_text() -> Result<()> {
+    for (json, wrong_id) in [(false, false), (true, false), (false, true)] {
+        let (out, _) =
+            run_remote_queue_command(QueueResponse::Read { json, wrong_id }, None).await?;
+        if wrong_id {
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8(out.stderr)?.contains("different queued submission"));
+        } else if json {
+            assert!(out.status.success());
+            let row: Value = serde_json::from_slice(&out.stdout)?;
+            assert_eq!(row["id"], "selected");
+            assert_eq!(row["clientUserMessageId"], "retry-selection");
+            assert_eq!(row["input"][1]["url"], "data:image/png;base64,aQ==");
+            assert_eq!(
+                row["input"][0]["text"],
+                "  First\n\u{1b}[31mSecond\u{1b}[0m\n"
+            );
+        } else {
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8(out.stdout)?, "  First\nSecond\n[Image]\n");
+        }
+    }
     Ok(())
 }
 
@@ -408,8 +447,12 @@ async fn run_remote_queue_command(
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected);
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
-    let list = matches!(response, QueueResponse::List { .. });
-    let json = matches!(response, QueueResponse::List { json: true, .. });
+    let read = matches!(response, QueueResponse::Read { .. });
+    let list = read || matches!(response, QueueResponse::List { .. });
+    let json = matches!(
+        response,
+        QueueResponse::List { json: true, .. } | QueueResponse::Read { json: true, .. }
+    );
     let server_home = codex_home.path().to_path_buf();
     let receipt_path = codex_home.path().join("queue-receipt");
     let server = tokio::spawn(async move {
@@ -446,6 +489,9 @@ async fn run_remote_queue_command(
     }
     if list {
         command.arg("--list").args(json.then_some("--json"));
+        if read {
+            command.args(["--id", "selected"]);
+        }
     } else if let Some(text) = stdin {
         let file = codex_home.path().join("message.txt");
         std::fs::write(&file, text)?;

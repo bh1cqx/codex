@@ -1,6 +1,7 @@
 //! Queue user messages through a local or remote app server.
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup_saved_label;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -16,6 +17,8 @@ use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
+use codex_app_server_protocol::ThreadQueueReadParams;
+use codex_app_server_protocol::ThreadQueueReadResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadStatus;
@@ -168,14 +171,9 @@ pub async fn list_session_queue<T: PartialEq>(
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmission) -> T,
 ) -> Result<Vec<T>> {
-    list_queue_pages(target, options, async |server, params| {
-        let page = server
-            .request_handle()
-            .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
-                request_id: server.next_request_id(),
-                params,
-            })
-            .await?;
+    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    list_queue_pages(&mut server, thread_id, async |server, params| {
+        let page = queue_full_page(server, params).await?;
         Ok((
             page.data.into_iter().map(&mut project).collect(),
             page.next_cursor,
@@ -189,24 +187,13 @@ pub async fn list_session_queue_text<T: PartialEq>(
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmissionText) -> T,
 ) -> Result<Vec<T>> {
-    list_queue_pages(target, options, async |server, params| {
-        let handle = server.request_handle();
-        let request_id = server.next_request_id();
-        let page = if same_history_build(server) {
-            handle
-                .request_typed::<ThreadQueueListTextResponse>(ClientRequest::ThreadQueueListText {
-                    request_id,
-                    params,
-                })
-                .await?
+    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let compact = same_history_build(&server);
+    list_queue_pages(&mut server, thread_id, async |server, params| {
+        let page = if compact {
+            queue_text_page(server, params).await?
         } else {
-            handle
-                .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
-                    request_id,
-                    params,
-                })
-                .await?
-                .into()
+            queue_full_page(server, params).await?.into()
         };
         Ok((
             page.data.into_iter().map(&mut project).collect(),
@@ -216,9 +203,127 @@ pub async fn list_session_queue_text<T: PartialEq>(
     .await
 }
 
-async fn list_queue_pages<T: PartialEq>(
+async fn queue_text_page(
+    server: &mut AppServerSession,
+    params: ThreadQueueListParams,
+) -> Result<ThreadQueueListTextResponse, TypedRequestError> {
+    server
+        .request_handle()
+        .request_typed(ClientRequest::ThreadQueueListText {
+            request_id: server.next_request_id(),
+            params,
+        })
+        .await
+}
+
+async fn queue_full_page(
+    server: &mut AppServerSession,
+    params: ThreadQueueListParams,
+) -> Result<ThreadQueueListResponse, TypedRequestError> {
+    server
+        .request_handle()
+        .request_typed(ClientRequest::ThreadQueueList {
+            request_id: server.next_request_id(),
+            params,
+        })
+        .await
+}
+
+#[derive(PartialEq)]
+pub enum SessionQueueItem {
+    Full(QueuedSubmission),
+    Text(QueuedSubmissionText),
+}
+
+pub async fn read_session_queue_item(
+    target: &str,
+    id: &str,
+    options: SessionArchiveCommandOptions,
+    full: bool,
+) -> Result<SessionQueueItem> {
+    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let read = server
+        .request_handle()
+        .request_typed::<ThreadQueueReadResponse>(ClientRequest::ThreadQueueRead {
+            request_id: server.next_request_id(),
+            params: ThreadQueueReadParams {
+                thread_id: thread_id.to_string(),
+                queued_submission_id: id.to_owned(),
+            },
+        })
+        .await;
+    match read {
+        Ok(result) => {
+            let row = result.queued_submission;
+            ensure!(
+                row.id == id,
+                "The server returned a different queued submission."
+            );
+            return Ok(if full {
+                SessionQueueItem::Full(row)
+            } else {
+                SessionQueueItem::Text(row.into())
+            });
+        }
+        Err(error) if is_method_not_found(&error) => {}
+        Err(error) => return Err(error).wrap_err("failed to read queued submission"),
+    }
+    let mut compact = true;
+    let pages = list_queue_pages(&mut server, thread_id, async |server, params| {
+        if full {
+            let page = queue_full_page(server, params).await?;
+            Ok((
+                page.data
+                    .into_iter()
+                    .map(|row| (row.id == id).then_some(SessionQueueItem::Full(row)))
+                    .collect(),
+                page.next_cursor,
+            ))
+        } else {
+            let page = if compact {
+                match queue_text_page(server, params.clone()).await {
+                    Err(err) if is_method_not_found(&err) => {
+                        compact = false;
+                        queue_full_page(server, params).await?.into()
+                    }
+                    result => result?,
+                }
+            } else {
+                queue_full_page(server, params).await?.into()
+            };
+            Ok((
+                page.data
+                    .into_iter()
+                    .map(|row| (row.id == id).then_some(SessionQueueItem::Text(row)))
+                    .collect(),
+                page.next_cursor,
+            ))
+        }
+    })
+    .await?;
+    let mut matches = pages.into_iter().flatten();
+    let row = matches
+        .next()
+        .ok_or_else(|| eyre!("queued submission not found: {id}"))?;
+    ensure!(
+        matches.next().is_none(),
+        "The server returned the same queued submission more than once."
+    );
+    Ok(row)
+}
+
+async fn connect_queue_target(
     target: &str,
     options: SessionArchiveCommandOptions,
+) -> Result<(AppServerSession, ThreadId)> {
+    let (codex_home, mut server) = connect_queue_server(options).await?;
+    let thread_id = resolve_queue_target(&mut server, codex_home.as_path(), target).await?;
+    Ok((server, thread_id))
+}
+
+async fn list_queue_pages<T: PartialEq>(
+    app_server: &mut AppServerSession,
+    thread_id: ThreadId,
     mut fetch: impl AsyncFnMut(
         &mut AppServerSession,
         ThreadQueueListParams,
@@ -226,8 +331,6 @@ async fn list_queue_pages<T: PartialEq>(
 ) -> Result<Vec<T>> {
     const QUEUE_CHANGED: &str = "The queue changed while listing it. Try again.";
 
-    let (codex_home, mut app_server) = connect_queue_server(options).await?;
-    let thread_id = resolve_queue_target(&mut app_server, codex_home.as_path(), target).await?;
     let mut rows = Vec::new();
     let mut cursor = None;
     let mut seen = HashSet::new();
@@ -240,7 +343,7 @@ async fn list_queue_pages<T: PartialEq>(
             cursor: cursor.clone(),
             watch_during_drain: false,
         };
-        let (page, next_cursor) = match fetch(&mut app_server, params).await {
+        let (page, next_cursor) = match fetch(app_server, params).await {
             Err(error) if limit > 1 && error.is_response_too_large() => {
                 app_server.reconnect_after_oversized_page().await?;
                 limit /= 2;

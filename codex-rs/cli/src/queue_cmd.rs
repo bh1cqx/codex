@@ -10,12 +10,14 @@ use clap::Parser;
 use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
+use codex_app_server_protocol::QueuedSubmission;
 use codex_app_server_protocol::QueuedSubmissionText;
 use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
+use codex_utils_cli::sanitize_terminal_text;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
@@ -50,7 +52,11 @@ pub(crate) struct QueueCommand {
     #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     list: bool,
 
-    /// Print the queue as a JSON array with each submission ID, client message ID, and input.
+    /// Read one pending submission from --list by its queue ID. Plain output preserves line breaks.
+    #[arg(long, requires = "list", value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    id: Option<String>,
+
+    /// Print the queue as a JSON array, or the single submission object with --id.
     #[arg(long, requires = "list", conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     json: bool,
 
@@ -169,6 +175,7 @@ pub(crate) async fn run_queue_command(
         message,
         message_stdin: _,
         list,
+        id,
         json,
         client_message_id,
         resume,
@@ -196,14 +203,23 @@ pub(crate) async fn run_queue_command(
         explicit_remote_endpoint,
     };
     if list {
+        if let Some(id) = id {
+            let item = codex_tui::read_session_queue_item(&thread, &id, options, json)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let out = std::io::BufWriter::new(std::io::stdout().lock());
+            let result = match item {
+                codex_tui::SessionQueueItem::Full(row) => {
+                    write_json_line(out, &QueueEntry::from(row))
+                }
+                codex_tui::SessionQueueItem::Text(row) => write_queue_item(out, row),
+            };
+            return Ok(finish_output(result)?);
+        }
         if json {
-            let rows = codex_tui::list_session_queue(&thread, options, |row| QueueEntry {
-                id: row.id,
-                client_user_message_id: row.client_user_message_id,
-                input: row.input,
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let rows = codex_tui::list_session_queue(&thread, options, QueueEntry::from)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let out = std::io::BufWriter::new(std::io::stdout().lock());
             return Ok(finish_output(write_json_line(out, &rows))?);
         }
@@ -245,6 +261,32 @@ struct QueueEntry {
     id: String,
     client_user_message_id: String,
     input: Vec<UserInput>,
+}
+
+impl From<QueuedSubmission> for QueueEntry {
+    fn from(row: QueuedSubmission) -> Self {
+        Self {
+            id: row.id,
+            client_user_message_id: row.client_user_message_id,
+            input: row.input,
+        }
+    }
+}
+
+fn write_queue_item(mut out: impl Write, row: QueuedSubmissionText) -> std::io::Result<()> {
+    let mut needs_newline = true;
+    for (i, part) in row.parts.into_iter().enumerate() {
+        if i > 0 && needs_newline {
+            out.write_all(b"\n")?;
+        }
+        let text = sanitize_terminal_text(part.into());
+        out.write_all(text.as_bytes())?;
+        needs_newline = !text.ends_with('\n');
+    }
+    if needs_newline {
+        out.write_all(b"\n")?;
+    }
+    out.flush()
 }
 
 fn queue_line(row: QueuedSubmissionText) -> String {
