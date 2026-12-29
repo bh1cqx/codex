@@ -10652,7 +10652,7 @@ function assistantMarkdown(text, live = false, fileEnvironment, body) {
     tail,
     fileEnvironment,
   );
-  if (!live && source.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
+  if (!live && source?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
   if (body) updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
   else body = fresh;
   if (tail) {

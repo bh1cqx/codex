@@ -734,7 +734,7 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
                 { step: "Check empty input", status: "inProgress" },
               ],
             });
-            await page.locator("#context-plan-steps li").first().waitFor();
+            await page.locator('#messages [data-item-type="plan"] .plan-steps li').last().waitFor();
             all.push(
               ...(await renderedContrast(
                 page,
