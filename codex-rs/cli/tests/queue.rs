@@ -963,6 +963,23 @@ async fn remote_session_commands_with_workload_identity_use_server_auth() -> Res
             .args(["--remote", endpoint]);
         command
     };
+    for (args, expected) in [
+        (&["--ids", "--limit", "1"][..], completed.turn.id.as_str()),
+        (&["--export", "1"][..], message),
+    ] {
+        let output = remote_command()
+            .env(CODEX_THREAD_ID_ENV_VAR, &thread_id)
+            .args(["turns", "--oldest-first"])
+            .args(args)
+            .output()
+            .await?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8(output.stdout)?.contains(expected));
+    }
     let output = timeout(
         Duration::from_secs(30),
         remote_command().args(["delete", &thread_id]).output(),

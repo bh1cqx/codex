@@ -419,6 +419,8 @@ Run `ccx sessions --archived --oldest-first --limit 5` to list the five least re
 
 Run `ccx turns "Session name"` to list the 25 newest turn IDs, their status, start time in UTC, and duration in milliseconds. For example, `ccx turns "Session name" --status failed --limit 5` lists the five most recent failures. Use `--oldest-first` to reverse the order, `--all` for the full list, or repeat `--status` to include several outcomes. `--json` and `--jsonl` include both start and completion times in Unix seconds. Unknown times are null. Archived sessions and `--remote` work the same way as in `ccx export`.
 
+Inside a session shell, `ccx turns` uses the session UUID in `CODEX_THREAD_ID`. Run `ccx turns --export 1` to export that session’s newest turn.
+
 Use `ccx turns "Session name" --ids` to print one turn ID per line. The list keeps your filters, order, and limit. Each saved attempt gets a line, even when attempts share an ID. Add `--all` for every match. If an ID contains a line break or terminal control character, the command stops and keeps the lines already printed. Use `--ids --jsonl` to stream each exact ID as a JSON string, including IDs with embedded line breaks. Use `--ids --json` to print a string array after all requested pages succeed.
 
 Use `ccx turns "Session name" --count-by-status` to count completed, failed, interrupted and in-progress attempts. Each status gets a row, including zero counts. The default covers all matching attempts. Add `--limit 10` for the newest ten matches, or combine it with `--oldest-first` for the earliest ten. The usual status, time and duration filters apply before the limit. For scripts, `--json` writes an array of `status` and `count` records, and `--jsonl` writes one record per line.

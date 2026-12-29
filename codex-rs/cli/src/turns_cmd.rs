@@ -7,6 +7,7 @@ use crate::history_output::finish_output;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::sessions_cmd::TimeBound;
+use crate::sessions_cmd::current_session_default;
 use crate::sessions_cmd::parse_duration;
 use crate::sessions_cmd::parse_time_bound;
 use crate::sessions_cmd::single_line;
@@ -30,6 +31,7 @@ use std::time::SystemTime;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
+#[command(mut_arg("target", current_session_default))]
 pub(super) struct TurnsCommand {
     #[command(flatten)]
     pub(super) session: SessionArchiveCommand,
