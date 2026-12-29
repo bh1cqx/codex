@@ -32,8 +32,9 @@ use sha2::Digest;
 use sha2::Sha256;
 
 pub(super) fn current_session_default(arg: clap::Arg) -> clap::Arg {
-    let arg =
-        arg.help("Session UUID or exact name. Defaults to the current session inside a session shell.");
+    let arg = arg.help(
+        "Session UUID or exact name. Defaults to the current session inside a session shell.",
+    );
     if std::env::var(CODEX_THREAD_ID_ENV_VAR).is_ok_and(|id| ThreadId::from_string(&id).is_ok()) {
         arg.env(CODEX_THREAD_ID_ENV_VAR)
             .required(false)
