@@ -1060,7 +1060,9 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
     );
 
     let attachment = temp_dir.path().join("notes with spaces.bin");
-    std::fs::write(&attachment, b"\0\xff\n")?;
+    let bytes = b"\0\xff\n".repeat(20_000);
+    let bytes = &bytes[..bytes.len() - 1];
+    std::fs::write(&attachment, bytes)?;
     let files = [attachment];
     let queue_file = async |server: &mut AppServerSession| {
         run_session_queue_action_with_app_server(
@@ -1084,7 +1086,7 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
     let stored: std::path::PathBuf =
         serde_json::from_str(text.strip_prefix("Attached file ").expect("file reference"))?;
     assert!(stored.starts_with(config.codex_home.join("attachments")));
-    assert_eq!(std::fs::read(stored)?, b"\0\xff\n");
+    assert_eq!(std::fs::read(stored)?, bytes);
 
     let custom_thread_id = ThreadId::new();
     let custom_source = SessionSource::Custom("atlas".to_string());

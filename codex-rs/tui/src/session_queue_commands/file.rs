@@ -1,8 +1,8 @@
 //! Upload explicitly selected local files before adding their daemon paths to a queue.
 
 use super::AppServerSession;
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::write::EncoderWriter;
 use codex_app_server_client::AppServerPath;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ThreadQueueUploadFileParams;
@@ -15,6 +15,8 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
+use std::io;
+use std::io::BufReader;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -32,18 +34,20 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
         size <= limit as u64,
         "The attachment exceeds {limit} bytes."
     );
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
+    let size = size as usize;
+    let reader = file.take(limit as u64 + 1);
+    let mut reader = BufReader::with_capacity((size + 1).min(48 * 1024), reader);
+    let mut encoder = EncoderWriter::new(Vec::with_capacity(size.div_ceil(3) * 4), &STANDARD);
+    let read = io::copy(&mut reader, &mut encoder)
         .wrap_err_with(|| format!("Could not read attachment {}", path.display()))?;
     ensure!(
-        bytes.len() <= limit,
+        read <= limit as u64,
         "The attachment exceeds {limit} bytes."
     );
     Ok(ThreadQueueUploadFileParams {
         thread_id: thread_id.to_string(),
         name: name.to_owned(),
-        data_base64: STANDARD.encode(bytes),
+        data_base64: String::from_utf8(encoder.finish()?)?,
     })
 }
 
