@@ -240,6 +240,7 @@ function legacyDaemonVersion(agent) {
   if (!agent.includes("(")) return /\/([^/\s()]+)$/.exec(agent)?.[1];
 }
 
+const absoluteHostPath = /^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export function exactSessionId(text) {
   const id = typeof text === "string" ? text.trim() : "";
@@ -6012,7 +6013,7 @@ export function createAgentClient({
       !visibleThread(row) ||
       row.archived === true ||
       typeof row.cwd !== "string" ||
-      !/^(?:\/|[a-z]:[/\\]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(row.cwd)
+      !absoluteHostPath.test(row.cwd)
     )
       return null;
     return { id: row.id, cwd: row.cwd };
@@ -13719,7 +13720,7 @@ export function createAgentClient({
         threadId, name: part.name, dataBase64: part.url.slice(PROMPT_FILE_URL.length),
       });
       checkDelivery();
-      if (typeof path !== "string" || !path.startsWith("/"))
+      if (typeof path !== "string" || !absoluteHostPath.test(path))
         throw new Error(`CCX did not return a file path for “${part.name}”.`);
       parts[i] = { type: "text", text: "Attached file " + JSON.stringify(path), text_elements: [] };
     }

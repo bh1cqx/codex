@@ -6857,11 +6857,13 @@ test("delivers native image inputs for new turns, steering, and queued follow-up
 
 test("uploads prompt files on the selected thread and delivers their paths", async t => {
   const uploads = [], deliveries = [], prefix = "data:application/octet-stream;base64,";
+  const savedPath = (thread, name) => thread === sideParent
+    ? `C:\\attachments\\${name}` : `\\\\server\\share\\${name}`;
   const fallback = sideResponses();
   const { client } = await fixture(t, (peer, q) => {
     if (q.method === "web/promptAttachment/upload") {
       uploads.push(q.params);
-      peer.respond(q, { path: "/attachments/" + q.params.threadId + "/" + q.params.name });
+      peer.respond(q, { path: savedPath(q.params.threadId, q.params.name) });
     } else if (["turn/start", "turn/steer", "thread/queue/add"].includes(q.method)) {
       deliveries.push(q);
       peer.respond(q, {});
@@ -6871,7 +6873,7 @@ test("uploads prompt files on the selected thread and delivers their paths", asy
   const large = "A".repeat(9 * 1024 * 1024);
   const file = (name, data = "") => ({ type: "file", name, url: prefix + data });
   const pathInput = (thread, name) => ({
-    type: "text", text: "Attached file " + JSON.stringify("/attachments/" + thread + "/" + name), text_elements: [],
+    type: "text", text: "Attached file " + JSON.stringify(savedPath(thread, name)), text_elements: [],
   });
   await client.openThread(sideParent);
   await client.send("", [file("large one", large), file("large two", large)]);
