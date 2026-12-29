@@ -5158,6 +5158,9 @@ impl BrowserTab {
             && serde_json::from_str::<WithParams<ThreadReference>>(text)
                 .is_ok_and(|note| note.params.thread_id == thread.id)
         {
+            if envelope.method == Some("thread/reverted") {
+                self.worktree_command = None;
+            }
             self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
             if envelope.method != Some("thread/queue/changed") {
                 self.queue_turn_activity = self.queue_turn_activity.wrapping_add(1);

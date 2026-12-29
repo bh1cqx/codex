@@ -513,6 +513,18 @@ struct Checkouts {
     primary: PathBuf,
     roots: Vec<PathBuf>,
 }
+fn checkout_roots(cwd: &Path) -> Result<(PathBuf, PathBuf)> {
+    let mut current = cwd
+        .canonicalize()
+        .context("The session working directory is unavailable.")?;
+    let identity = codex_git_utils::repository_identity(&current)
+        .context("The session directory does not belong to a registered Git checkout.")?;
+    for _ in identity.relative_cwd.components() {
+        current.pop();
+    }
+    Ok((current, identity.primary_root.into_path_buf()))
+}
+
 fn discover(location: &Path) -> Result<Checkouts> {
     ensure!(
         location.is_absolute(),
@@ -523,16 +535,7 @@ fn discover(location: &Path) -> Result<Checkouts> {
     } else {
         location
     };
-    let here = dir
-        .canonicalize()
-        .context("The session working directory is unavailable.")?;
-    let id = codex_git_utils::repository_identity(&here)
-        .context("The session directory does not belong to a registered Git checkout.")?;
-    let mut current = here;
-    for _ in id.relative_cwd.components() {
-        current.pop();
-    }
-    let primary = id.primary_root.into_path_buf();
+    let (current, primary) = checkout_roots(dir)?;
     // Discover from the checkout root so a missing subdirectory in a sibling does not hide it.
     let roots = codex_git_utils::linked_worktree_cwds(&current)
         .context("Could not enumerate the repository's registered worktrees.")?;
@@ -577,13 +580,7 @@ fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>>
 pub(super) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
     let cwd = cwd.to_owned();
     let selected = tokio::task::spawn_blocking(move || {
-        let root = |path: &Path| {
-            let path = path.canonicalize().ok()?;
-            let id = codex_git_utils::repository_identity(&path)?;
-            path.ancestors()
-                .nth(id.relative_cwd.components().count())
-                .map(Path::to_owned)
-        };
+        let root = |path: &Path| checkout_roots(path).ok().map(|(current, _)| current);
         let session = root(&cwd);
         if let Some(command) = command.as_deref().filter(|p| *p != cwd)
             && let Some(path) = root(command)
@@ -597,17 +594,7 @@ pub(super) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serd
     let Some((path, source)) = selected else {
         return Ok(serde_json::json!({"worktree":null}));
     };
-    // symbolic-ref also returns the branch before its first commit.
-    let (status, output) = Git::new()?
-        .run(&path, &["symbolic-ref", "--quiet", "HEAD"], 4096)
-        .await?;
-    let branch = if status.success() {
-        std::str::from_utf8(&output)?
-            .trim_end_matches('\n')
-            .strip_prefix("refs/heads/")
-    } else if status.code() == Some(1) {
-        None
-    } else {
+    let Ok(branch) = Git::new()?.branch(&path).await else {
         return Ok(serde_json::json!({"worktree":null}));
     };
     Ok(serde_json::json!({"worktree":{"path":path,"branch":branch,"source":source}}))

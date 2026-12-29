@@ -2815,6 +2815,18 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         matches!(req(&mut tab,hint.clone()),Ok(Some(BrowserRequest::Worktree(_,_, WorktreeRead::Current(current_worktree::Lookup::Command(path))))) if path==Path::new("/linked"))
     );
     forward_daemon(
+        r#"{"method":"thread/reverted","params":{"threadId":"selected"}}"#,
+        &mut tab,
+    );
+    assert!(matches!(
+        req(&mut tab, hint.clone()),
+        Ok(Some(BrowserRequest::Worktree(
+            _,
+            _,
+            WorktreeRead::Current(current_worktree::Lookup::Saved { .. })
+        )))
+    ));
+    forward_daemon(
         r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"environments":[{"environmentId":"remote","cwd":"/project"}]}}}"#,
         &mut tab,
     );
