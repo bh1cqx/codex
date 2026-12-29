@@ -6,13 +6,16 @@ use crate::named_session_lookup::lookup_saved_label;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_export_command::same_history_build;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::QueuedSubmission;
+use codex_app_server_protocol::QueuedSubmissionText;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadStatus;
@@ -165,6 +168,62 @@ pub async fn list_session_queue<T: PartialEq>(
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmission) -> T,
 ) -> Result<Vec<T>> {
+    list_queue_pages(target, options, async |server, params| {
+        let page = server
+            .request_handle()
+            .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
+                request_id: server.next_request_id(),
+                params,
+            })
+            .await?;
+        Ok((
+            page.data.into_iter().map(&mut project).collect(),
+            page.next_cursor,
+        ))
+    })
+    .await
+}
+
+pub async fn list_session_queue_text<T: PartialEq>(
+    target: &str,
+    options: SessionArchiveCommandOptions,
+    mut project: impl FnMut(QueuedSubmissionText) -> T,
+) -> Result<Vec<T>> {
+    list_queue_pages(target, options, async |server, params| {
+        let handle = server.request_handle();
+        let request_id = server.next_request_id();
+        let page = if same_history_build(server) {
+            handle
+                .request_typed::<ThreadQueueListTextResponse>(ClientRequest::ThreadQueueListText {
+                    request_id,
+                    params,
+                })
+                .await?
+        } else {
+            handle
+                .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
+                    request_id,
+                    params,
+                })
+                .await?
+                .into()
+        };
+        Ok((
+            page.data.into_iter().map(&mut project).collect(),
+            page.next_cursor,
+        ))
+    })
+    .await
+}
+
+async fn list_queue_pages<T: PartialEq>(
+    target: &str,
+    options: SessionArchiveCommandOptions,
+    mut fetch: impl AsyncFnMut(
+        &mut AppServerSession,
+        ThreadQueueListParams,
+    ) -> Result<(Vec<T>, Option<String>), TypedRequestError>,
+) -> Result<Vec<T>> {
     const QUEUE_CHANGED: &str = "The queue changed while listing it. Try again.";
 
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
@@ -175,19 +234,13 @@ pub async fn list_session_queue<T: PartialEq>(
     let mut verified = None;
     let mut limit = codex_state::MAX_QUEUE_ITEMS as u32;
     loop {
-        let result = app_server
-            .request_handle()
-            .request_typed::<ThreadQueueListResponse>(ClientRequest::ThreadQueueList {
-                request_id: app_server.next_request_id(),
-                params: ThreadQueueListParams {
-                    thread_id: thread_id.to_string(),
-                    limit: Some(limit),
-                    cursor: cursor.clone(),
-                    watch_during_drain: false,
-                },
-            })
-            .await;
-        let response = match result {
+        let params = ThreadQueueListParams {
+            thread_id: thread_id.to_string(),
+            limit: Some(limit),
+            cursor: cursor.clone(),
+            watch_during_drain: false,
+        };
+        let (page, next_cursor) = match fetch(&mut app_server, params).await {
             Err(error) if limit > 1 && error.is_response_too_large() => {
                 app_server.reconnect_after_oversized_page().await?;
                 limit /= 2;
@@ -195,7 +248,6 @@ pub async fn list_session_queue<T: PartialEq>(
             }
             result => result.wrap_err("failed to list queued messages")?,
         };
-        let page = response.data.into_iter().map(&mut project);
         if let Some(offset) = verified.as_mut() {
             for row in page {
                 ensure!(rows.get(*offset) == Some(&row), QUEUE_CHANGED);
@@ -204,7 +256,7 @@ pub async fn list_session_queue<T: PartialEq>(
         } else {
             rows.extend(page);
         }
-        if let Some(next) = response.next_cursor {
+        if let Some(next) = next_cursor {
             ensure!(
                 !next.is_empty() && seen.insert(next.clone()),
                 "The server returned a repeated or empty queue cursor."

@@ -10,7 +10,7 @@ use clap::Parser;
 use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
-use codex_app_server_protocol::QueuedSubmission;
+use codex_app_server_protocol::QueuedSubmissionText;
 use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
@@ -207,7 +207,7 @@ pub(crate) async fn run_queue_command(
             let out = std::io::BufWriter::new(std::io::stdout().lock());
             return Ok(finish_output(write_json_line(out, &rows))?);
         }
-        let rows = codex_tui::list_session_queue(&thread, options, queue_line)
+        let rows = codex_tui::list_session_queue_text(&thread, options, queue_line)
             .await
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -247,19 +247,13 @@ struct QueueEntry {
     input: Vec<UserInput>,
 }
 
-fn queue_line(row: QueuedSubmission) -> String {
+fn queue_line(row: QueuedSubmissionText) -> String {
     let mut line = format!("{}\t", single_line(&row.id));
-    for (i, part) in row.input.iter().enumerate() {
+    for (i, part) in row.parts.iter().enumerate() {
         if i > 0 {
             line.push(' ');
         }
-        let text = match part {
-            UserInput::Text { text, .. } => text.as_str(),
-            UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]",
-            UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]",
-            UserInput::Skill { name, .. } | UserInput::Mention { name, .. } => name,
-        };
-        line.push_str(&single_line(text));
+        line.push_str(&single_line(part));
     }
     line
 }

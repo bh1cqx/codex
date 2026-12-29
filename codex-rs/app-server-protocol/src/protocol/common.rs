@@ -708,6 +708,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadQueueListResponse,
     },
+    #[experimental("thread/queue/listText")]
+    ThreadQueueListText => "thread/queue/listText" {
+        params: v2::ThreadQueueListParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueListTextResponse,
+    },
     #[experimental("thread/queue/update")]
     ThreadQueueUpdate => "thread/queue/update" {
         params: v2::ThreadQueueUpdateParams,

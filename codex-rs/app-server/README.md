@@ -249,6 +249,11 @@ When graceful shutdown rejects new work, app-server returns JSON-RPC error
 `-32600` with `data: {"reason":"serverShuttingDown"}`. Clients can use the
 reason to distinguish shutdown from other invalid requests.
 
+For pending prompts, experimental `thread/queue/listText` accepts the same
+parameters and cursors as `thread/queue/list`. Each row contains its submission
+ID and one display string per input part. Images and audio appear as `[Image]`
+and `[Audio]`. Use `thread/queue/list` to read the full typed input.
+
 # Thread read state (experimental)
 
 Local durable user threads and agent-created chats (`agent_created_thread`) expose a `readState` on the

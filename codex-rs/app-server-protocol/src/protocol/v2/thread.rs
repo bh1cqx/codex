@@ -1191,6 +1191,50 @@ pub struct ThreadQueueListResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct QueuedSubmissionText {
+    pub id: String,
+    /// One display string per input part, without attachment contents or paths.
+    pub parts: Vec<String>,
+}
+
+impl From<QueuedSubmission> for QueuedSubmissionText {
+    fn from(row: QueuedSubmission) -> Self {
+        Self {
+            id: row.id,
+            parts: row
+                .input
+                .into_iter()
+                .map(|input| match input {
+                    UserInput::Text { text, .. } => text,
+                    UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]".to_owned(),
+                    UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]".to_owned(),
+                    UserInput::Skill { name, .. } | UserInput::Mention { name, .. } => name,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadQueueListTextResponse {
+    pub data: Vec<QueuedSubmissionText>,
+    pub next_cursor: Option<String>,
+}
+
+impl From<ThreadQueueListResponse> for ThreadQueueListTextResponse {
+    fn from(page: ThreadQueueListResponse) -> Self {
+        Self {
+            data: page.data.into_iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadQueueUpdateParams {
     pub thread_id: String,
     pub queued_submission_id: String,

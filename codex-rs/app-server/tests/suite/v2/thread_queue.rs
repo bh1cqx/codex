@@ -388,7 +388,11 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         ThreadQueueAddParams {
             responsesapi_client_metadata: None,
             thread_id: thread_id.clone(),
-            input: vec![text(&"x".repeat(64 * 1024))],
+            input: vec![
+                text(&"x".repeat(64 * 1024)),
+                serde_json::from_value(json!({"type":"image","url":"data:image/png;base64,aQ=="}))?,
+                serde_json::from_value(json!({"type":"audio","url":"data:audio/wav;base64,YQ=="}))?,
+            ],
             client_user_message_id: "oversized-snapshot".to_string(),
         },
     )
@@ -435,6 +439,35 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         .await?;
     assert_eq!(second_page.data, vec![queued.clone()]);
     assert_eq!(second_page.next_cursor, None);
+    for (cursor, expected, parts) in [
+        (None, &first, vec!["fitting queued submission".to_owned()]),
+        (
+            Some("1".to_owned()),
+            &queued,
+            vec![
+                "x".repeat(64 * 1024),
+                "[Image]".to_owned(),
+                "[Audio]".to_owned(),
+            ],
+        ),
+    ] {
+        let first_page = cursor.is_none();
+        let page: codex_app_server_protocol::ThreadQueueListTextResponse = app
+            .request(|request_id| ClientRequest::ThreadQueueListText {
+                request_id,
+                params: ThreadQueueListParams {
+                    thread_id: thread_id.clone(),
+                    watch_during_drain: false,
+                    cursor,
+                    limit: Some(1),
+                },
+            })
+            .await?;
+        assert_eq!(page.next_cursor, first_page.then(|| "1".to_owned()));
+        assert_eq!(page.data.len(), 1);
+        assert_eq!(page.data[0].id, expected.id);
+        assert_eq!(page.data[0].parts, parts);
+    }
     assert_eq!(
         list_queue(&mut app, &thread_id).await?.data,
         vec![first, queued]
