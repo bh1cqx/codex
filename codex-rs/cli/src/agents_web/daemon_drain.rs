@@ -1,4 +1,4 @@
-//! Relays an observed managed-daemon drain to the authenticated browser tab.
+//! Reads managed-daemon drain state for the browser and CLI.
 
 use super::UnixStream;
 use super::connect_owned_socket;
@@ -10,6 +10,7 @@ use codex_app_server_transport::daemon_drain::PROGRESS_HEADER;
 use codex_app_server_transport::daemon_drain::PROTOCOL;
 use futures::SinkExt;
 use futures::StreamExt;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -131,6 +132,13 @@ pub(super) async fn force(path: PathBuf, id: Uuid) -> anyhow::Result<()> {
 }
 
 async fn connect(path: &Path, progress: bool) -> anyhow::Result<WebSocketStream<UnixStream>> {
+    upgrade(connect_owned_socket(path).await?, progress).await
+}
+
+async fn upgrade(
+    socket: UnixStream,
+    progress: bool,
+) -> anyhow::Result<WebSocketStream<UnixStream>> {
     let mut request = format!("ws://localhost{PATH}").into_client_request()?;
     request
         .headers_mut()
@@ -140,7 +148,6 @@ async fn connect(path: &Path, progress: bool) -> anyhow::Result<WebSocketStream<
             .headers_mut()
             .insert(PROGRESS_HEADER, HeaderValue::from_static("1"));
     }
-    let socket = connect_owned_socket(path).await?;
     let config = WebSocketConfig::default()
         .max_frame_size(Some(4096))
         .max_message_size(Some(4096));
@@ -155,6 +162,51 @@ async fn connect(path: &Path, progress: bool) -> anyhow::Result<WebSocketStream<
         "Unsupported daemon drain socket."
     );
     Ok(socket)
+}
+
+pub(crate) async fn print_status() -> anyhow::Result<()> {
+    let home = codex_core::config::find_codex_home()?;
+    let path = codex_app_server::app_server_control_socket_path(&home)?;
+    let state = tokio::time::timeout(Duration::from_secs(5), snapshot(&path))
+        .await
+        .context("Timed out reading daemon status")?
+        .with_context(|| {
+            format!(
+                "Could not read managed-daemon drain status at {}",
+                path.display()
+            )
+        })?;
+    let status = match state {
+        None => "notListening",
+        Some(state) if state.draining => "draining",
+        Some(_) => "running",
+    };
+    println!(
+        "{}",
+        serde_json::json!({"status": status, "socketPath": path, "drain": state})
+    );
+    Ok(())
+}
+
+async fn snapshot(path: &Path) -> anyhow::Result<Option<DrainState>> {
+    let stream = match connect_owned_socket(path).await {
+        Ok(stream) => stream,
+        Err(err)
+            if err.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                )
+            }) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut socket = upgrade(stream, true)
+        .await
+        .context("The peer did not accept drain reporting")?;
+    Ok(Some(read_state(&mut socket).await?))
 }
 
 async fn read_state(socket: &mut WebSocketStream<UnixStream>) -> anyhow::Result<DrainState> {
@@ -181,6 +233,15 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn status_without_a_listener_leaves_the_socket_absent() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon.sock");
+        assert!(snapshot(&path).await?.is_none());
+        assert!(!path.exists());
+        Ok(())
+    }
 
     #[test]
     fn disconnected_observer_withdraws_only_live_progress_and_force() -> anyhow::Result<()> {

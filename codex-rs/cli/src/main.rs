@@ -762,6 +762,9 @@ enum AppServerDaemonSubcommand {
     /// Stop the local app server daemon.
     Stop,
 
+    /// Print the local daemon's running and drain status as JSON.
+    Status,
+
     /// Print local CLI and running app-server versions as JSON.
     Version,
 
@@ -1648,6 +1651,9 @@ async fn dispatch_cli(
                     }
                     AppServerDaemonSubcommand::Stop => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Stop).await?;
+                    }
+                    AppServerDaemonSubcommand::Status => {
+                        agents_web::print_daemon_status().await?;
                     }
                     AppServerDaemonSubcommand::Version => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Version).await?;
@@ -2714,6 +2720,7 @@ fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'sta
                 "app-server daemon disable-remote-control"
             }
             AppServerDaemonSubcommand::Stop => "app-server daemon stop",
+            AppServerDaemonSubcommand::Status => "app-server daemon status",
             AppServerDaemonSubcommand::Version => "app-server daemon version",
             AppServerDaemonSubcommand::PidUpdateLoop { .. } => "app-server daemon pid-update-loop",
         },
@@ -5168,6 +5175,12 @@ enabled = true
             app_server_from_args(["codex", "app-server", "daemon", "stop"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
                 subcommand: AppServerDaemonSubcommand::Stop
+            }))
+        ));
+        assert!(matches!(
+            app_server_from_args(["ccx", "app-server", "daemon", "status"].as_ref()).subcommand,
+            Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
+                subcommand: AppServerDaemonSubcommand::Status
             }))
         ));
         assert!(matches!(

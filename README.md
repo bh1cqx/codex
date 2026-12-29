@@ -23,6 +23,8 @@ Run `ccx update` or `codex update` from that installation to follow the fork’s
 
 Standalone packages include the code-mode host and bundled resources. Cargo installs the CLI executables.
 
+`ccx app-server daemon status` checks the local daemon without starting it. Its JSON distinguishes `running`, `draining` and `notListening`. During a drain, `drain` includes the counts and timestamps the daemon reports. A peer without drain reporting returns an error.
+
 If you already use `cargo-update`, its Git mode updates the Cargo-installed binaries. Run `ccx update` afterward to apply the same executable to a running CCX daemon.
 
 ```shell

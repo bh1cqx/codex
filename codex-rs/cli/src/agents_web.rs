@@ -91,6 +91,7 @@ const MAX_DAEMON_MESSAGE: usize = 128 << 20;
 
 #[path = "agents_web/daemon_drain.rs"]
 mod daemon_drain;
+pub(crate) use daemon_drain::print_status as print_daemon_status;
 
 #[path = "agents_web/workspace_terminal.rs"]
 mod workspace_terminal;
