@@ -30,18 +30,12 @@ fn canonicalize_native(path: impl AsRef<Path>) -> Option<PathBuf> {
         .map(AbsolutePathBuf::into_path_buf)
 }
 
-/// Identifies a checkout without executing Git or trusting unchecked administrative links.
-pub fn repository_identity(cwd: &Path) -> Option<RepositoryIdentity> {
-    let canonical_cwd = canonicalize_native(cwd)?;
+fn checkout_and_common_dir(canonical_cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     if !canonical_cwd.is_dir() {
         return None;
     }
 
-    let checkout_root = canonicalize_native(get_git_repo_root(&canonical_cwd)?)?;
-    let relative_cwd = canonical_cwd
-        .strip_prefix(&checkout_root)
-        .ok()?
-        .to_path_buf();
+    let checkout_root = canonicalize_native(get_git_repo_root(canonical_cwd)?)?;
     let git_entry = checkout_root.join(".git");
     let entry_type = fs::symlink_metadata(&git_entry).ok()?.file_type();
     if entry_type.is_symlink() {
@@ -72,6 +66,23 @@ pub fn repository_identity(cwd: &Path) -> Option<RepositoryIdentity> {
         return None;
     };
 
+    Some((checkout_root, common_dir))
+}
+
+/// Returns a registered checkout root, including a worktree of a bare repository.
+pub fn registered_worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let cwd = canonicalize_native(cwd)?;
+    checkout_and_common_dir(&cwd).map(|(root, _)| root)
+}
+
+/// Identifies a checkout without executing Git or trusting unchecked administrative links.
+pub fn repository_identity(cwd: &Path) -> Option<RepositoryIdentity> {
+    let canonical_cwd = canonicalize_native(cwd)?;
+    let (checkout_root, common_dir) = checkout_and_common_dir(&canonical_cwd)?;
+    let relative_cwd = canonical_cwd
+        .strip_prefix(&checkout_root)
+        .ok()?
+        .to_path_buf();
     let primary_root = common_dir.parent()?.to_path_buf();
     let primary_git_entry = primary_root.join(".git");
     let primary_entry_type = fs::symlink_metadata(&primary_git_entry).ok()?.file_type();

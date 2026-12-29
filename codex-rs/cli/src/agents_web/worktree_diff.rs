@@ -7,6 +7,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use codex_git_utils::registered_worktree_root;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -580,9 +581,8 @@ fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>>
 pub(crate) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
     let cwd = cwd.to_owned();
     let selected = tokio::task::spawn_blocking(move || {
-        let root = |path: &Path| checkout_roots(path).ok().map(|(current, _)| current);
         if let Some(command) = command.as_deref().filter(|p| *p != cwd)
-            && let Some(path) = root(command)
+            && let Some(path) = registered_worktree_root(command)
         {
             // Only the selected command checkout needs its administrative links verified.
             let same = cwd.canonicalize().is_ok_and(|dir| {
@@ -592,7 +592,7 @@ pub(crate) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serd
             });
             return Some((path, if same { "session" } else { "command" }));
         }
-        root(&cwd).map(|path| (path, "session"))
+        registered_worktree_root(&cwd).map(|path| (path, "session"))
     })
     .await?;
     let Some((path, source)) = selected else {

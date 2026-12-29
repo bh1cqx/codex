@@ -80,7 +80,27 @@ fn linked_worktree_discovery_rejects_mismatched_backlinks() {
     .expect("invalid worktree backlink");
 
     assert_eq!(repository_identity(&linked.join("nested")), None);
+    assert_eq!(registered_worktree_root(&linked.join("nested")), None);
     assert_eq!(linked_worktree_cwds(&primary_cwd), Some(vec![primary_cwd]));
+}
+
+#[test]
+fn registered_worktree_root_with_a_bare_common_directory() {
+    let (root, primary, linked) = repository_with_linked_checkout();
+    let bare = root.path().join("repo.git");
+    fs::rename(primary.join(".git"), &bare).unwrap();
+    fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}\n", bare.join("worktrees/linked").display()),
+    )
+    .unwrap();
+
+    assert_eq!(
+        registered_worktree_root(&linked.join("nested")),
+        canonicalize_native(&linked)
+    );
+    assert_eq!(registered_worktree_root(&bare), None);
+    assert_eq!(repository_identity(&linked), None);
 }
 
 #[cfg(unix)]
