@@ -1641,14 +1641,18 @@ impl ThreadRequestProcessor {
     }
 
     async fn latest_saved_reply(&self, id: ThreadId) -> Result<Option<String>, JSONRPCErrorError> {
+        // The paginated read already verifies the selected rollout's header.
+        let paginated_error = match self.local_store() {
+            Some(store) => match store.latest_reply_excerpt(id).await {
+                Ok(message) => return Ok(message),
+                Err(error) => error,
+            },
+            None => ThreadStoreError::Unsupported {
+                operation: "thread/latestReply",
+            },
+        };
         if self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated) {
-            let store = self
-                .local_store()
-                .ok_or_else(|| unsupported_thread_store_operation("thread/latestReply"))?;
-            return store
-                .latest_reply_excerpt(id)
-                .await
-                .map_err(paginated_history_list_error);
+            return Err(paginated_history_list_error(paginated_error));
         }
         let message = self
             .legacy_turns_for_page(id)

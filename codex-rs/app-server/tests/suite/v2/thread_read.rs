@@ -647,6 +647,15 @@ async fn thread_turns_list_supports_requested_items_view() -> Result<()> {
         turn_agent_texts(std::slice::from_ref(&summary)),
         vec!["final"]
     );
+    let request = mcp
+        .send_request(
+            "thread/latestReply",
+            Some(json!({"threadId": conversation_id})),
+        )
+        .await?;
+    let reply: codex_app_server_protocol::ThreadLatestReplyResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    assert_eq!(reply.message.as_deref(), Some("final"));
 
     let not_loaded = read_single_turn_items_view(
         &mut mcp,
