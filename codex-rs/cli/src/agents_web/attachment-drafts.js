@@ -4,6 +4,69 @@ const prefix = "codex-attachments:";
 const bodyKey = (thread, id) => `codex-attachment-body:${thread}:${id}`;
 const empty = [];
 
+export function fileDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+// Abandoned tabs cannot report a final removal.
+const fileDatabase = "ccx-draft-files";
+const maxStoredFiles = 64;
+const fileLifetime = 7 * 24 * 60 * 60 * 1000;
+let database;
+function openFileDatabase() {
+  return database ??= new Promise((resolve, reject) => {
+    const open = indexedDB.open(fileDatabase, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("files").createIndex("expires", "expires");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      db.onversionchange = () => { db.close(); database = undefined; };
+      resolve(db);
+    };
+  }).catch(error => { database = undefined; throw error; });
+}
+
+async function draftFile(key, action, bytes) {
+  const db = await openFileDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("files", "readwrite"), store = tx.objectStore("files");
+    let value;
+    tx.oncomplete = () => resolve(value);
+    tx.onabort = () => reject(tx.error);
+    if (action === "remove") {
+      store.delete(key);
+    } else if (action === "read") {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        if (read.result?.expires > Date.now()) value = read.result.bytes;
+        else if (read.result) store.delete(key);
+      };
+    } else {
+      const now = Date.now(), expired = store.index("expires").openKeyCursor(IDBKeyRange.upperBound(now));
+      expired.onsuccess = () => {
+        const row = expired.result;
+        if (row) {
+          store.delete(row.primaryKey);
+          row.continue();
+          return;
+        }
+        const count = store.count(), existing = store.getKey(key);
+        existing.onsuccess = () => {
+          if (count.result < maxStoredFiles || existing.result !== undefined) {
+            store.put({ bytes, expires: now + fileLifetime }, key);
+            value = true;
+          }
+        };
+      };
+    }
+  });
+}
+
 function bodyOf(file) {
   const url = file.part?.url ?? file.url;
   return typeof url === "string" && url.startsWith("data:") ? url : null;
@@ -11,6 +74,11 @@ function bodyOf(file) {
 
 function reference(file) {
   const part = file.part ?? file.missingInput ?? { type: "image" };
+  if (file.storedPart) return { id: file.id, name: file.name, part: file.storedPart, body: "indexed" };
+  if (file.part?.blob) {
+    const { blob, ...metadata } = part;
+    return { id: file.id, name: file.name, part: metadata, body: "indexed" };
+  }
   if (!file.part || bodyOf(file)) {
     const { url, ...metadata } = part;
     return { id: file.id, name: file.name, part: metadata, body: true };
@@ -33,9 +101,26 @@ export class TabAttachmentDrafts {
   #threads = new Map();
   #saved = new Set();
   #evicted = new Map();
-  constructor(onEvict, scope = "") {
+  #tab;
+  #saving = new WeakSet();
+  isSaving(file) {
+    return this.#saving.has(file);
+  }
+  #fileKey(thread, id) {
+    if (!this.#tab) {
+      this.#tab = sessionStorage.getItem("ccx-draft-tab");
+      if (!this.#tab) {
+        const tab = crypto.randomUUID();
+        sessionStorage.setItem("ccx-draft-tab", tab);
+        this.#tab = tab;
+      }
+    }
+    return [this.#tab, this.scope, thread, id];
+  }
+  constructor(onEvict, scope = "", retained = () => false) {
     this.onEvict = onEvict;
     this.scope = scope;
+    this.retained = retained;
     try {
       for (const key of Object.keys(sessionStorage)) {
         if (!key.startsWith(scope + prefix)) continue;
@@ -49,6 +134,23 @@ export class TabAttachmentDrafts {
     } catch {
       // Some browsers disable storage but still allow composing in memory.
     }
+  }
+  async restoreFile(thread, file) {
+    const part = file.storedPart;
+    let bytes;
+    try { bytes = await draftFile(this.#fileKey(thread, file.id), "read"); } catch {}
+    if (bytes instanceof ArrayBuffer) {
+      this.#saved.add(file.id);
+      file.part = { ...part, blob: new Blob([bytes], { type: "application/octet-stream" }) };
+    } else {
+      file.missingInput = part;
+    }
+    this.onEvict();
+  }
+  releaseFile(thread, file) {
+    if (this.retained(thread, file.id) || this.get(thread).some(entry => entry.id === file.id)) return;
+    this.#saved.delete(file.id);
+    void draftFile(this.#fileKey(thread, file.id), "remove").catch(() => {});
   }
   #draft(thread) {
     const draft = this.#threads.get(thread);
@@ -100,6 +202,11 @@ export class TabAttachmentDrafts {
     const draft = this.#draft(thread);
     if (!draft?.refs) return draft ?? empty;
     const files = draft.refs.map(({ id, name, part, body }) => {
+      if (body === "indexed") {
+        const pending = { id, name, size: 0, storedPart: part };
+        queueMicrotask(() => this.restoreFile(thread, pending));
+        return pending;
+      }
       if (body) {
         let url;
         try {
@@ -171,6 +278,7 @@ export class TabAttachmentDrafts {
         if (keep.has(file.id)) continue;
         this.#evicted.delete(file);
         this.#saved.delete(file.id);
+        if (file.part?.blob || file.storedPart) this.releaseFile(thread, file);
         sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
       }
       if (!files.length) {
@@ -188,6 +296,21 @@ export class TabAttachmentDrafts {
       }
       const previous = new Map(old.map((file) => [file.id, file]));
       for (const file of files) {
+        if (file.part?.blob) {
+          if (previous.get(file.id) === file) continue;
+          const current = () => this.get(thread).includes(file) || this.retained(thread, file.id);
+          const key = this.#fileKey(thread, file.id);
+          this.#saving.add(file);
+          void file.part.blob.arrayBuffer().then(bytes => {
+            if (current()) return draftFile(key, "write", bytes);
+          }).then(saved => {
+            if (saved && current()) this.#saved.add(file.id);
+          }).catch(() => {}).finally(() => {
+            this.#saving.delete(file);
+            this.onEvict();
+          });
+          continue;
+        }
         const body = bodyOf(file);
         if (!body) {
           if (file.part) this.#saved.add(file.id);

@@ -1,3 +1,4 @@
+import { fileDataUrl } from "./attachment-drafts.js";
 import { assistantPreviewSource } from "./file-citations.js";
 import { fileChangePaths } from "./diff.js";
 import { editDevicePins, mayHaveDevicePins, readDevicePins } from "./device-pins.js";
@@ -13729,9 +13730,11 @@ export function createAgentClient({
     checkDelivery();
     for (const [i, part] of parts.entries()) {
       if (part?.type !== "file") continue;
-      if (!part.url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
+      const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
+      checkDelivery();
+      if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
       const { path } = await request("web/promptAttachment/upload", {
-        threadId, name: part.name, dataBase64: part.url.slice(PROMPT_FILE_URL.length),
+        threadId, name: part.name, dataBase64: url.slice(PROMPT_FILE_URL.length),
       });
       checkDelivery();
       if (typeof path !== "string" || !absoluteHostPath.test(path))

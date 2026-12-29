@@ -440,6 +440,149 @@ async function verifyFileUploads(browser) {
     await page.close();
   }
 }
+async function largeDraftFiles(browser) {
+  const ctx = await browser.newContext(), page = await ctx.newPage(), id = ids[0];
+  const bytes = Buffer.alloc(8 * 1024 * 1024, Buffer.from([0, 255, 42])), name = "Large collection.bin";
+  let block = true, uploads = 0, starts = 0, firstUpload;
+  const uploading = new Promise(resolve => { firstUpload = resolve; });
+  try {
+    await fixture(ids, ({ peer, id: request, method, params }) => {
+      if (method === "web/promptAttachment/upload") {
+        assert.equal(params.threadId, id);
+        assert.equal(params.name, name);
+        assert(Buffer.from(params.dataBase64, "base64").equals(bytes));
+        uploads++;
+        firstUpload();
+        if (!block) peer.send(JSON.stringify({ id: request, result: { path: "/attachments/file.bin" } }));
+      } else if (method === "turn/start") {
+        starts++;
+        peer.send(JSON.stringify({ id: request, result: {} }));
+      } else return false;
+      return true;
+    })(ctx);
+    await ctx.addInitScript(() => {
+      const put = Storage.prototype.setItem;
+      window.largeWrites = [];
+      Storage.prototype.setItem = function (key, value) {
+        if (value.length > 1024 * 1024) window.largeWrites.push(key);
+        return put.call(this, key, value);
+      };
+      window.storedFileCount = () => new Promise((resolve, reject) => {
+        const open = indexedDB.open("ccx-draft-files");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result, count = db.transaction("files").objectStore("files").count();
+          count.onsuccess = () => resolve(count.result);
+          db.close();
+        };
+      });
+    });
+    const address = origin + "/?thread=" + id + "#token=test";
+    await page.goto(address);
+    const files = page.locator("#image-files"), send = page.locator("#send"), list = page.locator("#attachments");
+    const ready = () => page.waitForFunction(() => !document.getElementById("send").disabled &&
+      !document.querySelector(".attachment-temporary"));
+    const count = n => page.waitForFunction(async n => await window.storedFileCount() === n, n);
+    await page.locator("#attach-image:enabled").waitFor();
+    await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
+    await ready();
+    await count(1);
+    assert.deepEqual(await page.evaluate(() => largeWrites), []);
+    const fresh = await ctx.newPage();
+    await fresh.goto(address);
+    await fresh.locator("#attach-image:enabled").waitFor();
+    assert.equal(await fresh.locator("#attachments li").count(), 0);
+    await fresh.close();
+    await page.reload();
+    await ready();
+    assert.equal(uploads, 0);
+    await send.click();
+    await page.waitForFunction(() => !!sessionStorage.getItem("codex-pending-side-drafts"));
+    await list.waitFor({ state: "hidden" });
+    await uploading;
+    await count(1);
+    await page.reload();
+    const recovery = page.locator("#side-draft-recovery");
+    await page.waitForFunction(() => !document.getElementById("side-draft-recovery").hidden ||
+      (!document.getElementById("send").disabled && document.querySelector("#attachments li")));
+    block = false;
+    if (await recovery.isVisible()) {
+      await recovery.locator("summary").click();
+      await recovery.getByRole("button", { name: "Add to draft" }).click();
+    }
+    await ready();
+    assert.deepEqual(await page.evaluate(() => largeWrites), []);
+    await send.click();
+    await page.waitForFunction(() => !sessionStorage.getItem("codex-pending-side-drafts"));
+    await count(0);
+    assert.equal(starts, 1);
+    await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
+    await ready();
+    await count(1);
+    await list.getByRole("button", { name: "Remove " + name }).click();
+    await count(0);
+
+    await page.addInitScript(() => { indexedDB.open = () => { throw Error("Storage unavailable"); }; });
+    await page.reload();
+    await page.locator("#attach-image:enabled").waitFor();
+    await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from([3]) });
+    await list.getByText("Reattach after reload", { exact: true }).waitFor();
+    await page.reload();
+    await list.getByRole("button", { name: "Reattach " + name }).waitFor();
+    assert(await send.isDisabled());
+  } finally { await ctx.close(); }
+}
+async function draftFileRetention(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture([])(page);
+    await page.route(origin + "/draft-test", route => route.fulfill({ contentType: "text/html", body: "" }));
+    await page.goto(origin + "/draft-test");
+    const result = await page.evaluate(async () => {
+      const { TabAttachmentDrafts } = await import("/attachment-drafts.js");
+      let done, ack = () => done(), files = new TabAttachmentDrafts(ack, "owner-a:");
+      const body = { id: "one", name: "large.bin", part: { type: "file", name: "large.bin", blob: new Blob(["data"]) }, size: 0 };
+      const update = async file => {
+        const changed = new Promise(resolve => { done = resolve; });
+        files.set("thread-a", [file]);
+        await changed;
+      };
+      await update(body);
+      const open = indexedDB.open("ccx-draft-files");
+      const db = await new Promise(resolve => { open.onsuccess = () => resolve(open.result); });
+      const tab = sessionStorage.getItem("ccx-draft-tab");
+      const refs = sessionStorage.getItem("owner-a:codex-attachments:thread-a");
+      async function copy(scope, thread) {
+        sessionStorage.setItem(scope + "codex-attachments:" + thread, refs);
+        let ready;
+        const changed = new Promise(resolve => { ready = resolve; });
+        const [file] = new TabAttachmentDrafts(ready, scope).get(thread);
+        await changed;
+        return Boolean(file.missingInput);
+      }
+      const otherAccount = await copy("owner-b:", "thread-a"), otherSession = await copy("owner-a:", "thread-b");
+      const tx = db.transaction("files", "readwrite"), store = tx.objectStore("files");
+      for (let n = 0; n < 63; n++)
+        store.put({ bytes: new ArrayBuffer(0), expires: Date.now() + 60_000 }, ["other", n]);
+      store.put({ bytes: new ArrayBuffer(0), expires: Date.now() - 1 }, ["expired"]);
+      await new Promise(resolve => { tx.oncomplete = resolve; });
+      let filled;
+      const changed = new Promise(resolve => { done = resolve; });
+      const second = { ...body, id: "second" };
+      files.set("thread-a", [body, second]);
+      await changed;
+      filled = files.isVolatile(second);
+      const count = db.transaction("files").objectStore("files").count();
+      const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
+      sessionStorage.setItem("ccx-draft-tab", "new-tab");
+      const fresh = await copy("owner-a:", "thread-a");
+      sessionStorage.setItem("ccx-draft-tab", tab);
+      db.close();
+      return { otherAccount, otherSession, fresh, filled, size };
+    });
+    assert.deepEqual(result, { otherAccount: true, otherSession: true, fresh: true, filled: true, size: 64 });
+  } finally { await page.close(); }
+}
 async function readAttachmentReferences(browser) {
   const page = await browser.newPage();
   try {
@@ -518,6 +661,8 @@ async function readAttachmentReferences(browser) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await draftFileRetention(browser);
+    await largeDraftFiles(browser);
     await verifyFileUploads(browser);
     await readAttachmentReferences(browser);
     for (const mobile of [false, true]) await run(browser, mobile);

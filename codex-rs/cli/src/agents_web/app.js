@@ -71,7 +71,7 @@ import {
   validTextPageCursor,
   wrapReadingPlace,
 } from "./file-content.js";
-import { inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
+import { fileDataUrl, inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
   inlineMarkdownTokens,
@@ -1208,6 +1208,7 @@ try {
   // Current-tab drafts still work if browser storage is unavailable.
 }
 function recordDraftDelivery(change) {
+  const previous = draftDeliveries.get(change.id);
   if (change.text || change.images?.length) draftScope.claim();
   if (change.status === "queued" && !change.target) {
     // The temporary queue owns delivery until the daemon starts the queued message.
@@ -1218,18 +1219,24 @@ function recordDraftDelivery(change) {
       ...draftDeliveries.get(change.id),
       ...change,
     });
+  if (previous?.target && (change.status === "settled" || change.images !== undefined)) {
+    for (const file of previous.images)
+      if (file.part?.blob || file.storedPart) attachmentDrafts.releaseFile(previous.sideId, file);
+  }
   try {
     if (draftDeliveries.size) {
       const drafts = [...draftDeliveries.values()].map((draft) => {
         if (!draft.target || draft.queuedSubmissionId) return draft;
-        const files = draft.images.filter(file => file.part?.type === "file");
+        const files = draft.images.filter(file => file.part?.type === "file" || file.storedPart);
         if (!files.length) return { ...draft, images: [] };
         return {
           ...draft,
-          images: files,
+          images: files.map(file => file.part?.blob
+            ? { id: file.id, name: file.name, storedPart: { type: "file", name: file.name }, size: 0 }
+            : file),
           attachmentNames: [
             ...files.map(file => file.name),
-            ...draft.images.filter(file => file.part?.type !== "file").map(file => file.name),
+            ...draft.images.filter(file => file.part?.type !== "file" && !file.storedPart).map(file => file.name),
             ...draft.attachmentNames.slice(draft.images.length),
           ],
         };
@@ -2560,6 +2567,8 @@ function renderSideNavigation(checkAvailability = true) {
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
+  for (const file of draft.images)
+    if (file.storedPart && !file.part) await attachmentDrafts.restoreFile(draft.sideId, file);
   if (
     state.mainId !== parent ||
     draftDeliveries.get(draft.id)?.status !== "recover"
@@ -18264,7 +18273,9 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
   }
 }
 
-const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix);
+const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix, (thread, id) =>
+  [...draftDeliveries.values()].some(draft => draft.target && draft.sideId === thread && draft.images.some(file => file.id === id)),
+);
 const pendingAttachmentFiles = new WeakMap();
 let removedAttachment;
 const undoAttachment = $("undo-attachment");
@@ -18399,14 +18410,9 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
 async function readAttachment(file, replacement) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const mime = rasterMime(String.fromCharCode(...header));
-  const url = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error(`Could not read “${file.name}”.`));
-    reader.readAsDataURL(file.slice(0, file.size, mime || "application/octet-stream"));
-  });
-  // Only inline images share the turn request's byte limit.
-  if (!mime) return { part: { type: "file", name: file.name, url }, size: 0 };
+  // Generic files start base64 encoding only when the prompt is submitted.
+  if (!mime) return { part: { type: "file", name: file.name, blob: file.slice(0, file.size, "application/octet-stream") }, size: 0 };
+  const url = await fileDataUrl(file.slice(0, file.size, mime));
   const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
   return { part, url, size: url.length };
 }
@@ -18476,7 +18482,7 @@ function renderAttachments(images) {
     list,
     images.map((image) => ({
       key: image.id,
-      version: [image, attachmentDrafts.isVolatile(image)],
+      version: [image, image.part, image.missingInput, attachmentDrafts.isVolatile(image), attachmentDrafts.isSaving(image)],
       build() {
         const row = el("li", "attachment-draft");
         if (image.url) {
@@ -18506,9 +18512,11 @@ function renderAttachments(images) {
           const notice = el(
             "small",
             "attachment-temporary",
-            "Reattach after reload",
+            attachmentDrafts.isSaving(image) ? "Saving draft…" : "Reattach after reload",
           );
-          notice.title = `The browser could not save ${image.name} in tab storage`;
+          notice.title = attachmentDrafts.isSaving(image)
+            ? `Saving ${image.name} in this browser`
+            : `The browser could not save ${image.name} in tab storage`;
           row.append(notice);
         }
         const remove = button("×", "remove-image", () => {
@@ -19624,7 +19632,7 @@ function reconnectInventory(current) {
     if (value || options.queueEdit) items.set(JSON.stringify(key), { name, value, ...options });
   };
   const addFile = (key, file) => {
-    const local = pendingAttachmentFiles.get(file) ?? file.url ?? file.part?.url;
+    const local = pendingAttachmentFiles.get(file) ?? file.part?.blob ?? file.url ?? file.part?.url;
     if (
       local instanceof Blob ||
       (typeof local === "string" && (inlineImage.test(local) || local.startsWith(PROMPT_FILE_URL)))
