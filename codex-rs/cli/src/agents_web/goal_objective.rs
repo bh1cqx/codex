@@ -114,6 +114,9 @@ pub(super) fn prepare_text(home: Option<&Path>, text: &str) -> anyhow::Result<Pr
 }
 
 #[cfg(unix)]
+pub(super) use platform::attachments;
+
+#[cfg(unix)]
 mod platform {
     use super::*;
     use rustix::fs::AtFlags;
@@ -141,7 +144,7 @@ mod platform {
         .union(OFlags::NOCTTY)
         .union(OFlags::CLOEXEC);
 
-    fn attachments(home: &Path, create: bool) -> io::Result<File> {
+    pub(in super::super) fn attachments(home: &Path, create: bool) -> io::Result<File> {
         let mut components = home.components();
         if components.next() != Some(Component::RootDir) {
             return Err(io::Error::other(FILE_ERROR));

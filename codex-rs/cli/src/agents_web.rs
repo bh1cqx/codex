@@ -146,6 +146,9 @@ mod local_files;
 #[path = "agents_web/mcp_inventory.rs"]
 mod mcp_inventory;
 
+#[path = "agents_web/prompt_attachment.rs"]
+mod prompt_attachment;
+
 #[path = "agents_web/preferences.rs"]
 mod preferences;
 
@@ -1141,6 +1144,7 @@ async fn relay(
     let mut directory_checks = tokio::task::JoinSet::new();
     let mut directory_results = tokio::task::JoinSet::new();
     let mut directory_reads = HashMap::new();
+    let mut uploads = tokio::task::JoinSet::new();
     let mut file_preview: Option<local_files::watch::Subscription> = None;
     let mut writer_watch = None::<Shared<WriterWatch>>;
     let mut writer_scope = (0, 0);
@@ -1255,6 +1259,18 @@ async fn relay(
                 let status = status?;
                 browser.send(BrowserMessage::text(json!({"method":"web/daemon/drainState","params":status}).to_string())).await?;
             }
+            Some(done) = uploads.join_next() => {
+                let (id, owner, generation, result): (_, _, _, anyhow::Result<PathBuf>) = done?;
+                let reply = if generation != (tab.selection_generation, account_generation) || !prompt_attachment::selected(&tab, owner) {
+                    rpc_error(Some(&id), -32602, "The selected session changed. Attach the file again.")
+                } else {
+                    match result {
+                        Ok(path) => json!({"id":id,"result":{"path":path}}).to_string(),
+                        Err(err) => rpc_error(Some(&id), -32000, &err.to_string()),
+                    }
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
             Some(reply) = force_restarts.join_next() => {
                 browser.send(BrowserMessage::text(reply?)).await?;
             }
@@ -1358,6 +1374,16 @@ async fn relay(
                     Ok(Some(BrowserRequest::PrepareTerminal(id, thread))) => {
                         let ticket = state.fresh_terminals.prepare(&mut tab, thread);
                         browser.send(BrowserMessage::text(json!({"id":id,"result":{"ticket":ticket}}).to_string())).await?;
+                    }
+                    Ok(Some(BrowserRequest::PromptAttachment(id, upload))) => {
+                        if uploads.len() < 4 {
+                            let socket = state.socket.clone();
+                            let generation = (tab.selection_generation, account_generation);
+                            let owner = upload.thread_id;
+                            uploads.spawn(async move { (id, owner, generation, upload.save(&socket).await) });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "File uploads are busy. Try again."))).await?;
+                        }
                     }
                     Ok(Some(BrowserRequest::FilePreview(id, request))) => {
                         let (previous, stopped) = match request {
@@ -2477,6 +2503,7 @@ enum BrowserRequest {
     Directory(RequestId, session_directory::Operation, PathBuf),
     Revert(RequestId, session_revert::Request),
     FilePreview(RequestId, local_files::watch::Request),
+    PromptAttachment(RequestId, prompt_attachment::Upload),
     AsyncAnswer(async_replies::Submission),
     AutoAnswer(RequestId, auto_answer_control::Operation),
     Side(RequestId, side::Request, PathBuf, Option<side::Resume>),
@@ -3278,6 +3305,14 @@ fn client_message(
                     "No matching pending session search.",
                 ));
             }
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/promptAttachment/upload" => {
+            let upload = prompt_attachment::Upload::parse(req.params.take(), text.len(), tab)
+                .map_err(|err| rpc_error(Some(&req.id), -32602, err))?;
+            return Ok(Some(BrowserRequest::PromptAttachment(
+                req.id.clone(),
+                upload,
+            )));
         }
         JSONRPCMessage::Request(req) if req.method == "web/goal/change" => {
             let change = goal_actions::Change::parse(req, tab)
@@ -4550,6 +4585,7 @@ struct BrowserTab {
     receipt_query: Option<RequestId>,
     resume_selection: Option<String>,
     contended_writer: Option<ThreadId>,
+    drain_queue_selection: Option<ThreadId>,
     home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
     search_token: Option<String>,
@@ -4971,6 +5007,7 @@ impl BrowserTab {
 
     fn invalidate_selection(&mut self) {
         self.queue_previews.clear();
+        self.drain_queue_selection = None;
         self.worktree_page = None;
         self.worktree_commands = Default::default();
         self.contended_writer = None;
@@ -5368,13 +5405,16 @@ impl BrowserTab {
             } else if let Some(id) = &self.resume_selection {
                 if attached
                     && self.account_attached
-                    && serde_json::from_str::<codex_app_server_protocol::JSONRPCError>(text)
-                        .is_ok_and(|reply| {
-                            reply.error.message
-                                == format!("thread {id} already has an active writer")
-                        })
+                    && let Ok(reply) =
+                        serde_json::from_str::<codex_app_server_protocol::JSONRPCError>(text)
                 {
-                    self.contended_writer = ThreadId::from_string(id).ok();
+                    if reply.error.message == format!("thread {id} already has an active writer") {
+                        self.contended_writer = ThreadId::from_string(id).ok();
+                    } else if reply.error.data.as_ref().is_some_and(|data| {
+                        data["reason"] == "serverShuttingDown" && data["queueDuringDrain"] == true
+                    }) {
+                        self.drain_queue_selection = ThreadId::from_string(id).ok();
+                    }
                 }
             } else {
                 self.readable_selection = false;
