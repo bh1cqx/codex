@@ -131,6 +131,8 @@ async function check(browser, phone) {
     const pathButton = status.getByRole("button", { name: "Copy worktree path" });
     const beforeCopy = reads.length;
     await expect(pathButton).toBeVisible();
+    await expect(pathButton).toHaveAccessibleName(`Copy worktree path ${linked}`);
+    await expect(pathButton).toHaveAttribute("title", linked);
     await pathButton.press("Enter");
     assert.equal(await page.evaluate(() => window.worktreeCopy), linked);
     assert.equal(reads.length, beforeCopy);
