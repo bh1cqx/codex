@@ -17,6 +17,30 @@ use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 
+#[test]
+fn worktree_uses_a_thread_uuid_when_the_session_is_omitted() -> anyhow::Result<()> {
+    let cli = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let home = tempfile::tempdir()?;
+    let target = codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
+    for (id, code, message) in [
+        ("not-a-uuid", 2, "<SESSION>"),
+        (
+            "123e4567-e89b-12d3-a456-426614174000",
+            1,
+            "app server's host",
+        ),
+    ] {
+        assert_cmd::Command::new(&cli)
+            .env("CODEX_HOME", home.path())
+            .env(target, id)
+            .args(["worktree", "--remote", "ws://127.0.0.1:1"])
+            .assert()
+            .code(code)
+            .stderr(predicates::str::contains(message));
+    }
+    Ok(())
+}
+
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
         .current_dir(cwd)

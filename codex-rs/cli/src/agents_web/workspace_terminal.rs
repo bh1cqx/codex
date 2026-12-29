@@ -17,6 +17,7 @@ use axum::extract::ws::close_code;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_protocol::ThreadId;
+use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use futures::SinkExt;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -105,11 +106,11 @@ fn interactive_command(shell: &Path) -> Vec<String> {
     vec![shell.to_string_lossy().into_owned()]
 }
 
-fn launch(shell: &Path, cwd: &str, size: Size) -> Value {
+fn launch(shell: &Path, cwd: &str, size: Size, thread_id: Option<ThreadId>) -> Value {
     json!({"id": START, "method": "command/exec", "params": {
         "command": interactive_command(shell), "cwd": cwd, "processId": PROCESS, "tty": true,
         "size": size, "disableTimeout": true, "disableOutputCap": true,
-        "env": {"TERM":"xterm-256color", "COLORTERM":"truecolor", "SHELL":shell}
+        "env": {"TERM":"xterm-256color", "COLORTERM":"truecolor", "SHELL":shell, (CODEX_THREAD_ID_ENV_VAR):thread_id}
     }})
 }
 
@@ -118,9 +119,12 @@ async fn start_shell(
     shell: &Path,
     cwd: &str,
     size: Size,
+    thread_id: Option<ThreadId>,
 ) -> anyhow::Result<()> {
     daemon
-        .send(DaemonMessage::text(launch(shell, cwd, size).to_string()))
+        .send(DaemonMessage::text(
+            launch(shell, cwd, size, thread_id).to_string(),
+        ))
         .await?;
     // On this connection a successful resize means even a silent shell can accept input.
     daemon.send(DaemonMessage::text(json!({"id":READY,"method":"command/exec/resize","params":{"processId":PROCESS,"size":size}}).to_string())).await?;
@@ -308,7 +312,7 @@ pub(super) async fn serve(
             ))
             .await?;
     } else {
-        start_shell(&mut daemon, shell.executable(), &cwd, size).await?;
+        start_shell(&mut daemon, shell.executable(), &cwd, size, None).await?;
     }
     let lookup_timeout = tokio::time::sleep(Duration::from_secs(10));
     tokio::pin!(lookup_timeout);
@@ -370,7 +374,7 @@ pub(super) async fn serve(
                     };
                     directory_request = None;
                     cwd = Cow::Owned(directory);
-                    start_shell(&mut daemon, shell.executable(), &cwd, size).await?;
+                    start_shell(&mut daemon, shell.executable(), &cwd, size, Some(thread)).await?;
                 } else if msg["id"] == START && directory_request.is_none() {
                     if !ready && let Some(message) = msg["error"]["message"].as_str() {
                         browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, message))).await?;
@@ -442,6 +446,7 @@ mod tests {
             Path::new("/bin/sh"),
             "/fixture/project",
             Size { rows: 24, cols: 80 },
+            None,
         );
         let p = &cmd["params"];
         assert_eq!(
@@ -449,6 +454,15 @@ mod tests {
             json!(interactive_command(Path::new("/bin/sh")))
         );
         assert_eq!(p["env"]["SHELL"], "/bin/sh");
+        assert_eq!(p["env"].get(CODEX_THREAD_ID_ENV_VAR), Some(&Value::Null));
+        let id = ThreadId::new();
+        let session = launch(
+            Path::new("/bin/sh"),
+            "/fixture/project",
+            Size { rows: 24, cols: 80 },
+            Some(id),
+        );
+        assert_eq!(session["params"]["env"][CODEX_THREAD_ID_ENV_VAR], json!(id));
         assert_eq!(p["cwd"], "/fixture/project");
         assert_eq!(p["tty"], true);
         assert!(p.get("sandboxPolicy").is_none() && p.get("permissionProfile").is_none());
