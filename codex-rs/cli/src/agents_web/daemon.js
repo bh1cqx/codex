@@ -2927,6 +2927,7 @@ export function createAgentClient({
   let legacySearchUnavailable = false;
   const previewQueue = new Map();
   let openingPreview;
+  let previewAfterSelection;
   const previewChildren = new Map();
   const pendingChildPreviews = new Set();
   let visiblePreviewFamily, childPreviewParent, preferChildPreview = true;
@@ -4000,6 +4001,7 @@ export function createAgentClient({
 
   function forgetPreviews() {
     openingPreview = null;
+    previewAfterSelection = undefined;
     details.clear();
     liveCatalogTurns.clear();
     catalogPreviewUnsupported = false;
@@ -4268,6 +4270,8 @@ export function createAgentClient({
   }
 
   function loadPreviews() {
+    // The ordinary catalog poll resumes previews if the foreground read stalls.
+    if (previewAfterSelection === selection) return;
     // A scan waiting on its next page keeps its cursor without occupying a worker.
     const visibleBurst = catalogItemPageSupported && visiblePreviewIds?.size;
     while (previewJobs.size - previewContinuations.length < (visibleBurst ? MAX_PREVIEW_SCANS : PREVIEW_WORKERS)) {
@@ -7425,6 +7429,7 @@ export function createAgentClient({
   }
 
   function refresh(recentOnly = false) {
+    if (recentOnly) previewAfterSelection = undefined;
     if (filePreviewOnly || singleThreadId || state.connection !== "connected")
       return Promise.resolve();
     if (state.catalogStatus === "error" && !recentOnly) {
@@ -9508,9 +9513,21 @@ export function createAgentClient({
     activeSideStorage = sideStorage;
     state.error = null;
     state.loadingThread = Boolean(id);
+    const visit = selection;
+    if (!sideStorage && id && state.connection === "connected" && catalogRow(id))
+      previewAfterSelection = visit;
     changed();
     if (state.connection !== "connected") return Promise.resolve();
-    return attach(id, selection, socket, sideStorage);
+    const opening = attach(id, selection, socket, sideStorage);
+    if (previewAfterSelection === visit) {
+      const release = () => {
+        if (previewAfterSelection !== visit) return;
+        previewAfterSelection = undefined;
+        loadPreviews();
+      };
+      opening.then(release, release);
+    }
+    return opening;
   }
 
   let revertingHistory;

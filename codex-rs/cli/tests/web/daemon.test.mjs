@@ -397,6 +397,74 @@ test("a saved catalog preview can use the selected session's complete opening tu
   }
 });
 
+test("a foreground selection gets its writer before new sidebar previews", async t => {
+  for (const stalled of [false, true]) {
+    const selected = projectRow(820), neighbor = projectRow(821);
+    const visible = new Set(), previews = [];
+    let resume;
+    const {client, peer} = await fixture(t, (p, q) => {
+      if (q.method === "thread/list") p.respond(q, page(!q.params.sectionId && !q.params.sourceKinds.length ? [selected, neighbor] : []));
+      else if (q.method === "thread/resume") resume = q;
+      else if (q.method === "thread/turns/list") { previews.push(q.params.threadId); p.respond(q, page()); }
+      else return false;
+      return true;
+    }, {visiblePreviewIds:visible});
+    await until(() => client.catalogSessionById(selected.id));
+    const opening = client.openThread(selected.id);
+    await until(() => resume);
+    visible.add(selected.id).add(neighbor.id);
+    client.loadVisiblePreviews();
+    assert.deepEqual(previews, []);
+    if (stalled) {
+      await client.refresh(true);
+      await until(() => previews.length === 2);
+    }
+    const saved = {...turn("latest", [user("prompt", "Saved"), assistant("answer", "Shown on click")]), itemsView:"full"};
+    peer.respond(resume, {thread:selected, initialTurnsPage:page([saved])});
+    await opening;
+    assert.equal(client.state.turns[0].items[1].text, "Shown on click");
+    if (!stalled) {
+      await until(() => previews.includes(neighbor.id));
+      assert.deepEqual(previews, [neighbor.id]);
+      assert.equal(client.catalogRow(selected.id).lastMessage, "Shown on click");
+    }
+  }
+});
+
+test("a late resume cannot release a new selection's preview or refill a retired catalog", async t => {
+  const first = projectRow(820), second = projectRow(821), visible = new Set();
+  const resumes = [], reads = [];
+  let changedAccount = false;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/list")
+      p.respond(q, page(!changedAccount && !q.params.sectionId && !q.params.sourceKinds.length ? [first, second] : []));
+    else if (q.method === "thread/resume") resumes.push(q);
+    else if (q.method === "thread/turns/list") { reads.push(q.params.threadId); p.respond(q, page()); }
+    else return false;
+    return true;
+  }, {visiblePreviewIds:visible});
+  await until(() => client.catalogSessionById(first.id));
+  const opening = client.openThread(first.id);
+  await until(() => resumes.length === 1);
+  visible.add(first.id).add(second.id);
+  client.loadVisiblePreviews();
+  const replacement = client.openThread(second.id);
+  await until(() => resumes.length === 2);
+  peer.respond(resumes[0], {thread:first, initialTurnsPage:page()});
+  await opening;
+  assert.equal(client.state.selectedId, second.id);
+  client.loadVisiblePreviews();
+  assert.deepEqual(reads, []);
+  changedAccount = true;
+  peer.notify("account/updated", {authMode:"chatgpt"});
+  await until(() => client.state.catalogStatus === "ready" && !client.catalogSessionById(first.id));
+  peer.respond(resumes[1], {thread:second, initialTurnsPage:page()});
+  await replacement;
+  client.loadVisiblePreviews();
+  assert.deepEqual(reads, []);
+  assert.equal(client.catalogRow(second.id), undefined);
+});
+
 test("metadata notifications only replace catalog rows when a displayed field changes", async (t) => {
   const entry = projectRow(1);
   const { client, peer } = await fixture(t, (p, q) => {
