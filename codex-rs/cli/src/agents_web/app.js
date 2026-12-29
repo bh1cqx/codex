@@ -1328,10 +1328,14 @@ maximizeConversation.onkeydown = (event) => {
 };
 const titleRow = $("conversation-title").closest(".conversation-title-row");
 const detailsToggle = $("session-details-toggle");
+function sessionDetailsCollapsed() {
+  return (phoneHeader.matches || duoLayout.mode) && detailsToggle.getAttribute("aria-expanded") === "false";
+}
 detailsToggle.onclick = () => {
   const expanded = detailsToggle.getAttribute("aria-expanded") === "false";
   detailsToggle.setAttribute("aria-expanded", String(expanded));
   renderDetailsPermission(lastHeaderProfile?.permissions);
+  updateWorktreeLabel(state?.thread);
 };
 function placeSessionTitle() {
   const compact = (phoneHeader.matches || duoLayout.mode) && !$("conversation").hidden;
@@ -3259,9 +3263,14 @@ function statusReportOpen() {
 }
 function updateWorktreeLabel(thread, refresh = false) {
   const directory = client.worktreeDirectory;
-  if ((!lastHeaderProfile?.directory && !statusReportOpen()) || !thread || !directory || thread.id !== state.selectedId ||
+  const headerVisible = lastHeaderProfile?.directory && !sessionDetailsCollapsed();
+  if (!thread || !directory || thread.id !== state.selectedId ||
       state.connection !== "connected" || state.loadingThread || state.sessionUnavailable ||
       accountResetting || draftScope.pending) return clearWorktreeLabel();
+  if (!headerVisible && !statusReportOpen()) {
+    if (!currentWorktreeVisit(worktreeVisit) || refresh) clearWorktreeLabel();
+    return;
+  }
   const hint = client.worktreeCommand, revision = client.worktreeRevision;
   const same = worktreeVisit?.current() && worktreeVisit.directory === directory && worktreeVisit.hint === hint;
   if (same && (worktreeVisit.unsupported ||
@@ -16630,8 +16639,7 @@ function accountQuotas(rates) {
 function renderDetailsPermission(showPermissions) {
   const fullAccess = Boolean(
     showPermissions &&
-      (phoneHeader.matches || duoLayout.mode) &&
-      detailsToggle.getAttribute("aria-expanded") === "false" &&
+      sessionDetailsCollapsed() &&
       state?.connection === "connected" &&
       !state.loadingThread &&
       !state.sessionUnavailable &&

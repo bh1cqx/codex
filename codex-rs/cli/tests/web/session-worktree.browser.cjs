@@ -42,9 +42,30 @@ async function check(browser, phone) {
     await row(parent).waitFor();
     assert.deepEqual(reads, []);
     await row(parent).click();
-    if (phone) await page.locator("#session-details-toggle").click();
+    if (phone) {
+      await expect(page.locator('[data-item-id="saved"]')).toBeAttached();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      assert.deepEqual(reads, []);
+      await page.locator("#session-details-toggle").click();
+    }
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Worktree · " + root + " · main");
+    const firstRead = { threadId: parent, turnId: "now", itemId: "saved" };
+    const visibleReads = [firstRead];
+    assert.deepEqual(reads, [firstRead]);
+    if (phone) {
+      const count = reads.length, details = page.locator("#session-details-toggle");
+      await details.click();
+      await details.click();
+      await expect(status).toBeVisible();
+      assert.equal(reads.length, count);
+      await details.click();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      assert.equal(reads.length, count);
+      await details.click();
+      await expect.poll(() => reads.length).toBe(count + 1);
+      visibleReads.push(firstRead);
+    }
     await expect(page.locator('[data-item-id="old-item"]')).toBeAttached();
     notice("item/completed", { threadId: parent, turnId: "old", item: { ...cmd("old-item", twin), status: "completed" } });
     await expect(status).toHaveAttribute("title", "Worktree · " + root + " · main");
@@ -84,7 +105,7 @@ async function check(browser, phone) {
     await expect(page.locator('[data-item-id="same"]')).toBeAttached();
     await expect(status).toHaveText("Command worktree · " + linked + " · detached HEAD");
     assert.deepEqual(reads, [
-      { threadId: parent, turnId: "now", itemId: "saved" }, { threadId: parent, turnId: "now", itemId: "hold" },
+      ...visibleReads, { threadId: parent, turnId: "now", itemId: "hold" },
       { threadId: parent, turnId: "now", itemId: "go" },
     ]);
     await expect(message).toHaveValue("Keep my draft");
@@ -190,7 +211,13 @@ async function check(browser, phone) {
     notice("web/preferences/changed", prefs);
     await expect.poll(() => Boolean(race)).toBe(true);
     if (phone) await page.locator("#back").click();
+    const beforeSwitch = reads.length;
     await row(other).click();
+    if (phone) {
+      await expect(page.locator("#thread-location")).toHaveText(root + "/src");
+      assert.equal(reads.length, beforeSwitch);
+      await page.locator("#session-details-toggle").click();
+    }
     await expect.poll(() => reads.at(-1)?.threadId).toBe(other);
     race({ worktree: { path: twin, branch: "other", source: "command" } });
     await expect(status).toBeHidden();
