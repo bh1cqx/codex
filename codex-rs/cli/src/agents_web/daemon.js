@@ -9133,7 +9133,8 @@ export function createAgentClient({
     function poll() {
       if (writerRetry !== retry) return;
       clearTimeout(retry.timer);
-      if (globalThis.document?.hidden || retry.attempt) return;
+      if (globalThis.document?.hidden || retry.attempt ||
+          (drainingPeer === socket && !matchingBuilds && !retry.released)) return;
       if (state.loadingThread || originLookup || openingOrigin || sideOpen) {
         schedule();
         return;
@@ -9471,21 +9472,22 @@ export function createAgentClient({
             unavailable("This session was archived.", "archived");
             return;
           }
-          if (writerProbe && !writerProbe.refresh) {
+          const draining = serverDraining(error);
+          if (writerProbe && (!writerProbe.refresh || draining)) {
             // The daemon can reject a resume before checking the writer lease.
             if (error.code === -32001) return;
             if (busyWriter) {
+              writerProbe.released = false;
               watchWriter(id);
               return;
             }
-            if (!serverDraining(error)) throw error;
-            if (error.data?.queueDuringDrain !== true) return;
+            if (!draining) throw error;
+            if (error.data?.queueDuringDrain !== true || (!matchingBuilds && !writerProbe.released)) return;
             stopWriterRetry();
           }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           receiptReads.delete(id);
           // Freeze the receipt before loading history so it cannot describe a later, unseen result.
-          const draining = serverDraining(error);
           let member = false;
           if (draining && sideStorage !== "temporary") {
             const owner = sideStorage === "attached" ? parent : null;
@@ -11941,7 +11943,10 @@ export function createAgentClient({
       return;
     }
     if (method === "web/session/writerReleased") {
-      if (p.threadId === state.selectedId) writerRetry?.poll();
+      if (writerRetry && p.threadId === state.selectedId) {
+        writerRetry.released = true;
+        writerRetry.poll();
+      }
       return;
     }
     if (method === "web/daemon/drainState") {
@@ -14142,6 +14147,8 @@ export function createAgentClient({
       const id = state.selectedId;
       if (!frozenReceipt || historyAvailability(id) !== "online")
         throw new Error("Open a connected saved session first.");
+      if (writerRetry && drainingPeer === socket && !matchingBuilds && !writerRetry.released)
+        return writerRetry.attempt ?? Promise.resolve();
       if (writerRetry?.attempt) {
         writerRetry.refresh = true;
         return writerRetry.attempt;
