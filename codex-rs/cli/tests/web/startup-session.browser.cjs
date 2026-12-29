@@ -227,7 +227,7 @@ async function linkedOpening(browser, mode) {
   const page = await browser.newPage();
   const target = "turn 04/notes?tag=one&next#read+λ";
   const build = "a".repeat(40);
-  let releaseModule, ready, locates = 0, targetReads = 0;
+  let releaseModule, ready, locates = 0, targetReads = 0, recentPages = 0;
   const module = new Promise(resolve => { releaseModule = resolve; });
   try {
     await page.addInitScript(() => {
@@ -252,6 +252,7 @@ async function linkedOpening(browser, mode) {
       } else if (method === "thread/turns/locate") {
         assert.deepEqual(params,{threadId:id,turnId:target});locates++;send({turnCursor:"target"});
       } else if (method === "thread/turns/list") {
+        if (params.cursor === "previous" && params.itemsView === "full") recentPages++;
         const first = params.cursor === "target" && ++targetReads === 1;
         if (mode === "failed page" && first) {
           peer.send(JSON.stringify({id:requestId,error:{code:-32000,message:"Try again"}}));
@@ -283,6 +284,8 @@ async function linkedOpening(browser, mode) {
     await expect(page.locator('[data-turn-start="'+target+'"]')).toBeFocused();
     await expect(page.getByText("Earlier linked answer",{exact:true}).first()).toBeVisible();
     await expect(page.locator("#message")).toBeEditable();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done, 0))));
+    assert.equal(recentPages, mixed ? 1 : 0, "An indexed link to an earlier turn skips the automatic recent page");
     assert.equal(locates,1);
     assert.equal(targetReads, ["failed page", "oversized", "updated"].includes(mode) ? 2 : 1);
     if (mode === "oversized") assert.equal(await page.evaluate(() => window.oversizedParses), 0);

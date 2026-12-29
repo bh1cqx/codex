@@ -9354,6 +9354,9 @@ export function createAgentClient({
           refreshRecentSides(true);
           const remaining = HISTORY.limit - page.data.length;
           if ((olderCursor && remaining > 0) || checkLegacyTail) {
+            // A direct link to an earlier turn loads that page at its own cursor.
+            const linked = direct && !reopening && matchingBuilds && turnLocationSupported && handshake.linkedTurn?.(id);
+            if (linked && !recent.some(turn => turn.id === linked)) return;
             const cursor = olderCursor;
             initialHistory = new Promise((done) => {
               scheduleHistory(() => {
