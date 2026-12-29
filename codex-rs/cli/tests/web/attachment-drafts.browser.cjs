@@ -449,8 +449,9 @@ async function largeDraftFiles(browser) {
     await fixture(ids, ({ peer, id: request, method, params }) => {
       if (method === "web/promptAttachment/upload") {
         assert.equal(params.threadId, id);
-        assert.equal(params.name, name);
-        assert(Buffer.from(params.dataBase64, "base64").equals(bytes));
+        const expected = params.name === name ? bytes : bytes.subarray(0, 1024 * 1024);
+        assert([name, "Collected notes.docx"].includes(params.name));
+        assert(Buffer.from(params.dataBase64, "base64").equals(expected));
         uploads++;
         firstUpload();
         if (!block) peer.send(JSON.stringify({ id: request, result: { path: "/attachments/file.bin" } }));
@@ -544,6 +545,21 @@ async function largeDraftFiles(browser) {
     await page.reload();
     await ready();
     await list.getByRole("button", { name: "Remove Small note.txt" }).click();
+    const medium = { name: "Collected notes.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: bytes.subarray(0, 1024 * 1024) };
+    const savedBodies = () => page.evaluate(() => Object.keys(sessionStorage).filter(k => k.includes("codex-attachment-body:")).length);
+    await files.setInputFiles(medium);
+    await ready();
+    assert.equal(await savedBodies(), 1);
+    await page.reload();
+    await ready();
+    await send.click();
+    await page.waitForFunction(() => !sessionStorage.getItem("codex-pending-side-drafts"));
+    assert.equal(starts, 2);
+    assert.equal(await savedBodies(), 0);
+    await files.setInputFiles(medium);
+    await ready();
+    await list.getByRole("button", { name: "Remove " + medium.name }).click();
+    assert.equal(await savedBodies(), 0);
     await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
     await list.getByText("Reattach after reload", { exact: true }).waitFor();
     await page.reload();
@@ -589,7 +605,7 @@ async function draftFileRetention(browser) {
       const second = { ...body, id: "second" };
       files.set("thread-a", [body, second]);
       await changed;
-      filled = files.isVolatile(second);
+      filled = !files.isVolatile(second) && !!sessionStorage.getItem("owner-a:codex-attachment-body:thread-a:second");
       const count = db.transaction("files").objectStore("files").count();
       const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
       db.close();

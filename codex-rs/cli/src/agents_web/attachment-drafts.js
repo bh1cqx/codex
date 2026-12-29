@@ -179,16 +179,22 @@ export class TabAttachmentDrafts {
     let bytes;
     try { bytes = await this.#file(thread, file.id, "read"); } catch {}
     if (bytes instanceof ArrayBuffer) {
-      this.#saved.add(file.id);
       file.part = { ...part, blob: new Blob([bytes], { type: "application/octet-stream" }) };
     } else {
-      file.missingInput = part;
+      let url;
+      try { url = sessionStorage.getItem(this.scope + bodyKey(thread, file.id)); } catch {}
+      if (url?.startsWith("data:application/octet-stream;base64,")) {
+        file.part = { ...part, url };
+        delete file.storedPart;
+      } else file.missingInput = part;
     }
+    if (file.part) this.#saved.add(file.id);
     this.onEvict();
   }
   releaseFile(thread, file) {
     if (this.retained(thread, file.id) || this.get(thread).some(entry => entry.id === file.id)) return;
     this.#saved.delete(file.id);
+    try { sessionStorage.removeItem(this.scope + bodyKey(thread, file.id)); } catch {}
     void this.#file(thread, file.id, "remove").catch(() => {});
   }
   #draft(thread) {
@@ -318,7 +324,7 @@ export class TabAttachmentDrafts {
         this.#evicted.delete(file);
         this.#saved.delete(file.id);
         if (file.part?.blob || file.storedPart) this.releaseFile(thread, file);
-        sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+        else sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
       }
       if (!files.length) {
         sessionStorage.removeItem(key);
@@ -341,8 +347,14 @@ export class TabAttachmentDrafts {
           this.#saving.add(file);
           void file.part.blob.arrayBuffer().then(bytes => {
             if (current()) return this.#file(thread, file.id, "write", bytes);
-          }).then(saved => {
-            if (saved && current()) this.#saved.add(file.id);
+          }).catch(() => false).then(async saved => {
+            if (!current()) return;
+            if (!saved) {
+              const url = await fileDataUrl(file.part.blob);
+              if (!current()) return;
+              sessionStorage.setItem(this.scope + bodyKey(thread, file.id), url);
+            }
+            this.#saved.add(file.id);
           }).catch(() => {}).finally(() => {
             this.#saving.delete(file);
             this.onEvict();
