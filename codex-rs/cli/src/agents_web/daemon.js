@@ -2639,6 +2639,7 @@ export function createAgentClient({
   let creating = null;
   let queueRead = null;
   let queueMove = null;
+  let queuePreviewSupported = false;
   function refreshQueue(threadId) {
     if (threadId !== state.selectedId) return;
     if (queueRead?.current()) {
@@ -2677,7 +2678,8 @@ export function createAgentClient({
         do {
           const visit = drainQueueVisit;
           const watch = !cursor && visit?.id === threadId && visit.account === catalogAccount && !visit.watchUnsupported;
-          const params = { threadId, limit: 50, ...(cursor && { cursor }), ...(watch && { watchDuringDrain: true }) };
+          const params = { threadId, limit: 50, ...(cursor && { cursor }), ...(watch && { watchDuringDrain: true }),
+            ...(queuePreviewSupported && { deferMedia: true }) };
           const page = await request("thread/queue/list", params, undefined, AbortSignal.timeout(READ_TIMEOUT_MS)).catch(error => {
             if (watch && visit === drainQueueVisit && read.current() &&
                 error.code === -32601 && error.message === "Unsupported browser request") {
@@ -2718,6 +2720,34 @@ export function createAgentClient({
     }
   }
 
+  async function readQueuedInput(threadId, item, signal) {
+    const current = sessionVisit(threadId);
+    const present = () => current() && state.thread?.id === threadId && !state.sessionUnavailable && state.queued.includes(item);
+    const unavailable = "This queued message changed or has already started. Reopen it to read its current input.";
+    signal?.throwIfAborted();
+    if (!present()) throw new Error(unavailable);
+    const preview = item.input ?? item.content;
+    if (item.webInputRevision === undefined) return preview;
+    if (!queuePreviewSupported || typeof item.webInputRevision !== "string" || !item.webInputRevision || !Array.isArray(preview))
+      throw new Error(unavailable);
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const reply = await request("web/queue/read", { threadId, queuedSubmissionId: item.id, expectedRevision: item.webInputRevision },
+      undefined, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    if (!present() || !Array.isArray(reply?.input) || reply.input.length !== preview.length ||
+        !preview.every((part, index) => {
+          if (typeof part?.type !== "string") return false;
+          const full = reply.input[index];
+          if ((part.type === "image" || part.type === "audio") && !Object.hasOwn(part, "url") && !Object.hasOwn(part, "fileId")) {
+            if (typeof full?.url !== "string" || !full.url.startsWith("data:")) return false;
+            const { url, ...metadata } = full;
+            return sameCatalogData(metadata, part);
+          }
+          return sameCatalogData(full, part);
+        }))
+      throw new Error(unavailable);
+    return reply.input;
+  }
+
   function editQueued(threadId, item) {
     const current = sessionVisit(threadId);
     if (
@@ -2732,7 +2762,7 @@ export function createAgentClient({
     )
       return null;
     const input = item.input;
-    let lastQueue, lastInput = input;
+    let lastQueue, lastRow = item;
     let unchanged = true;
     const original = input.filter(editableQueueText).map((part) => part.text);
     if (!original.length) return null;
@@ -2747,10 +2777,10 @@ export function createAgentClient({
         return false;
       if (lastQueue === state.queued) return unchanged;
       lastQueue = state.queued;
-      const live = lastQueue.find((entry) => entry.id === item.id)?.input;
-      if (live !== lastInput) {
-        lastInput = live;
-        unchanged = sameCatalogData(live, input);
+      const row = lastQueue.find((entry) => entry.id === item.id);
+      if (row !== lastRow) {
+        lastRow = row;
+        unchanged = row?.webInputRevision === item.webInputRevision && sameCatalogData(row?.input, input);
       }
       return unchanged;
     };
@@ -2760,10 +2790,13 @@ export function createAgentClient({
       original,
       input,
       async save(texts, onConfirmed) {
-        if (!present())
-          throw new Error(
-            "This queued message changed or has already started. Reopen it to edit the current text.",
-          );
+        const stale = "This queued message changed or has already started. Reopen it to edit the current text.";
+        if (!present()) throw new Error(stale);
+        let expectedInput = input;
+        if (item.webInputRevision !== undefined) {
+          expectedInput = await readQueuedInput(threadId, lastRow);
+          if (!present()) throw new Error(stale);
+        }
         const backup = temporaryDrafts.get(item.id);
         const corrected = backup && { ...backup, text: texts.join("\n\n") };
         if (
@@ -2781,7 +2814,7 @@ export function createAgentClient({
           updated = await request("web/queue/edit", {
             threadId,
             queuedSubmissionId: item.id,
-            expectedInput: input,
+            expectedInput,
             texts,
           });
         } catch (error) {
@@ -13092,6 +13125,7 @@ export function createAgentClient({
         turnLocationSupported = initialized?.webTurnLocation === true;
         sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
         sideResumeSupported = initialized?.webSideResume === true;
+        queuePreviewSupported = initialized?.webQueuePreview === true;
         savedOpeningSupported = initialized?.webSavedOpening === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),
@@ -14526,6 +14560,7 @@ export function createAgentClient({
     },
     moveQueued,
     editQueued,
+    readQueuedInput,
     canEditQueued: () => daemonVersionAtLeast(daemonVersion, 170),
     async removeQueued(
       queuedSubmissionId,
@@ -14540,7 +14575,10 @@ export function createAgentClient({
       const row = state.queued.find((item) => item.id === queuedSubmissionId);
       if (!row) return null;
       // The daemon confirms removal with a boolean. A concurrent notification can remove this row first.
-      const input = row.input ?? row.content;
+      const input = row.webInputRevision === undefined ? row.input ?? row.content : await readQueuedInput(threadId, row);
+      if (row.webInputRevision !== undefined &&
+          (writableThread() !== threadId || !state.queued.includes(row) || state.queueStartingId === queuedSubmissionId))
+        throw new Error("This queued message changed or has already started. Reopen it before removing it.");
       if (
         !Array.isArray(input) ||
         !input.length ||

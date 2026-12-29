@@ -87,6 +87,7 @@ const ccxBoot = (() => {
       webTurnLocation: true,
       webSideLinkOpen: true,
       webSideResume: true,
+      webQueuePreview: true,
       webSavedOpening: true,
       webDaemonDrain: true,
       webModelLaunchDefaults: true,

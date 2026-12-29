@@ -8276,6 +8276,94 @@ test("a burst of queue changes discards obsolete pages and publishes the latest 
   assert.deepEqual(snapshots, [["a", ["first", "second"]]]);
 });
 
+test("compact queue rows retain receipts and load inline media only for the requested action", async t => {
+  const prompt = {type:"text", text:"Send this", text_elements:[]};
+  const native = [prompt, {type:"image", detail:"original", url:"data:image/png;base64,YQ=="},
+    {type:"audio", url:"data:audio/wav;base64,Yg=="}, {type:"image", fileId:"saved"}];
+  const compact = native.map(({url, ...part}) => part);
+  const rows = [{id:"mixed", clientUserMessageId:"delivery", webInputRevision:"first", input:compact},
+    {id:"plain", clientUserMessageId:"other", input:[prompt]}], reads = [], edits = [], snapshots = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") {
+      assert.equal(q.params.webQueuePreview, true);
+      p.respond(q, {userAgent:"codex/0.181.0", webQueuePreview:true});
+    } else if (q.method === "thread/resume")
+      p.respond(q, {thread:row("a", 1, {canAcceptDirectInput:true}), initialTurnsPage:page()});
+    else if (q.method === "thread/queue/list") {
+      assert.equal(q.params.deferMedia, true);
+      p.respond(q, page(rows));
+    } else if (q.method === "web/queue/read") reads.push(q);
+    else if (q.method === "web/queue/edit") { edits.push(q.params); p.respond(q,{updated:true}); }
+    else if (q.method === "thread/queue/delete") p.respond(q,{deleted:true});
+    else return false;
+    return true;
+  }, {onQueueSnapshot:(_id,snapshot)=>snapshots.push(snapshot)});
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 2);
+  const [mixed, plain] = client.state.queued;
+  assert.equal(snapshots.at(-1)[0].clientUserMessageId, "delivery");
+  assert.deepEqual(await client.readQueuedInput("a",plain), [prompt]);
+  const editor = client.editQueued("a",mixed);
+  assert.deepEqual(editor.original, ["Send this"]);
+  assert.equal(reads.length, 0);
+  const detail = client.readQueuedInput("a",mixed);
+  assert.deepEqual(reads[0].params, {threadId:"a",queuedSubmissionId:"mixed",expectedRevision:"first"});
+  peer.respond(reads[0],{input:native});
+  assert.deepEqual(await detail,native);
+  assert.deepEqual(mixed.input, compact);
+  const saving = editor.save(["Changed"],()=>{});
+  await until(() => reads.length === 2);
+  assert.equal(edits.length,0);
+  peer.respond(reads[1],{input:native});
+  await saving;
+  assert.deepEqual(edits[0].expectedInput,native);
+  let recovered;
+  const moving = client.removeQueued("mixed","a",input=>{recovered=input;});
+  await until(() => reads.length === 3);
+  assert.equal(recovered,undefined);
+  peer.respond(reads[2],{input:native});
+  assert.deepEqual((await moving).input,native);
+  assert.deepEqual(recovered,native);
+});
+
+test("a replaced or canceled queue attachment cannot populate, edit or remove an obsolete row", async t => {
+  const preview = [{type:"text",text:"Keep"}, {type:"image"}];
+  let revision="one", raw=[preview[0], {type:"image",url:"data:image/png;base64,YQ=="}];
+  const lookups=[];
+  const {client,peer}=await fixture(t,(p,q)=>{
+    if(q.method==="initialize") p.respond(q,{userAgent:"codex/0.181.0", webQueuePreview:true});
+    else if(q.method==="thread/resume") p.respond(q,{thread:row(q.params.threadId,1,{canAcceptDirectInput:true}),initialTurnsPage:page()});
+    else if(q.method==="thread/queue/list") p.respond(q,page([{id:"q",clientUserMessageId:"same",input:preview,webInputRevision:revision}]));
+    else if(q.method==="web/queue/read") lookups.push(q);
+    else return false;
+    return true;
+  });
+  await client.openThread("a");
+  await until(()=>client.state.queued.length);
+  const original=client.state.queued[0],editor=client.editQueued("a",original);
+  const cancel=new AbortController(),stopped=client.readQueuedInput("a",original,cancel.signal);
+  cancel.abort();
+  await assert.rejects(stopped);
+  peer.respond(lookups[0],{input:raw});
+  let backedUp=false;
+  const move=client.removeQueued("q","a",()=>{backedUp=true;});
+  const save=editor.save(["Old edit"],()=>{});
+  await until(()=>lookups.length===3);
+  revision="two";
+  await client.refreshQueue("a");
+  assert.equal(editor.present(),false);
+  for(const q of lookups.slice(1)) peer.respond(q,{input:raw});
+  await Promise.all([assert.rejects(move),assert.rejects(save)]);
+  assert.equal(backedUp,false);
+  assert(!peer.messages.some(q=>["thread/queue/delete","web/queue/edit"].includes(q.method)));
+  const current=client.state.queued[0];
+  const changed=client.readQueuedInput("a",current);
+  await client.openThread("b");
+  peer.respond(lookups.at(-1),{input:raw});
+  await assert.rejects(changed);
+  assert.deepEqual(current.input, preview);
+});
+
 test("a queue edit compares attachment values across snapshots without serializing them", async t => {
   const image = { type: "image", url: "data:image/png;base64,queued-image" };
   const prompt = { type: "text", text: "Original", text_elements: [] };
