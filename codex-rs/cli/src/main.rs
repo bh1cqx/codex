@@ -7,7 +7,9 @@ use codex_app_server_daemon::BootstrapOptions as AppServerBootstrapOptions;
 use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
 use codex_arg0::Arg0DispatchPaths;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use codex_arg0::arg0_dispatch_or_else;
+use codex_arg0::arg0_dispatch_with;
 use codex_cli::cloud_config;
 use codex_cli::read_access_token_from_stdin;
 use codex_cli::read_api_key_from_stdin;
@@ -1090,25 +1092,32 @@ fn main() -> anyhow::Result<()> {
     // arg0_dispatch strips the credential before any helpers or threads start.
     let resume_token = std::env::var(codex_arg0::TERMINAL_RESUME_TOKEN_ENV).ok();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
-    arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if std::env::args_os().nth(1).as_deref()
-            == Some(std::ffi::OsStr::new("--codex-run-as-sandbox-launcher"))
-        {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--codex-run-as-sandbox-launcher"))
+    {
+        return arg0_dispatch_or_else(|arg0_paths| async move {
             anyhow::ensure!(
                 std::env::args_os().len() == 2,
                 "--codex-run-as-sandbox-launcher does not accept additional arguments"
             );
-            return codex_cli::shared_sandbox_launcher::run(arg0_paths.codex_linux_sandbox_exe)
-                .await;
-        }
-        // Finish polling the large subcommand dispatcher before polling interactive TUI events.
-        let dispatch = dispatch_cli(arg0_paths, remote_control_disabled, resume_token);
-        if let Some(tui) = Box::pin(dispatch).await? {
-            tui.await?;
-        }
-        Ok(())
-    })
+            codex_cli::shared_sandbox_launcher::run(arg0_paths.codex_linux_sandbox_exe).await
+        });
+    }
+    arg0_dispatch_with(
+        || {
+            config_override_args::try_parse_from(std::env::args_os())
+                .unwrap_or_else(|error| error.exit())
+        },
+        move |arg0_paths, cli| async move {
+            // Finish polling the large subcommand dispatcher before polling interactive TUI events.
+            let dispatch = dispatch_cli(cli, arg0_paths, remote_control_disabled, resume_token);
+            if let Some(tui) = Box::pin(dispatch).await? {
+                tui.await?;
+            }
+            Ok(())
+        },
+    )
 }
 
 // ProxyCommand needs to send EOF to OpenSSH while it can still read stdin.
@@ -1124,12 +1133,11 @@ fn ssh_stdout() -> anyhow::Result<tokio::fs::File> {
 }
 
 async fn dispatch_cli(
+    mut cli: MultitoolCli,
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
     resume_token: Option<String>,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
-    let mut cli = config_override_args::try_parse_from(std::env::args_os())
-        .unwrap_or_else(|error| error.exit());
     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
         && !matches!(
             cli.subcommand,

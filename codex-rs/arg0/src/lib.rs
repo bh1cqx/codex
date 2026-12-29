@@ -71,6 +71,10 @@ impl Arg0PathEntryGuard {
 }
 
 pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+    dispatch_and_prepare(|| ()).1
+}
+
+fn dispatch_and_prepare<T>(prepare: impl FnOnce() -> T) -> (T, Option<Arg0PathEntryGuard>) {
     let keys = [TERMINAL_RESUME_TOKEN_ENV, LEGACY_RESUME_TOKEN_ENV];
     // The interactive CLI has already copied the current token. Scrub both
     // original values before removing the entries or starting any helpers.
@@ -173,6 +177,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
     // This modifies the environment, which is not thread-safe, so do this
     // before creating any threads/the Tokio runtime.
     load_dotenv();
+    let input = prepare();
 
     let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
         InstallContext::current(),
@@ -186,7 +191,7 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
             std::env::set_var("PATH", updated_path_env_var);
         }
     }
-    path_entry_guard
+    (input, path_entry_guard)
 }
 
 fn prepare_path_env_var_with_aliases(
@@ -237,10 +242,20 @@ where
     F: FnOnce(Arg0DispatchPaths) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>>,
 {
+    arg0_dispatch_with(|| (), move |paths, ()| main_fn(paths))
+}
+
+/// Parse the CLI after helper dispatch and dotenv loading, before allocating runtime resources.
+pub fn arg0_dispatch_with<T, F, Fut>(prepare: impl FnOnce() -> T, main_fn: F) -> anyhow::Result<()>
+where
+    T: Send + 'static,
+    F: FnOnce(Arg0DispatchPaths, T) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
     // Retain the TempDir so it exists for the lifetime of the invocation of
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
-    let path_entry_guard = arg0_dispatch();
+    let (input, path_entry_guard) = dispatch_and_prepare(prepare);
     let current_exe = std::env::current_exe().ok();
 
     #[cfg(target_os = "linux")]
@@ -261,7 +276,7 @@ where
             runtime.block_on(run_main_with_arg0_guard(
                 path_entry_guard,
                 current_exe,
-                main_fn,
+                |paths| main_fn(paths, input),
             ))
         })?;
     match handle.join() {
