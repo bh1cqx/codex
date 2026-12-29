@@ -471,9 +471,10 @@ async function compressedCatalogOrder(browser) {
         }
       };
       window.catalogMessages = [];
-      window.catalogFixture.addEventListener("message", ({data}) => {
-        const msg = JSON.parse(data);
-        window.catalogMessages.push([msg.id ?? msg.method, msg.result?.data?.[0]?.preview ?? null]);
+      window.catalogFixture.addEventListener("message", event => {
+        const wire = JSON.parse(event.data);
+        window.catalogMessages.push([wire.id ?? wire.method, wire.result?.data?.[0]?.preview ?? null,
+          event.catalogMessage?.result.data[0].preview ?? null]);
       });
     });
     await expect.poll(() => Boolean(peer)).toBe(true);
@@ -485,7 +486,8 @@ async function compressedCatalogOrder(browser) {
     peer.send(JSON.stringify({ method: "account/updated", params: {} }));
     await page.evaluate(() => window.releaseCatalogPage());
     await expect.poll(() => page.evaluate(() => window.catalogMessages)).toEqual([
-      ["page-2", preview], ["thread/deleted", null], ["page-1", preview], ["account/updated", null],
+      ["page-2", preview, preview], ["thread/deleted", null, null],
+      ["page-1", preview, preview], ["account/updated", null, null],
     ]);
     await capture();
     peer.send(packed("disconnected"));

@@ -45,7 +45,7 @@ const ccxBoot = (() => {
     const compressed = Uint8Array.fromBase64
       ? Uint8Array.fromBase64(encoded)
       : Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const stream = new Response(compressed).body.pipeThrough(new DecompressionStream("gzip"));
     const reader = stream.getReader(), bytes = new Uint8Array(size);
     let offset = 0;
     try {
@@ -60,7 +60,7 @@ const ccxBoot = (() => {
       await reader.cancel();
     }
     if (offset !== size) throw Error("Incomplete compressed catalog.");
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
 
   function orderedCatalogSocket(peer) {
@@ -78,19 +78,22 @@ const ccxBoot = (() => {
       if (queuedBytes > 128 * 1024 * 1024) return peer.close();
       const deliver = async () => {
         if (peer.readyState !== WebSocket.OPEN) return;
-        let data = text;
+        let data = text, catalogMessage;
         if (packed) {
           const message = JSON.parse(text);
           if (message.id != null && !message.method && message.result?.webCatalogGzip) {
             const { result, ...envelope } = message;
-            const envelopeBytes = new TextEncoder().encode(JSON.stringify({ ...envelope, result: null })).length - 4;
-            if (result.decodedBytes + envelopeBytes > 128 * 1024 * 1024) throw Error("Catalog reply too large.");
-            message.result = await inflateCatalog(result);
-            data = JSON.stringify(message);
+            const header = JSON.stringify(envelope).slice(0, -1) + ',"result":';
+            if (result.decodedBytes + new TextEncoder().encode(header).length + 1 > 128 * 1024 * 1024) throw Error("Catalog reply too large.");
+            const page = await inflateCatalog(result);
+            message.result = JSON.parse(page);
+            catalogMessage = message;
+            data = header + page + "}";
           }
         }
         if (peer.readyState !== WebSocket.OPEN) return;
         const next = new MessageEvent("message", { data, origin: event.origin });
+        if (catalogMessage) next.catalogMessage = catalogMessage;
         delivered.add(next);
         peer.dispatchEvent(next);
       };
@@ -529,7 +532,8 @@ const ccxBoot = (() => {
     return (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
       (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method));
   }
-  function buffer({ data }) {
+  function buffer(event) {
+    const { data } = event;
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64) return discard();
     if (data.length > 1024 * 1024 - frameSize) {
@@ -540,7 +544,7 @@ const ccxBoot = (() => {
     }
     frameSize += data.length;
     let msg;
-    try { msg = JSON.parse(data); } catch { return discard(); }
+    try { msg = event.catalogMessage ?? JSON.parse(data); } catch { return discard(); }
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
@@ -665,8 +669,8 @@ const ccxBoot = (() => {
     if (!catalogPeer) hideCatalog(true);
     recentRows = pinnedRows = undefined;
     if (keepPreview) {
-      pending.addEventListener("message", ({ data }) => {
-        try { if (invalidatesOpening(JSON.parse(data))) clearPreview(); }
+      pending.addEventListener("message", event => {
+        try { if (invalidatesOpening(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
         catch { clearPreview(); }
       }, { signal: previewEvents.signal });
     } else if (!catalogPeer) clearPreview();

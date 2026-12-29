@@ -13107,8 +13107,8 @@ export function createAgentClient({
     if (adopted?.opening)
       expectOpening(adopted.opening, request("web/session/opening", null, undefined, undefined, handshake.openingId));
     peer.addEventListener("close", () => disconnected(peer));
-    peer.addEventListener("message", ({ data }) => {
-      if (peer === socket) receive(JSON.parse(data));
+    peer.addEventListener("message", event => {
+      if (peer === socket) receive(event.catalogMessage ?? JSON.parse(event.data));
     });
     const initialize = async () => {
       try {
