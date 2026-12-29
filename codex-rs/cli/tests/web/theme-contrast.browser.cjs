@@ -437,6 +437,8 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               [otherRow + " .row-title", otherRow + " .row-project"],
               "hover",
             );
+            assert(activeTitle.ratio >= activePath.ratio && hoverTitle.ratio >= hoverPath.ratio,
+              `${theme}/${scheme} keeps the title as legible as its directory`);
             assert.notDeepEqual(activeTitle.bg, hoverTitle.bg);
             all.push(activeTitle, activePath, hoverTitle, hoverPath);
           }

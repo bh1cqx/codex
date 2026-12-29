@@ -1802,7 +1802,7 @@ kbd {
 }
 #session-list .session-entry .session-row[data-attention] {
   position: relative;
-  --request-fg-muted: color-mix(in srgb, var(--muted) 60%, var(--ink));
+  --request-fg-muted: color-mix(in srgb, var(--muted) 85%, var(--ink));
   background-color: color-mix(
     in srgb,
     var(--request-ink) 6%,
@@ -1961,8 +1961,9 @@ kbd {
 }
 .row-title {
   text-align: start;
-  font-size: calc(var(--other-font-size, 14px) + 2px);
-  font-weight: 700;
+  color: var(--ink);
+  font-size: min(calc(var(--other-font-size, 14px) + 4px), 26px);
+  font-weight: 800;
   letter-spacing: -0.02em;
 }
 .decision-time {
@@ -2197,6 +2198,9 @@ kbd {
   font: var(--other-font-size, 12px) var(--mono);
   color: var(--muted);
 }
+.session-row {
+  --row-detail: color-mix(in srgb, var(--muted) 97%, var(--surface));
+}
 .snippet {
   display: grid;
   gap: 1px;
@@ -2206,9 +2210,12 @@ kbd {
   font-size: var(--other-font-size, 13px);
   line-height: 1.4;
 }
+.session-row :where(.row-project, .row-time, .snippet-line) {
+  color: var(--row-detail);
+}
 .snippet .row-operation {
-  color: var(--ink);
-  font-weight: 540;
+  color: var(--row-detail);
+  font-weight: 500;
 }
 .snippet .directory-match {
   display: -webkit-box;
