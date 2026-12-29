@@ -304,7 +304,9 @@ impl LocalThreadStore {
                 segment,
                 page.rows[..best].iter().map(|turn| turn.turn_id.as_str()),
             )?;
-            query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution')) ORDER BY turn_id, rollout_ordinal DESC");
+            query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution'))
+                 AND json_type(item_json, '$.cwd') IS NOT NULL AND json_type(item_json, '$.cwd') != 'null'
+                 ORDER BY turn_id, rollout_ordinal DESC");
             let mut rows = query.build_query_as::<(String, String)>().fetch(&mut *db);
             while let Some((turn, raw)) = rows.try_next().await? {
                 let rank = ranks[turn.as_str()];

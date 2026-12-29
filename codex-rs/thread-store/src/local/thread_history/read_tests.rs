@@ -79,6 +79,22 @@ async fn latest_command_cwd_follows_visible_turn_and_item_order() {
         sqlx::query("UPDATE thread_items SET item_json = ?, item_type = ? WHERE thread_id = ? AND item_id = ?")
             .bind(value.to_string()).bind(kind).bind(owner.to_string()).bind(&id).execute(db).await.unwrap();
     }
+    for (id, ordinal, value) in [
+        (
+            "nodir",
+            13,
+            serde_json::json!({"type":"commandExecution","id":"nodir"}),
+        ),
+        (
+            "nulldir",
+            14,
+            serde_json::json!({"type":"commandExecution","id":"nulldir","cwd":null}),
+        ),
+    ] {
+        insert_item(db, child, "new", id, ordinal).await;
+        sqlx::query("UPDATE thread_items SET item_type = '', item_json = ? WHERE thread_id = ? AND item_id = ?")
+            .bind(value.to_string()).bind(child.to_string()).bind(id).execute(db).await.unwrap();
+    }
     assert_eq!(store.latest_command_cwd(child, 1).await.unwrap(), None);
     assert_eq!(
         store.latest_command_cwd(child, 2).await.unwrap(),
