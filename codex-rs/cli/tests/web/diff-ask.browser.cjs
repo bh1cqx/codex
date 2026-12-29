@@ -40,9 +40,7 @@ async function verify(browser, mobile) {
     await p.locator("#workspace").evaluate((n) => (n.hidden = true));
     await p.evaluate(async (source) => {
       const { installDiffPanel } = await import("/diff-panel.js");
-      const { installDiffNavigation } = await import("/navigation.js");
       const { sessionDiff, resolveDiffFile } = await import("/diff.js");
-      installDiffNavigation();
       const change = (id, file, diff, kind = { type: "update" }) => ({
         id,
         type: "fileChange",

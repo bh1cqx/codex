@@ -434,6 +434,130 @@ function diffReviewBookmarks(readOwner) {
   };
 }
 
+function installDiffNavigation(panel) {
+  const phone = matchMedia("(max-width: 640px)");
+  const inline = () => panel.hasAttribute("data-duo-inline");
+  const compact = () => phone.matches || inline();
+  const popout = $("diff-popout");
+  const buttons = {
+    files: $("diff-files-toggle"),
+    options: $("diff-options-toggle"),
+  };
+  let active,
+    openingWithSlash = false;
+
+  function close(restoreFocus = false) {
+    if (!active) return;
+    const button = buttons[active];
+    active = null;
+    delete panel.dataset.mobileMenu;
+    button.setAttribute("aria-expanded", "false");
+    if (restoreFocus && (panel.open || inline())) button.focus({ preventScroll: true });
+  }
+  for (const [name, button] of Object.entries(buttons)) {
+    button.onkeydown = (event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+    };
+    button.onclick = (event) => {
+      const wasOpen = active === name;
+      close();
+      if (wasOpen || !compact()) return;
+      active = name;
+      panel.dataset.mobileMenu = name;
+      button.setAttribute("aria-expanded", "true");
+      if (!event.detail)
+        $(name === "files" ? "diff-all" : "diff-layout").focus({
+          preventScroll: true,
+        });
+    };
+  }
+  panel.addEventListener("keydown", (event) => {
+    if (
+      event.key !== "/" ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isCompositionKey(event) ||
+      event.target.closest("dialog") !== panel
+    )
+      return;
+    if (event.repeat) {
+      if (openingWithSlash && event.target === $("diff-filter"))
+        event.preventDefault();
+      return;
+    }
+    openingWithSlash = false;
+    if (event.target.closest("input,textarea,select,[contenteditable=true]"))
+      return;
+    event.preventDefault();
+    openingWithSlash = true;
+    if (compact() && active !== "files") buttons.files.click();
+    $("diff-filter").focus({ preventScroll: true });
+  });
+  window.addEventListener("keyup", (event) => {
+    if (event.key === "/" || event.code === "Slash") openingWithSlash = false;
+  });
+  window.addEventListener("blur", () => {
+    openingWithSlash = false;
+  });
+  panel.addEventListener("pointerdown", (event) => {
+    if (!active) return;
+    const button = buttons[active];
+    const menu = $(button.getAttribute("aria-controls"));
+    if (!menu.contains(event.target) && !button.contains(event.target)) close();
+  });
+  panel.addEventListener(
+    "cancel",
+    (event) => {
+      if (!active) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close(true);
+    },
+    true,
+  );
+  panel.addEventListener("diffcontextchange", () => close(true));
+  panel.addEventListener("close", () => close());
+  function toggleFor(control) {
+    return Object.values(buttons).find((button) =>
+      $(button.getAttribute("aria-controls")).contains(control),
+    );
+  }
+  // A browser can blur a control hidden by the media query before notifying resize().
+  panel.addEventListener("focusout", (event) => {
+    if (
+      panel.open &&
+      compact() &&
+      !event.relatedTarget &&
+      !event.target.getClientRects().length
+    )
+      toggleFor(event.target)?.focus({ preventScroll: true });
+  });
+  function resize() {
+    const focused = document.activeElement;
+    const owner = toggleFor(focused);
+    let restore;
+    if (compact()) {
+      $("diff-options").append(popout);
+      if (focused === popout)
+        restore = active === "options" ? popout : buttons.options;
+      else if (!active) restore = owner;
+    } else {
+      close();
+      $("diff-close").before(popout);
+      if (focused === popout) restore = popout;
+    }
+    if (panel.open || inline()) restore?.focus({ preventScroll: true });
+  }
+  panel.addEventListener("diffpresentationchange", () => {
+    close();
+    resize();
+  });
+  phone.addEventListener("change", resize);
+  resize();
+}
+
 export function installDiffPanel({
   getState,
   copyText,
@@ -458,8 +582,310 @@ export function installDiffPanel({
   readWorktree,
   onSource,
 }) {
-  const panel = $("diff-panel"),
-    list = $("diff-files"),
+  const panel = $("diff-panel");
+  panel.insertAdjacentHTML("beforeend", `
+      <div class="diff-toolbar" role="group" aria-label="Diff display">
+        <div id="diff-options" role="group" aria-label="Diff options">
+          <div class="diff-source-label">
+            <label for="diff-source">Source</label>
+            <select id="diff-source" aria-label="Diff source">
+              <option value="">Session changes</option>
+            </select>
+            <button
+              id="diff-find-source"
+              class="secondary"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="diff-source-picker"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+              <span>Session changes</span>
+            </button>
+          </div>
+          <label class="diff-compare-label" for="diff-compare" hidden
+            >Comparison
+            <select id="diff-compare" aria-label="Git comparison">
+              <option value="branch">Branch changes</option>
+              <option value="working">Uncommitted changes</option>
+              <option value="staged">Staged changes</option>
+              <option value="unstaged">Unstaged and untracked</option>
+            </select>
+          </label>
+          <button id="diff-git-refresh" type="button" class="secondary" hidden>
+            Refresh Git diff
+          </button>
+          <button id="diff-save-comparison" type="button" class="secondary" disabled hidden>
+            Download full patch
+          </button>
+          <label class="diff-layout-label" for="diff-layout"
+            ><span>Diff layout</span>
+            <select id="diff-layout" disabled>
+              <option value="auto">Auto layout</option>
+              <option value="unified">Unified</option>
+              <option value="split">Side by side</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            id="diff-find"
+            class="secondary"
+            aria-expanded="false"
+            aria-controls="diff-find-form"
+            title="Find in changes (Ctrl+F or ⌘F)"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#search" /></svg>
+            Find in changes
+          </button>
+          <button
+            id="diff-fold-all"
+            class="secondary"
+            type="button"
+            aria-controls="diff-changes"
+            hidden
+          >
+            Collapse all files
+          </button>
+        </div>
+        <span id="diff-total-stats" class="diff-stats" hidden></span>
+        <span id="diff-review-progress" hidden></span>
+        <span
+          id="diff-progress"
+          role="status"
+          title="Loading recorded changes"
+          hidden
+        ></span>
+        <div class="diff-hunk-nav" role="group" aria-label="Change navigation">
+          <button
+            id="diff-prev-hunk"
+            type="button"
+            aria-label="Previous hunk"
+            aria-keyshortcuts="P"
+            title="Previous hunk (P)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+          </button>
+          <button
+            id="diff-next-hunk"
+            type="button"
+            aria-label="Next hunk"
+            aria-keyshortcuts="N"
+            title="Next hunk (N)"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="#arrow-down" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <form
+        id="diff-find-form"
+        role="search"
+        aria-label="Find in changes"
+        hidden
+      >
+        <input
+          id="diff-find-query"
+          type="text"
+          class="answer-field"
+          aria-label="Find in changes"
+          placeholder="Find in changes"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="next"
+          dir="auto"
+        />
+        <label>
+          <input id="diff-find-case" type="checkbox" />
+          Match case
+        </label>
+        <label>
+          <input id="diff-find-words" type="checkbox" />
+          Whole words
+        </label>
+        <label>
+          <input id="diff-find-files" type="checkbox" />
+          One match per file
+        </label>
+        <select id="diff-find-lines" class="answer-field" aria-label="Lines to search">
+          <option value="all">All lines</option>
+          <option value="changed">Changed lines</option>
+          <option value="added">Added lines</option>
+          <option value="removed">Removed lines</option>
+        </select>
+        <select id="diff-find-scope" class="answer-field" aria-label="Files to search">
+          <option value="all">All files</option>
+          <option value="filtered">Filtered files</option>
+          <option value="remaining">Remaining files</option>
+          <option value="current" disabled>Current file only</option>
+        </select>
+        <span id="diff-find-count" dir="auto" role="status"></span>
+        <button
+          type="button"
+          id="diff-find-prev"
+          class="secondary"
+          aria-label="Previous match"
+          title="Previous match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-up" /></svg>
+        </button>
+        <button
+          type="submit"
+          id="diff-find-next"
+          class="secondary"
+          aria-label="Next match"
+          title="Next match"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#arrow-down" /></svg>
+        </button>
+        <button
+          type="button"
+          id="diff-find-close"
+          class="secondary"
+          aria-label="Close find"
+          title="Close find"
+        >
+          ×
+        </button>
+      </form>
+      <div id="diff-git-source-info" hidden>
+        <button id="diff-git-toggle" type="button" aria-expanded="false" aria-controls="diff-git-info" title="Worktree details">
+          <span class="sr-only">Worktree details: </span>
+          <svg class="icon" aria-hidden="true"><use href="#chevron" /></svg>
+          <span id="diff-git-comparison"></span>
+          <span aria-hidden="true">·</span>
+          <bdi id="diff-git-name"></bdi>
+        </button>
+        <p id="diff-git-info" dir="auto" tabindex="-1"></p>
+        <p id="diff-git-warnings" role="status" hidden></p>
+      </div>
+      <p id="diff-display-error" role="alert" hidden></p>
+      <div id="diff-ask-bar">
+        <button
+          id="diff-ask"
+          aria-label="Ask Codex about this"
+          class="secondary"
+          type="button"
+          disabled
+          aria-describedby="diff-line-status"
+        >
+          Ask Codex<span class="diff-ask-detail"> about this</span>
+        </button>
+        <button
+          id="diff-extend"
+          class="secondary"
+          type="button"
+          aria-pressed="false"
+          hidden
+        >
+          Extend range
+        </button>
+        <button
+          id="diff-copy-link"
+          class="secondary"
+          type="button"
+          aria-label="Copy link to selected lines"
+          title="Copy link to selected lines"
+          aria-describedby="diff-line-status"
+          hidden
+        >
+          Copy link
+        </button>
+        <button
+          id="diff-open-file"
+          class="secondary"
+          type="button"
+          title="Open the selected lines in the current worktree file in a new tab"
+          aria-describedby="diff-line-status"
+          hidden
+        >
+          Open in file
+          <svg class="icon" aria-hidden="true"><use href="#pop-out" /></svg>
+        </button>
+        <span id="diff-line-status" role="status"
+          >Select lines in one patch.</span
+        >
+      </div>
+      <span id="diff-line-keys" class="sr-only"
+        >Click a line, or use Up and Down on a patch. Hold Shift or choose
+        Extend range to select through another line.</span
+      >
+      <div id="diff-close-help" role="status" hidden>
+        Use your browser’s close button to close this tab.
+      </div>
+      <div id="diff-problem" hidden>
+        <span id="diff-error" role="alert"></span>
+        <button type="button" class="secondary" id="diff-retry">Retry</button>
+      </div>
+      <div class="diff-workspace">
+        <nav
+          id="diff-file-picker"
+          aria-label="Changed files"
+          class="diff-navigation"
+        >
+          <input
+            id="diff-filter"
+            type="search"
+            aria-label="Filter changed files"
+            aria-keyshortcuts="/"
+            title="Filter by parts of a current or former path in any order (/). Use Up or Down to focus a match."
+            placeholder="Filter files…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <select id="diff-change-type" aria-label="Change type">
+            <option value="">All changes</option>
+            <option value="add">Added</option>
+            <option value="update">Modified</option>
+            <option value="delete">Deleted</option>
+            <option value="rename">Renamed</option>
+          </select>
+          <div class="diff-file-actions">
+            <button id="diff-all" type="button" aria-pressed="true">
+              Full diff
+            </button>
+            <button id="diff-copy-paths" type="button" title="Copy the file paths shown in this list" disabled>
+              Copy paths
+            </button>
+          </div>
+          <button id="diff-this-turn" type="button" aria-pressed="true" hidden>
+            This turn
+          </button>
+          <div id="diff-files">
+            <section hidden>
+              <h3 id="diff-remaining-label">
+                Remaining <span id="diff-remaining-count"></span>
+              </h3>
+              <ul
+                id="diff-remaining-files"
+                aria-labelledby="diff-remaining-label"
+              ></ul>
+            </section>
+            <section hidden>
+              <h3 id="diff-viewed-label">
+                Viewed <span id="diff-viewed-count"></span>
+              </h3>
+              <ul
+                id="diff-viewed-files"
+                aria-labelledby="diff-viewed-label"
+              ></ul>
+            </section>
+          </div>
+          <p id="diff-filter-empty" hidden>No matching files</p>
+        </nav>
+        <section id="diff-details" aria-label="Recorded changes" tabindex="0">
+          <h3 id="diff-missing-file" dir="auto" hidden></h3>
+          <p id="diff-empty" class="empty" hidden></p>
+          <p id="diff-review-done" role="status" hidden></p>
+          <div id="diff-changes"></div>
+        </section>
+      </div>
+  `);
+  installDiffNavigation(panel);
+  const list = $("diff-files"),
     remainingList = $("diff-remaining-files"),
     viewedList = $("diff-viewed-files"),
     all = $("diff-all");

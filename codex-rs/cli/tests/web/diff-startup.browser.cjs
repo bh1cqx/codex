@@ -24,6 +24,7 @@ async function verify(browser) {
     await page.goto(origin + "/#token=fixture");
     const row = page.locator("[data-thread-id]").first();
     await expect(row).toBeVisible();
+    assert.equal(await page.locator("#diff-options").count(), 0);
     assert.equal(count, 0);
     assert.equal(rendererRequests, 0);
     await row.click();
@@ -34,11 +35,13 @@ async function verify(browser) {
     await diff.click();
     await expect.poll(() => count).toBe(1);
     await expect.poll(() => rendererRequests).toBe(1);
+    assert.equal(await page.locator("#diff-options").count(), 0);
     await page.goBack();
     await expect.poll(() => new URL(page.url()).searchParams.has("diff")).toBe(false);
     release();
     await page.waitForFunction(() => typeof document.getElementById("diff-close").onclick === "function");
     await expect(page.locator("#diff-panel")).toBeHidden();
+    assert.equal(await page.locator("#diff-options").count(), 1);
     await diff.click();
     await expect(page.locator("#diff-panel")).toBeVisible();
     assert.equal(count, 1);

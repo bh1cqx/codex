@@ -110,7 +110,6 @@ import {
   downloadTextFile,
   installCatalogColorFilter,
   installStatusFilters,
-  installDiffNavigation,
   installHeaderActions,
   installNavigator,
   literalSearchRanges,
@@ -3561,7 +3560,6 @@ function setDuoDiffVisible(active) {
   });
 }
 $("show-diff").onclick = () => diffPanel?.isInline() ? diffPanel.expand() : openDiff();
-installDiffNavigation();
 $("diff-panel").addEventListener("close", schedule);
 
 function syncDiffRoute() {
