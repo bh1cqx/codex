@@ -166,13 +166,13 @@ async function verify(browser, width) {
     await page.mouse.up();
     assert.equal(catalogLimits.length, limitsBeforeMore + 2);
     await page.mouse.move(x, y);
-    await page.mouse.down();
-    const spacer = await page.locator("#session-list").evaluateHandle(list => {
+    const spacer = await more.evaluateHandle(control => {
       const block = document.createElement("li");
       block.style.height = "180px";
-      list.append(block);
+      control.addEventListener("pointerdown", () => document.getElementById("session-list").append(block), { once: true });
       return block;
     });
+    await page.mouse.down();
     assert(await page.evaluate(([x,y]) => document.elementFromPoint(x,y)?.id !== "more-sessions", [x,y]));
     await page.mouse.up();
     await spacer.evaluate(block => block.remove());

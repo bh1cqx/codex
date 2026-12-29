@@ -5858,7 +5858,8 @@ pageFooter.addEventListener("pointerdown", event => {
   const control = event.target;
   catalogPagePress = event.isPrimary && event.button === 0 &&
     (control === moreSessions || control === retryCatalog) && !control.hasAttribute("aria-disabled")
-    ? { control, rect: control.getBoundingClientRect(), account: state.catalogAccount, scope: catalogReturnScope() }
+    ? { control, x: event.clientX, y: event.clientY, rect: control.getBoundingClientRect(),
+        account: state.catalogAccount, scope: catalogReturnScope() }
     : null;
 });
 pageFooter.addEventListener("pointercancel", () => { catalogPagePress = null; });
@@ -5869,7 +5870,9 @@ pageFooter.addEventListener("click", event => {
   if (!press || !event.detail || event.target !== pageFooter || press.control.hidden ||
       press.account !== state.catalogAccount || press.scope !== catalogReturnScope()) return;
   const { left, right, top, bottom } = press.rect;
-  if (event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom)
+  // The button can move between hit testing and the pointerdown listener.
+  const stationary = Math.floor(press.x) === Math.floor(event.clientX) && Math.floor(press.y) === Math.floor(event.clientY);
+  if (stationary || (event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom))
     press.control.click();
 });
 moreSessions.onclick = retryCatalog.onclick = async (event) => {
