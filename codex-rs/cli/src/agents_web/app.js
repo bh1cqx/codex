@@ -3216,8 +3216,17 @@ function loadFilePreview() {
     ? import(`/file-preview.js?retry=${filePreviewRetries}`)
     : import("./file-preview.js");
   filePreviewLoading = module
-    .then(({ installFilePreview }) => {
-      filePreview = installFilePreview(filePreviewOptions);
+    .then(async viewer => {
+      const panel = $("file-preview");
+      // A rollback can serve an older viewer that expects controls in the document.
+      if (!panel.firstElementChild && !viewer.installFilePreviewMarkup) {
+        const response = await fetch("/", { mode: "same-origin", redirect: "error", cache: "no-store" });
+        const controls = response.ok && new DOMParser().parseFromString(await response.text(), "text/html")
+          .getElementById("file-preview");
+        if (!controls?.firstElementChild) throw new Error("Could not load the file preview controls. Try again.");
+        panel.replaceChildren(...controls.children);
+      }
+      filePreview = viewer.installFilePreview(filePreviewOptions);
       if (filePreviewConnected) filePreview.connect();
       else if (filePreviewConnected === false) filePreview.disconnect();
       return filePreview;
@@ -3389,7 +3398,7 @@ function syncWorktreeOwner() {
   worktreeLinks = null;
   for (const link of document.querySelectorAll(".worktree-diff-link"))
     link.remove();
-  $("file-preview-worktree").hidden = true;
+  if (filePreview) $("file-preview-worktree").hidden = true;
 }
 function currentWorktreeRegistry() {
   syncWorktreeOwner();

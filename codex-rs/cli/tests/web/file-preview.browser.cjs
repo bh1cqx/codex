@@ -306,6 +306,7 @@ async function verify(browser, width, capture = async () => {}) {
       exact: true,
     });
     await local.waitFor();
+    assert.equal(await dialog.locator(":scope > *").count(), 0);
     assert.equal(await page.evaluate(() =>
       performance.getEntriesByType("resource").filter(entry => entry.name.endsWith("/file-preview.js")).length
     ), 0);
@@ -338,6 +339,29 @@ async function verify(browser, width, capture = async () => {}) {
     ));
     assert.equal(await menu.isVisible(), false);
     assert.equal(await dialog.isVisible(), false);
+    if (!mobile) {
+      const rolledBack = await ctx.newPage();
+      try {
+        let documents = 0;
+        await rolledBack.route("**/file-preview.js", route => route.fulfill({
+          contentType: "text/javascript",
+          body: `export function installFilePreview() {
+            const panel = document.getElementById("file-preview");
+            const heading = panel.querySelector("h2");
+            if (!heading) throw new Error("Missing viewer controls");
+            return { connect() {}, show() { panel.showModal(); } };
+          }`,
+        }));
+        await rolledBack.route(origin + "/", route => {
+          documents++;
+          return route.fulfill({ contentType: "text/html", body: '<dialog id="file-preview"><h2>Saved file viewer</h2></dialog>' });
+        });
+        await rolledBack.goto(`${origin}/?thread=${id}#token=test`);
+        await rolledBack.getByRole("link", { name: "report guide", exact: true }).press("Enter");
+        await rolledBack.getByRole("heading", { name: "Saved file viewer" }).waitFor();
+        assert.equal(documents, 1);
+      } finally { await rolledBack.close(); }
+    }
 
     if (!mobile) {
       const retryPage = await ctx.newPage();
