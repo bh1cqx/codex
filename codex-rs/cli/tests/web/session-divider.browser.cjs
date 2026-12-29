@@ -318,13 +318,23 @@ async function verifyShared(
     assert(!(await splitter(p).isVisible()));
     const conversation = p.locator("#conversation");
     assert.equal(await conversation.evaluate(node => node.style.getPropertyValue("--history-gutter")), "");
+    await p.locator("#history").evaluate(history => {
+      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth").get;
+      window.historyWidthReads = 0;
+      Object.defineProperty(history, "offsetWidth", { configurable: true, get() {
+        window.historyWidthReads++;
+        return width.call(this);
+      } });
+    });
     await p.locator(`.session-row[data-thread-id="${threadId}"]`).click();
     await splitter(p).waitFor();
     await p.waitForFunction(() => {
       const history = document.getElementById("history");
+      const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth").get.call(history);
       return document.getElementById("conversation").style.getPropertyValue("--history-gutter") ===
-        `${history.offsetWidth - history.clientWidth}px`;
+        `${width - history.clientWidth}px`;
     });
+    assert.equal(await p.evaluate(() => window.historyWidthReads), 0);
     return p;
   }
   try {

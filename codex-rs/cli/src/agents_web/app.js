@@ -12734,11 +12734,15 @@ function alignHistoryBottom() {
 const historyResize = new ResizeObserver((entries) => {
   const conversation = $("conversation");
   if (conversation.hidden) return;
-  if (entries.some(({ target }) => target === scroller))
-    conversation.style.setProperty(
-      "--history-gutter",
-      `${scroller.offsetWidth - scroller.clientWidth}px`,
-    );
+  const size = entries.find(({ target }) => target === scroller);
+  if (size) {
+    const width = size.borderBoxSize?.[0]?.inlineSize;
+    const gutter = width == null ? scroller.offsetWidth - scroller.clientWidth
+      : Math.round(width) - Math.round(size.contentRect.width);
+    const value = `${gutter}px`;
+    if (conversation.style.getPropertyValue("--history-gutter") !== value)
+      conversation.style.setProperty("--history-gutter", value);
+  }
   if (!restoreDuoReading()) alignHistoryBottom();
   schedulePinnedPrompt();
   checkViewedResult();
