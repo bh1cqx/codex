@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { chromium, webkit } = require("playwright");
+const { renderedContrast } = require("./theme-contrast.browser.cjs");
 
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const fixturePatch =
@@ -358,37 +359,13 @@ async function verify(browser, width, colorScheme) {
       await page.locator('[data-thread-id="thread-0"] .pill').textContent(),
       "Working",
     );
-    const colors = await rows.locator(".pill").evaluateAll((pills) =>
-      pills.map((pill) => ({
-        status: pill.dataset.status,
-        fg: getComputedStyle(pill).color,
-        bg: getComputedStyle(pill).backgroundColor,
-      })),
-    );
-    assert.deepEqual(colors.map((c) => c.status).sort(), [
-      "approval",
-      "error",
-      "idle",
-      "input",
-      "saved",
-      "working",
+    const colors = await renderedContrast(page, ["#session-list .session-row .pill"], "catalog");
+    assert.deepEqual(colors.map(({ surface }) => surface).sort(), [
+      "catalog approval", "catalog error", "catalog idle", "catalog input", "catalog saved", "catalog working",
     ]);
-    assert.equal(new Set(colors.map(({ fg, bg }) => `${fg}/${bg}`)).size, 6);
-    for (const { status, fg, bg } of colors) {
-      const lum = (rgb) =>
-        rgb
-          .match(/\d+/g)
-          .slice(0, 3)
-          .map((v) => v / 255)
-          .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-          .reduce((v, n, i) => v + n * [0.2126, 0.7152, 0.0722][i], 0);
-      const a = lum(fg),
-        b = lum(bg);
-      assert.ok(
-        (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5,
-        `${status} contrast in ${colorScheme}`,
-      );
-    }
+    assert.equal(new Set(colors.map(({ fg, bg, dot }) => JSON.stringify([fg, bg, dot]))).size, 6);
+    for (const { surface, ratio } of colors)
+      assert.ok(ratio >= 4.5, `${surface} contrast in ${colorScheme}`);
     for (const [filter, count] of [
       ["attention", 3],
       ["idle", 1],

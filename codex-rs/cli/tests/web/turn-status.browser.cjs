@@ -161,7 +161,9 @@ async function run(browser, mobile) {
     const bar = p.locator("#turn-status"),
       elapsed = p.locator("#turn-elapsed");
     await expectLabel("Working");
-    assert.deepEqual(await indicator(header, false), catalogColors);
+    const headerColors = await indicator(header, false);
+    assert.equal(catalogColors[1], "rgba(0, 0, 0, 0)");
+    assert.notDeepEqual(headerColors, catalogColors);
     if (mobile)
       assert(
         await header.evaluate((el) => {
@@ -176,10 +178,10 @@ async function run(browser, mobile) {
         }),
         "The 320px conversation header fits the dot and Working on one line",
       );
-    assert.deepEqual(await indicator(label, false), catalogColors);
+    assert.deepEqual(await indicator(label, false), headerColors);
     await p.emulateMedia({ reducedMotion: "no-preference" });
-    assert.deepEqual(await indicator(header, true), catalogColors);
-    assert.deepEqual(await indicator(label, true), catalogColors);
+    assert.deepEqual(await indicator(header, true), headerColors);
+    assert.deepEqual(await indicator(label, true), headerColors);
     const waiting = "Waiting for a response";
     const buffering = (threadId, turnId, showBufferingUi) =>
       send("model/safetyBuffering/updated", {
