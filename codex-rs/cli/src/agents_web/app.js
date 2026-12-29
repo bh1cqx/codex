@@ -18684,7 +18684,7 @@ function composerState() {
   const reopen = $("reopen-session");
   reopen.hidden = !client.showingSavedHistory || queueOnly;
   if (!reopen.hidden) setText(reopen, waitingDraft ? "Retry write access" : "Reopen session");
-  reopen.disabled = !online || state.loadingThread || pendingButtons.has(reopen);
+  reopen.disabled = !online || state.loadingThread || client.waitingForWriterRelease || pendingButtons.has(reopen);
   const images = attachmentsFor(state.selectedId);
   renderAttachments(images);
   undoAttachment.hidden = !canUndoAttachment();
@@ -18736,7 +18736,9 @@ function composerState() {
           ? "Shift + Enter for a new line"
           : "";
   if (queueOnly) hint = "Finishing active turns. You can queue prompts here.";
-  if (!queueOnly && waitingDraft) hint = "Waiting for write access. You can draft while CCX retries.";
+  if (!queueOnly && waitingDraft) hint = client.waitingForWriterRelease
+    ? "You can draft while CCX waits for the other writer to finish."
+    : "Waiting for write access. You can draft while CCX retries.";
   if (messageBox.readOnly) hint = "Sending…";
   else if (
     !readOnly &&

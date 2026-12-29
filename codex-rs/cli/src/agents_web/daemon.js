@@ -9117,6 +9117,10 @@ export function createAgentClient({
     writerRetry = null;
   }
 
+  function waitingForWriterRelease() {
+    return writerRetry !== null && drainingPeer === socket && !matchingBuilds && !writerRetry.released;
+  }
+
   function waitForWriter(id) {
     stopWriterRetry();
     const retry = (writerRetry = { delay: 4000, timer: null, attempt: null, poll, watching });
@@ -9133,8 +9137,7 @@ export function createAgentClient({
     function poll() {
       if (writerRetry !== retry) return;
       clearTimeout(retry.timer);
-      if (globalThis.document?.hidden || retry.attempt ||
-          (drainingPeer === socket && !matchingBuilds && !retry.released)) return;
+      if (globalThis.document?.hidden || retry.attempt || waitingForWriterRelease()) return;
       if (state.loadingThread || originLookup || openingOrigin || sideOpen) {
         schedule();
         return;
@@ -14140,6 +14143,7 @@ export function createAgentClient({
     get waitingForWriter() {
       return writerRetry !== null;
     },
+    get waitingForWriterRelease() { return waitingForWriterRelease(); },
     syncWriterPolling() {
       writerRetry?.poll();
     },
@@ -14147,7 +14151,7 @@ export function createAgentClient({
       const id = state.selectedId;
       if (!frozenReceipt || historyAvailability(id) !== "online")
         throw new Error("Open a connected saved session first.");
-      if (writerRetry && drainingPeer === socket && !matchingBuilds && !writerRetry.released)
+      if (waitingForWriterRelease())
         return writerRetry.attempt ?? Promise.resolve();
       if (writerRetry?.attempt) {
         writerRetry.refresh = true;

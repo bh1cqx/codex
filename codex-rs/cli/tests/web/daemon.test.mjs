@@ -8128,6 +8128,7 @@ test("a released writer can queue through a managed drain and recover from renew
   assert.equal(client.queueDuringDrain, false);
   const resumes = peer.messages.filter(q => q.method === "thread/resume").length;
   refusal = available;
+  assert(client.waitingForWriterRelease);
   client.syncWriterPolling();
   await client.reopenSavedHistory();
   await setImmediate();
@@ -8136,6 +8137,7 @@ test("a released writer can queue through a managed drain and recover from renew
   denyAdd = false;
   peer.notify("web/session/writerReleased", { threadId: entry.id });
   await until(() => client.queueDuringDrain);
+  assert.equal(client.waitingForWriterRelease, false);
   await client.send("Draft");
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 2);
   assert(!peer.messages.some(q => ["turn/start", "turn/steer"].includes(q.method)));
