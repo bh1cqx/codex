@@ -3,7 +3,8 @@ const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [parent, other] = [1, 2].map(n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0"));
-const root = "/work/repository", linked = "/work/sessions/topic", twin = "/work/archive/topic";
+const root = "/work/repository", twin = "/work/archive/topic";
+const linked = "/work/sessions/" + "project-directory/".repeat(15) + "topic";
 const cmd = (id, cwd) => ({ id, type: "commandExecution", cwd, command: "pwd", status: "inProgress" });
 
 async function check(browser, phone) {
@@ -53,6 +54,25 @@ async function check(browser, phone) {
     await expect.poll(() => Boolean(held)).toBe(true);
     sendItem("item/started", cmd("go", linked));
     await expect(status).toHaveText("Command worktree · " + linked + " · detached HEAD");
+    if (!phone) {
+      const visible = await status.evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        return ["topic", "detached HEAD"].every(word => {
+          const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          for (let part = text.nextNode(); part; part = text.nextNode()) {
+            const start = part.data.indexOf(word);
+            if (start < 0) continue;
+            const range = new Range();
+            range.setStart(part, start);
+            range.setEnd(part, start + word.length);
+            const box = range.getBoundingClientRect();
+            return box.width > 0 && box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+          }
+          return false;
+        });
+      });
+      assert(visible, "The checkout name and detached HEAD should fit inside the header");
+    }
     held({ worktree: { path: twin, branch: "other", source: "command" } });
     sendItem("item/completed", { ...cmd("hold", twin), status: "completed" });
     sendItem("item/started", cmd("same", linked));

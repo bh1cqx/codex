@@ -2924,6 +2924,23 @@ kbd {
   flex: 1 1 8rem;
   min-width: 0;
 }
+#session-worktree {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.5ch;
+}
+.worktree-path {
+  flex: 1 1 11em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
+.worktree-branch {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 #session-runtime {
   display: inline-flex;
   align-items: center;
@@ -8798,6 +8815,9 @@ dialog h2 {
   .session-info .thread-location {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  #session-worktree {
+    display: block;
   }
 }
 @media (max-width: 370px) {

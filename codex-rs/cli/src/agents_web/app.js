@@ -3259,8 +3259,14 @@ function updateWorktreeLabel(thread, refresh = false) {
     if (!tree) { worktreeLabel.hidden = true; return; }
     const label = tree.source === "command" ? "Command worktree" : "Worktree";
     const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
-    setText(worktreeLabel, text);
-    setTitle(worktreeLabel, text);
+    if (worktreeLabel.title !== text) {
+      const path = el("span", "worktree-path");
+      path.append(el("bdi", "", tree.path));
+      const branch = el("span", "worktree-branch");
+      branch.append(" · ", el("bdi", "", tree.branch ?? "detached HEAD"));
+      worktreeLabel.replaceChildren(label + " · ", path, branch);
+      setTitle(worktreeLabel, text);
+    }
     worktreeLabel.hidden = false;
   }).catch(error => {
     visit.unsupported = error.code === -32601;
