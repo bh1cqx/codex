@@ -4,7 +4,7 @@ use super::SavedSessionScope;
 use super::SavedSessionSort;
 use super::SavedSessionSource;
 use super::SessionUpdateRange;
-use super::read_session_pages;
+
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use codex_app_server_client::AppServerClient;
@@ -21,6 +21,16 @@ use serde_json::Value;
 use serde_json::json;
 use std::io;
 use std::ops::ControlFlow;
+
+async fn read_session_pages(
+    server: &mut AppServerSession,
+    scope: &SavedSessionScope<'_>,
+    query: &SavedSessionQuery,
+    limit: Option<usize>,
+    output: &mut impl super::SessionOutput,
+) -> color_eyre::Result<()> {
+    super::read_session_pages(server, scope, query, limit, output, /*table*/ false).await
+}
 
 async fn list_sessions(
     server: &mut AppServerSession,

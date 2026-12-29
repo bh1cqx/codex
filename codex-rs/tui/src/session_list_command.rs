@@ -338,7 +338,7 @@ impl SavedSessionScope<'_> {
             emitted: Vec::new(),
             position: 0,
         };
-        read_saved_sessions(self, query, limit, options, &mut output).await?;
+        read_saved_sessions(self, query, limit, options, &mut output, false).await?;
         output.finish()
     }
 
@@ -350,7 +350,7 @@ impl SavedSessionScope<'_> {
         options: SessionArchiveCommandOptions,
     ) -> Result<Vec<Uuid>> {
         let mut ids = CollectedSessionIds(Vec::new());
-        read_saved_sessions(self, query, limit, options, &mut ids).await?;
+        read_saved_sessions(self, query, limit, options, &mut ids, false).await?;
         Ok(ids.0)
     }
 
@@ -361,7 +361,7 @@ impl SavedSessionScope<'_> {
         options: SessionArchiveCommandOptions,
     ) -> Result<usize> {
         let mut count = 0;
-        read_saved_sessions(self, query, limit, options, &mut count).await?;
+        read_saved_sessions(self, query, limit, options, &mut count, false).await?;
         Ok(count)
     }
 
@@ -372,7 +372,19 @@ impl SavedSessionScope<'_> {
         options: SessionArchiveCommandOptions,
     ) -> Result<Vec<SavedSessionRow>> {
         let mut rows = Vec::new();
-        read_saved_sessions(self, query, limit, options, &mut rows).await?;
+        read_saved_sessions(self, query, limit, options, &mut rows, false).await?;
+        Ok(rows)
+    }
+
+    /// Collect table rows without transferring previews hidden by explicit names.
+    pub async fn collect_table(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+    ) -> Result<Vec<SavedSessionRow>> {
+        let mut rows = Vec::new();
+        read_saved_sessions(self, query, limit, options, &mut rows, true).await?;
         Ok(rows)
     }
 
@@ -383,7 +395,7 @@ impl SavedSessionScope<'_> {
         options: SessionArchiveCommandOptions,
         mut visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
     ) -> Result<()> {
-        read_saved_sessions(self, query, limit, options, &mut visit).await
+        read_saved_sessions(self, query, limit, options, &mut visit, false).await
     }
 
     /// Visit table rows, retaining the full preview only when it provides the displayed title.
@@ -395,12 +407,8 @@ impl SavedSessionScope<'_> {
         visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
         restart: impl FnMut(),
     ) -> Result<()> {
-        let mut output = RestartableVisitor {
-            visit,
-            restart,
-            table: true,
-        };
-        read_saved_sessions(self, query, limit, options, &mut output).await
+        let mut output = RestartableVisitor { visit, restart };
+        read_saved_sessions(self, query, limit, options, &mut output, true).await
     }
 
     /// Report a source fallback after output so the visitor can verify its displayed prefix.
@@ -412,20 +420,12 @@ impl SavedSessionScope<'_> {
         visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
         restart: impl FnMut(),
     ) -> Result<()> {
-        let mut output = RestartableVisitor {
-            visit,
-            restart,
-            table: false,
-        };
-        read_saved_sessions(self, query, limit, options, &mut output).await
+        let mut output = RestartableVisitor { visit, restart };
+        read_saved_sessions(self, query, limit, options, &mut output, false).await
     }
 }
 
 trait SessionOutput {
-    fn table_rows(&self) -> bool {
-        false
-    }
-
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
 
     fn count_writer(&mut self) -> Option<&mut usize> {
@@ -525,7 +525,6 @@ impl SessionOutput for CollectedSessionIds {
 }
 
 struct RestartableVisitor<F, R> {
-    table: bool,
     visit: F,
     restart: R,
 }
@@ -535,10 +534,6 @@ where
     F: FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
     R: FnMut(),
 {
-    fn table_rows(&self) -> bool {
-        self.table
-    }
-
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
         (self.visit)(row)
     }
@@ -593,6 +588,7 @@ async fn read_saved_sessions(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
     output: &mut impl SessionOutput,
+    table: bool,
 ) -> Result<()> {
     if let SavedSessionQuery::Content(search) | SavedSessionQuery::ContentByRole(search, _) = &query
     {
@@ -636,7 +632,7 @@ async fn read_saved_sessions(
         cwds: &cwds,
         ..scope
     };
-    read_session_pages(&mut server, &scope, &query, limit, output).await
+    read_session_pages(&mut server, &scope, &query, limit, output, table).await
 }
 
 pub(super) const SAVED_SOURCE_KINDS: [ThreadSourceKind; 3] = [
@@ -651,6 +647,7 @@ async fn read_session_pages(
     query: &SavedSessionQuery,
     limit: Option<usize>,
     output: &mut impl SessionOutput,
+    table: bool,
 ) -> Result<()> {
     let maximum = limit.unwrap_or(usize::MAX);
     let mut seen = HashSet::new();
@@ -673,7 +670,7 @@ async fn read_session_pages(
         output.restart_for_retry();
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
-    let mut source = SourcePages::new(kinds, scope, output.table_rows());
+    let mut source = SourcePages::new(kinds, scope, table);
     let result = visit_sources(
         server,
         scope,

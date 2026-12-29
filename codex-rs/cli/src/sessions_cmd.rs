@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::ops::ControlFlow;
@@ -214,17 +213,7 @@ pub(crate) async fn run(
         let rows = if list.output.json {
             scope.collect(query, limit, options).await
         } else {
-            let rows = RefCell::new(Vec::new());
-            scope.visit_table(
-                query,
-                limit,
-                options,
-                |row| {
-                    rows.borrow_mut().push(row);
-                    Ok(ControlFlow::Continue(()))
-                },
-                || rows.borrow_mut().clear(),
-            ).await.map(|()| rows.into_inner())
+            scope.collect_table(query, limit, options).await
         }.map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
         write_rows(out, &rows, list.output.json, list.sort)
