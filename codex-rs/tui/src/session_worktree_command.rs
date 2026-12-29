@@ -96,23 +96,19 @@ async fn read_command_cwd(
     thread_id: &str,
 ) -> Result<Option<PathBuf>, TypedRequestError> {
     let handle = server.request_handle();
-    let matched = same_history_build(server);
-    if matched {
-        let result = handle
-            .request_typed::<ThreadLatestCommandCwdResponse>(
-                ClientRequest::ThreadLatestCommandCwd {
-                    request_id: server.next_request_id(),
-                    params: ThreadLatestCommandCwdParams {
-                        thread_id: thread_id.to_owned(),
-                    },
-                },
-            )
-            .await;
-        match result {
-            Err(error) if is_method_not_found(&error) => {}
-            other => return other.map(|response| response.cwd.map(|cwd| cwd.to_path_buf())),
-        }
+    let result = handle
+        .request_typed::<ThreadLatestCommandCwdResponse>(ClientRequest::ThreadLatestCommandCwd {
+            request_id: server.next_request_id(),
+            params: ThreadLatestCommandCwdParams {
+                thread_id: thread_id.to_owned(),
+            },
+        })
+        .await;
+    match result {
+        Err(error) if is_method_not_found(&error) => {}
+        other => return other.map(|response| response.cwd.map(|cwd| cwd.to_path_buf())),
     }
+    let matched = same_history_build(server);
     handle
         .request_typed::<Page>(ClientRequest::ThreadTurnsList {
             request_id: server.next_request_id(),
@@ -137,7 +133,38 @@ async fn read_command_cwd(
 #[cfg(test)]
 mod tests {
     use super::Page;
+    use super::read_command_cwd;
+    use crate::app_server_session::AppServerSession;
+    use crate::app_server_session::ThreadParamsMode;
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use serde_json::json;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn worktree_command_reads_only_the_directory_without_a_matching_build() {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let cwd = std::env::temp_dir();
+        let reply = async {
+            let request = requests.recv().await.unwrap();
+            assert!(
+                matches!(request.operation, CloudOperation::Request(rpc) if matches!(*rpc, ClientRequest::ThreadLatestCommandCwd { .. }))
+            );
+            request
+                .response
+                .send(Ok(Ok(json!({ "cwd": cwd }))))
+                .unwrap();
+        };
+        let (directory, ()) = tokio::join!(read_command_cwd(&mut server, "thread"), reply);
+        assert_eq!(directory.unwrap(), Some(cwd));
+    }
 
     #[test]
     fn worktree_command_uses_newest_turn_and_latest_command_in_item_order() {
