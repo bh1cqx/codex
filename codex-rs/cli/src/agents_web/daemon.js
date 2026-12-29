@@ -8412,7 +8412,7 @@ export function createAgentClient({
       for (const id of recentActiveHints) activity.set(id, null);
       recentActiveHints.clear();
     }
-    const batch = recentSideRequest = { activity, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
+    const batch = recentSideRequest = { hint, activity, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
     batch.done = request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
@@ -8870,7 +8870,10 @@ export function createAgentClient({
           ...state.sideChats,
           { id, name: null, preview: "" },
         ];
-      if (!warm) await selectThread(id, side.storage);
+      if (!warm) {
+        if (restoring && side.storage === "attached") refreshRecentSides(true);
+        await selectThread(id, side.storage);
+      }
       if (!current() || state.selectedId !== id || state.thread?.id !== id)
         throw new Error("Session selection changed.");
       const known = state.recentSideChats.get(parent) ?? [];
@@ -8882,7 +8885,9 @@ export function createAgentClient({
             active: Boolean(state.activeTurnId), storage: side.storage,
           }]);
         }
-        invalidateRecentSides(parent);
+        // A full page already underway can supply this saved child's shortcuts.
+        if (mode === "new" || side.storage !== "attached" || recentSideRequest?.hint || !recentSideRequest?.ids.has(parent))
+          invalidateRecentSides(parent);
       }
       if (prompt.trim() || images.length)
         await deliver(prompt, Boolean(state.activeTurnId), images, deliveryId);

@@ -15900,6 +15900,44 @@ test("a recent catalog side reuses its verified loaded parent and acquires the c
   assert.deepEqual(peer.messages.slice(start).filter(q => q.method === "thread/resume").map(q => q.params.threadId), [sideChild]);
 });
 
+test("opening an attached side loads its shortcuts alongside the child from one verified parent page", async t => {
+  const parent = row(sideParent, 1, { canAcceptDirectInput: true, ephemeral: false });
+  const fallback = sideResponses();
+  for (const recentFirst of [true, false]) {
+    const recent = [];
+    let link, resume;
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize") p.respond(q, { userAgent:"codex/0.181.0", webSideLinkOpen:true });
+      else if (q.method === "web/catalog/linkedSide") link = q;
+      else if (q.method === "web/sideConversation/recent") recent.push(q);
+      else if (q.method === "thread/resume" && q.params.threadId === sideChild) resume = q;
+      else return fallback(p, q);
+      return true;
+    }, {singleThreadId:sideParent, initialSideId:sideChild});
+    await until(() => link);
+    assert.equal(recent.length, 0);
+    peer.respond(link, { side:{ id:sideChild, attachedToThreadId:sideParent, parentThread:parent } });
+    await until(() => resume);
+    assert.deepEqual(recent.map(q => q.params), [{ threadIds:[sideParent] }]);
+    const summary = () => peer.respond(recent[0], { chats:[{id:sideChild, parentId:sideParent, storage:"attached",
+      name:"Recent side", preview:"", updatedAt:Math.floor(Date.now() / 1000), active:true}] });
+    if (recentFirst) {
+      summary();
+      await until(() => client.state.recentSideChats.get(sideParent)?.[0]?.id === sideChild);
+      assert.equal(client.state.loadingThread, true);
+    }
+    fallback(peer, resume);
+    await until(() => client.state.thread?.id === sideChild && !client.state.creatingSide);
+    if (!recentFirst) {
+      summary();
+      await until(() => client.state.recentSideChats.get(sideParent)?.[0]?.id === sideChild);
+    }
+    assert.equal(recent.length, 1);
+    assert.equal(client.state.thread.canAcceptDirectInput, true);
+    client.close();
+  }
+});
+
 test("a direct side link uses the verified parent or resumes it when the lookup lacks a usable parent", async t => {
   const parent = row(sideParent, 1, {canAcceptDirectInput:true, ephemeral:false});
   for (const [attachedToThreadId, parentThread, reusesParent] of [
