@@ -3286,8 +3286,8 @@ function currentWorktreeVisit(visit) {
 function worktreeForStatus() {
   return currentWorktreeVisit(worktreeVisit) ? worktreeVisit.tree : undefined;
 }
-function statusReportOpen() {
-  return $("dialog").open && $("status-panel");
+function worktreeDialogOpen() {
+  return $("dialog").open && ($("status-panel") || $("pwd-facts"));
 }
 function updateWorktreeLabel(thread, refresh = false) {
   const directory = client.worktreeDirectory;
@@ -3295,7 +3295,7 @@ function updateWorktreeLabel(thread, refresh = false) {
   if (!thread || !directory || thread.id !== state.selectedId ||
       state.connection !== "connected" || state.loadingThread || state.sessionUnavailable ||
       accountResetting || draftScope.pending) return clearWorktreeLabel();
-  if (!headerVisible && !statusReportOpen()) {
+  if (!headerVisible && !worktreeDialogOpen()) {
     if (!currentWorktreeVisit(worktreeVisit) || refresh) clearWorktreeLabel();
     return;
   }
@@ -3346,7 +3346,7 @@ function updateWorktreeLabel(thread, refresh = false) {
     }
   }).finally(() => {
     visit.loading = false;
-    if (worktreeVisit === visit && statusReportOpen()) refreshDialog?.();
+    if (worktreeVisit === visit && worktreeDialogOpen()) refreshDialog?.();
   });
 }
 const WORKTREE_DISCOVERY_INTERVAL_MS = 3000;
@@ -15814,7 +15814,7 @@ const commands = [
   ["export", "Copy or download this saved conversation as Markdown"],
   ["status", "Show session settings and token usage"],
   ["statusline", "Choose the built-in footer or a local MCP status line"],
-  ["pwd", "Show the working directory"],
+  ["pwd", "Show the working directory and Git worktree"],
 ];
 function statusLineActive() {
   return Boolean(state?.thread?.id && state.selectedId === state.thread.id &&
@@ -16554,7 +16554,7 @@ const headerFields = [
   },
   { key: "connection", name: "Connection", node: $("connection") },
   { key: "status", name: "Session status", node: $("thread-status") },
-  { key: "directory", name: "Working directory", node: $("session-location") },
+  { key: "directory", name: "Working directory and worktree", node: $("session-location") },
   { key: "model", name: "Model", node: $("session-model") },
   { key: "effort", name: "Reasoning effort", node: $("session-effort") },
   {
@@ -17115,6 +17115,28 @@ function approvalReviewerLabel(reviewer) {
   }
 }
 
+function directoryFacts(cwd, tree) {
+  return [
+    ["Directory", cwd],
+    [tree?.source === "command" ? "Command worktree" : "Worktree", tree?.path],
+    ["Worktree branch", tree && (tree.branch ?? "detached HEAD")],
+  ];
+}
+function showWorkingDirectory(thread) {
+  const current = client.sessionVisit(thread.id, { allowOffline: true });
+  let cwd = thread.cwd, tree = worktreeForStatus();
+  const body = showFacts("Working directory", directoryFacts(cwd, tree));
+  body.id = "pwd-facts";
+  refreshDialog = () => {
+    if (!current() || state.thread?.id !== thread.id) return $("dialog").close();
+    const next = worktreeForStatus();
+    if (tree === next && cwd === state.thread.cwd) return;
+    cwd = state.thread.cwd;
+    tree = next;
+    body.replaceChildren(factRows(directoryFacts(cwd, tree)));
+  };
+  updateWorktreeLabel(thread);
+}
 function statusFacts(thread, tree) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
@@ -17157,9 +17179,7 @@ function statusFacts(thread, tree) {
       ["Thread ID", thread.id],
       ["Connected daemon build", state.runtimeBuilds?.daemon],
       ["Web server build", state.runtimeBuilds?.web],
-      ["Directory", thread.cwd],
-      [tree?.source === "command" ? "Command worktree" : "Worktree", tree?.path],
-      ["Worktree branch", tree && (tree.branch ?? "detached HEAD")],
+      ...directoryFacts(thread.cwd, tree),
       ...workspaceRootFacts(thread),
       ["Recorded Git branch", recordedGitBranch(gitInfo)],
       ["Provider", thread.modelProvider],
@@ -18144,7 +18164,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "compact":
       return client.compact();
     case "pwd":
-      return showFacts("Working directory", [["Directory", thread.cwd]]);
+      return showWorkingDirectory(thread);
     case "status":
       return showSessionStatus();
     case "statusline":

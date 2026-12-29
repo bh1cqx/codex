@@ -308,7 +308,7 @@ async function mixedDevices(browser) {
       ["Session activity", "activity", "#session-activity"],
       ["Connection", "connection", "#connection"],
       ["Session status", "status", "#thread-status"],
-      ["Working directory", "directory", "#thread-location"],
+      ["Working directory and worktree", "directory", "#thread-location"],
       ["Model", "model", "#session-model"],
       ["Reasoning effort", "effort", "#session-effort"],
       ["Context window", "context", "#session-context"],
