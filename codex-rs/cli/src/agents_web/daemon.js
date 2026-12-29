@@ -8473,7 +8473,8 @@ export function createAgentClient({
       for (const id of recentActiveHints) activity.set(id, null);
       recentActiveHints.clear();
     }
-    const batch = recentSideRequest = { hint, activity, ids: hint ? owners : new Set(ids), controller: new AbortController(), removed: new Set(), updated: new Set() };
+    const batch = recentSideRequest = { hint, activity, ids: hint ? owners : new Set(ids), controller: new AbortController(),
+      removed: new Set(), updated: new Set(), discovery: new Map() };
     batch.done = request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
@@ -8483,6 +8484,13 @@ export function createAgentClient({
           if (!batch.ids.has(parent) || !recentSideChecks.has(parent)) return;
           batch.ids = new Set([parent]);
           recentSideChecks.set(parent, next);
+        }
+        if (!batch.discovery) {
+          // Too many unknown sessions changed to reconcile this page. Read it again.
+          for (const parent of batch.ids) {
+            if (recentSideChecks.get(parent) === next) recentSideChecks.delete(parent);
+          }
+          return;
         }
         const rows = new Map();
         const seen = new Set();
@@ -8494,10 +8502,15 @@ export function createAgentClient({
               (chat.name != null && typeof chat.name !== "string") || typeof chat.preview !== "string" ||
               !(chat.storage === "attached" || (chat.storage === "temporary" && chat.id === state.temporarySideId))) continue;
           seen.add(chat.id);
-          const active = batch.activity.get(chat.id) ?? chat.active;
+          const update = batch.discovery.get(chat.id);
+          const active = batch.activity.get(chat.id) ?? update?.active ?? chat.active;
+          const name = update && Object.hasOwn(update, "name") ? update.name : chat.name;
+          const updatedAt = update?.at !== undefined && (update.turn || chat.active !== active)
+            ? Math.max(chat.updatedAt, update.at) : chat.updatedAt;
           if (active) recentActiveHints.delete(chat.id);
           if (!rows.has(chat.parentId)) rows.set(chat.parentId, new Map());
-          rows.get(chat.parentId).set(chat.id, active === chat.active ? chat : { ...chat, active });
+          rows.get(chat.parentId).set(chat.id, active === chat.active && name === chat.name && updatedAt === chat.updatedAt
+            ? chat : { ...chat, name, active, updatedAt });
         }
         let nextSides = state.recentSideChats;
         for (const parent of batch.ids) {
@@ -8556,6 +8569,21 @@ export function createAgentClient({
     }
     let chat = recentSideById.get(id);
     let parent = chat?.parentId;
+    const pending = recentSideRequest?.discovery;
+    const rename = method === "thread/name/updated" && (p.threadName == null || typeof p.threadName === "string");
+    if (!chat && pending && id && id === exactSessionId(id) && id !== state.mainId &&
+        (rename || start || end || (status && ["idle", "active", "notLoaded", "systemError"].includes(p.status?.type))) && !catalogRow(id)) {
+      // The lookup must confirm the side and its owner before any event becomes visible.
+      const update = pending.get(id) ?? {};
+      if (rename) update.name = p.threadName ?? null;
+      else {
+        update.active = start || (status && p.status.type === "active");
+        update.at = Math.floor(Date.now() / 1000);
+        update.turn ||= start || end;
+      }
+      pending.set(id, update);
+      if (pending.size > THREAD_LIST_ID_LIMIT) recentSideRequest.discovery = null;
+    }
     if (recentSideRequest?.activity.has(id) && (start || end || status || closed)) {
       const active = start || (status && p.status?.type === "active");
       if (active && recentSideRequest.activity.get(id) === false && recentActiveHints.size < THREAD_LIST_ID_LIMIT)

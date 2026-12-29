@@ -15058,6 +15058,48 @@ test("recent side chats stay scoped to the verified owner, connection and accoun
   assert(!peer.messages.some(q => q.method === "thread/resume" && q.params.threadId !== sideParent));
 });
 
+test("recent discovery applies notifications only to newly verified side chats", async t => {
+  const requests = [], fallback = sideResponses();
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method !== "web/sideConversation/recent") return fallback(p, q);
+    requests.push(q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => requests.length === 1);
+  const now = Math.floor(Date.now() / 1000), sibling = projectRow(708).id, unknown = projectRow(709).id;
+  const name = (id, threadName) => peer.notify("thread/name/updated", {threadId:id,threadName});
+  name(sideChild, "Intermediate"); name(sideChild, "Current title");
+  name(unknown, "Other account"); name(sibling, null);
+  peer.notify("thread/status/changed", {threadId:sideChild,status:{type:"idle"}});
+  assert.equal(client.state.recentSideChats.size, 0);
+  const chat = (id, parentId = sideParent) => ({
+    id, parentId, name:"Old title", preview:"Original prompt", storage:"attached", updatedAt:now, active:true,
+  });
+  peer.respond(requests[0], {chats:[chat(sideChild),chat(sibling),chat(unknown,otherMain)]});
+  await until(() => client.state.recentSideChats.has(sideParent));
+  const result = client.state.recentSideChats.get(sideParent);
+  assert.deepEqual(result.map(q=>[q.id,q.name,q.active]), [[sibling,null,true],[sideChild,"Current title",false]]);
+  assert.equal(client.state.recentSideChats.has(otherMain),false);
+});
+
+test("an overflowing initial side lookup rechecks current owners and drops its old page", async t => {
+  const requests = [], fallback = sideResponses();
+  const {client,peer} = await fixture(t,(p,q) => {
+    if(q.method !== "web/sideConversation/recent") return fallback(p,q);
+    requests.push(q); return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => requests.length === 1);
+  for(let i=0;i<101;i++) peer.notify("thread/name/updated",{threadId:projectRow(9000+i).id,threadName:"Renamed"});
+  const chat={id:sideChild,parentId:sideParent,name:"Stale",preview:"",active:true,storage:"attached",updatedAt:Math.floor(Date.now()/1000)};
+  peer.respond(requests[0],{chats:[chat]});
+  await until(() => requests.length === 2);
+  assert.equal(client.state.recentSideChats.size,0);
+  peer.respond(requests[1],{chats:[{...chat,name:"Fresh"}]});
+  await until(()=>client.state.recentSideChats.get(sideParent)?.[0].name==="Fresh");
+});
+
 test("an in-flight side roster keeps later renames for rows the server confirms", async t => {
   const lists = [], recent = [], fallback = sideResponses();
   const { client, peer } = await fixture(t, (p, q) => {
