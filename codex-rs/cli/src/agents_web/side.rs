@@ -304,7 +304,7 @@ impl Temporary {
                 | "thread/queue/delete"
                 | "thread/queue/reorder"),
             ) => {
-                self.queue_request(method, &value["params"], &id, message.len(), browser)
+                self.queue_request(method, &value["params"], &id, message.len(), tab, browser)
                     .await?;
             }
             Some("thread/resume") => {

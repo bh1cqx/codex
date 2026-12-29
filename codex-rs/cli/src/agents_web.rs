@@ -176,6 +176,8 @@ mod saved_output;
 
 #[path = "agents_web/queue_edit.rs"]
 mod queue_edit;
+#[path = "agents_web/queue_preview.rs"]
+mod queue_preview;
 
 #[path = "agents_web/session_directory.rs"]
 mod session_directory;
@@ -1044,6 +1046,7 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webCatalogMessageExcerpts": true,
         "webCatalogItemPage": true,
         "webItemTypes": true,
+        "webQueuePreview": true,
         "webUserSearchEdits": true,
         "webArchiveOccurrences": true,
         "webCatalogOccurrenceSearch": true,
@@ -1192,6 +1195,7 @@ async fn relay(
     let launch_slots = Arc::new(tokio::sync::Semaphore::new(4));
     let mut catalog_views = tokio::task::JoinSet::new();
     let mut view_request = None;
+    let mut queue_reads = tokio::task::JoinSet::new();
     let mut side_lookups = tokio::task::JoinSet::new();
     let mut recent_side_lookup: Option<side_recent::Lookup> = None;
     let mut recent_side_owners = HashMap::<ThreadId, tokio::time::Instant>::new();
@@ -1710,6 +1714,23 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A goal change is already in progress."))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::QueueRead(id, scope, read))) => {
+                        if let Some(temp) = temporary.as_ref().filter(|temp| temp.id == read.thread_id) {
+                            let reply = queue_preview::Read::reply(&id, temp.read_queue_input(&read));
+                            browser.send(BrowserMessage::text(reply)).await?;
+                        } else if queue_reads.len() < 4 {
+                            let socket = state.socket.clone();
+                            let parent = tab.thread.as_ref().and_then(|thread| thread.attached_to.clone());
+                            let attached = tab.interactive_attachment && tab.account_attached;
+                            queue_reads.spawn(async move {
+                                let result = tokio::time::timeout(Duration::from_secs(15),
+                                    read.execute(&socket, parent.as_deref(), &scope.cwd, attached)).await;
+                                (id, scope, result.map_err(anyhow::Error::from).and_then(|r| r))
+                            });
+                        } else {
+                            browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "Queue reads are busy. Try again."))).await?;
+                        }
+                    }
                     Ok(Some(BrowserRequest::QueueEdit(id, edit))) => {
                         if let Some(side) = temporary.as_mut().filter(|side| side.id == edit.thread) {
                             side.edit_queued(edit, &id, &mut browser).await?;
@@ -2112,6 +2133,15 @@ async fn relay(
                 queue_write = None;
                 browser.send(BrowserMessage::text(done?)).await?;
             }
+            Some(result) = queue_reads.join_next() => {
+                let (id, scope, result) = result?;
+                let reply = if scope.matches_readable(&tab) && tab.owns_readable_thread(&scope.thread_id) {
+                    queue_preview::Read::reply(&id, result)
+                } else {
+                    rpc_error(Some(&id), -32602, queue_preview::OWNER)
+                };
+                browser.send(BrowserMessage::text(reply)).await?;
+            }
             Some(done)=directory_checks.join_next(), if !directory_checks.is_empty() => {
                 let (id,scope,review)=done?;
                 match review {
@@ -2452,6 +2482,7 @@ enum BrowserRequest {
     ),
     PrepareTerminal(RequestId, ThreadId),
     QueueEdit(RequestId, queue_edit::Edit),
+    QueueRead(RequestId, ThreadScope, queue_preview::Read),
     Goal(RequestId, goal_actions::Change),
     Directory(RequestId, session_directory::Operation, PathBuf),
     Revert(RequestId, session_revert::Request),
@@ -3208,7 +3239,7 @@ fn client_message(
                 || tab.catalog_item_pages.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
                 || tab.mcp_inventory_reads.contains_key(&req.id)
-                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(mcp_inventory::PREFIX)) =>
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(mcp_inventory::PREFIX) || id.starts_with(queue_preview::PREFIX)) =>
         {
             return Err(rpc_error(
                 Some(&req.id),
@@ -3742,6 +3773,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webCatalogMessageExcerpts"] == true);
+            tab.requested_queue_preview = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webQueuePreview"] == true);
             tab.requested_item_types = req
                 .params
                 .as_ref()
@@ -4030,6 +4065,21 @@ fn client_message(
             let request = statusline::Request::parse(req, tab)
                 .map_err(|e| rpc_error(Some(&req.id), -32602, e))?;
             return Ok(Some(BrowserRequest::StatusLine(req.id.clone(), request)));
+        }
+        JSONRPCMessage::Request(req)
+            if req.method == "thread/queue/list"
+                && req
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p.get("deferMedia").is_some()) =>
+        {
+            queue_preview::prepare(req, tab)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+        }
+        JSONRPCMessage::Request(req) if req.method == "web/queue/read" => {
+            let (read, scope) = queue_preview::Read::parse(req.params.take(), tab)
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, queue_preview::OWNER))?;
+            return Ok(Some(BrowserRequest::QueueRead(req.id.clone(), scope, read)));
         }
         JSONRPCMessage::Request(req) if req.method == "web/queue/edit" => {
             let edit = queue_edit::Edit::parse(req, tab)
@@ -4480,6 +4530,8 @@ struct BrowserTab {
     supports_drain: bool,
     requested_catalog_excerpts: bool,
     requested_item_types: bool,
+    requested_queue_preview: bool,
+    queue_previews: HashMap<RequestId, ThreadScope>,
     requested_user_search_edits: bool,
     requested_archive_occurrences: bool,
     requested_catalog_occurrence_search: bool,
@@ -4759,6 +4811,9 @@ impl BrowserTab {
         if let Some(id) = prefixed_browser_id(wire_id, TERMINAL_REQUEST_PREFIX) {
             self.terminal_reads.remove(&id);
             Some(id)
+        } else if let Some(id) = prefixed_browser_id(wire_id, queue_preview::PREFIX) {
+            self.queue_previews.remove(&id);
+            Some(id)
         } else if let Some(id) = prefixed_browser_id(wire_id, mcp_inventory::PREFIX) {
             self.mcp_inventory_reads.remove(&id);
             Some(id)
@@ -4920,6 +4975,7 @@ impl BrowserTab {
     }
 
     fn invalidate_selection(&mut self) {
+        self.queue_previews.clear();
         self.worktree_page = None;
         self.worktree_command = None;
         self.contended_writer = None;
@@ -5569,6 +5625,17 @@ fn browser_daemon_message<'a>(
         return None;
     }
     if envelope.method.is_none()
+        && let Some(id) = envelope
+            .id
+            .as_ref()
+            .and_then(|wire| prefixed_browser_id(wire, queue_preview::PREFIX))
+    {
+        let reply = serde_json::from_str(text).ok()?;
+        return Some(Cow::Owned(
+            queue_preview::response(&id, reply, tab).to_string(),
+        ));
+    }
+    if envelope.method.is_none()
         && let Some(wire_id @ RequestId::String(raw)) = &envelope.id
         && raw.starts_with(mcp_inventory::PREFIX)
     {
@@ -5703,6 +5770,11 @@ fn browser_daemon_message<'a>(
         }
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
+        }
+        if tab.requested_queue_preview {
+            result.insert("webQueuePreview".into(), true.into());
+        } else {
+            result.remove("webQueuePreview");
         }
         if tab.requested_item_types {
             result.insert("webItemTypes".to_owned(), true.into());

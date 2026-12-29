@@ -182,12 +182,30 @@ impl Temporary {
         Ok(())
     }
 
+    pub(in super::super) fn read_queue_input(
+        &self,
+        read: &super::super::queue_preview::Read,
+    ) -> anyhow::Result<Value> {
+        ensure!(
+            self.visible && self.id == read.thread_id,
+            super::super::queue_preview::OWNER
+        );
+        let (row, _) = self
+            .queue
+            .entries
+            .iter()
+            .find(|(row, _)| row["id"] == read.id())
+            .context(super::super::queue_preview::CHANGED)?;
+        read.row(row)
+    }
+
     pub(super) async fn queue_request(
         &mut self,
         method: &str,
         params: &Value,
         id: &RequestId,
         size: usize,
+        tab: &mut BrowserTab,
         browser: &mut WebSocket,
     ) -> anyhow::Result<()> {
         let result = if !self.visible {
@@ -212,6 +230,13 @@ impl Temporary {
         let reply = match result {
             Ok(result) => json!({"id":id,"result":result}),
             Err(error) => json!({"id":id,"error":{"code":-32602,"message":error.to_string()}}),
+        };
+        let reply = if let Some(original_id) =
+            super::super::prefixed_browser_id(id, super::super::queue_preview::PREFIX)
+        {
+            super::super::queue_preview::response(&original_id, reply, tab)
+        } else {
+            reply
         };
         browser
             .send(BrowserMessage::text(reply.to_string()))
