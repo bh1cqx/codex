@@ -78,6 +78,8 @@ async function check(browser, popout) {
     async function openFromDrain(control, panel, activate) {
       const selectedUrl = page.url();
       await expect(control).toBeVisible();
+      await expect(control).toHaveAccessibleDescription("Opens in a new Command Center tab.");
+      assert.equal(await control.getAttribute("aria-controls"), null);
       openingCatalog = true;
       const [target] = await Promise.all([page.context().waitForEvent("page"), activate()]);
       try {

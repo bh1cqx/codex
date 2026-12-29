@@ -24013,6 +24013,13 @@ const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
 activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
 const drainProgress = $("daemon-drain-progress"), drainSessions = $("drain-active-sessions");
 const drainDecisions = $("drain-decisions");
+if (sessionWindow) {
+  for (const button of [drainSessions, drainDecisions]) {
+    button.removeAttribute("aria-haspopup");
+    button.removeAttribute("aria-controls");
+    button.setAttribute("aria-description", "Opens in a new Command Center tab.");
+  }
+}
 let requestedDrainView = !sessionWindow && !launchThread && launchParams.get("drainView");
 if (requestedDrainView !== "sessions" && requestedDrainView !== "decisions") requestedDrainView = null;
 
