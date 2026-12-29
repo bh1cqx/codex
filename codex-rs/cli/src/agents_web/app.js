@@ -2287,6 +2287,20 @@ function bindSideChat(button, parent, side, current, select, saved = () =>
   }, current);
 }
 const recentSideNav = $("recent-side-chats");
+recentSideNav.addEventListener("keydown", event => {
+  const button = event.target.closest("button");
+  if (!button || button.disabled || event.defaultPrevented || isCompositionKey(event) ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  let next;
+  if (event.key === "Home") next = recentSideNav.firstElementChild;
+  else if (event.key === "End") next = recentSideNav.lastElementChild;
+  else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const forward = (event.key === "ArrowRight") === (getComputedStyle(recentSideNav).direction === "ltr");
+    next = forward ? button.nextElementSibling : button.previousElementSibling;
+  } else return;
+  event.preventDefault();
+  next?.focus();
+});
 let recentSideHeader, selectedSideObserver;
 function revealSelectedSide([entry], observer) {
   // The chooser hides this strip while switching chats.
@@ -2312,6 +2326,7 @@ function renderRecentSideChats(parent) {
     build() {
       const pick = el("button");
       pick.type = "button";
+      pick.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End");
       const current = () => state.mainId === parent && state.catalogAccount === account &&
         !accountResetting && !draftScope.pending && !state.creatingSide &&
         client.historyAvailability(state.selectedId) === "online" &&

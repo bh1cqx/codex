@@ -663,10 +663,24 @@ async function revealLinkedSide(browser, dir) {
     assert.equal(await nav.evaluate(strip => strip.scrollLeft), 0);
     assert.equal(await input(page).inputValue(), "Side draft");
     assert(await input(page).evaluate(box => box === document.activeElement));
-    await chooser(page).click();
-    await page.locator(`#side-chat-list button[data-side-id="${next.id}"]`).click();
+    const selected = nav.getByRole("button", { name: target.name + " Active", exact: true });
+    const sibling = nav.getByRole("button", { name: next.name + " Active", exact: true });
+    await selected.focus();
+    await selected.press("Home");
+    await expect(nav.locator("button").first()).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(selected).toBeFocused();
+    await selected.press(dir === "rtl" ? "ArrowRight" : "ArrowLeft");
+    await expect(sibling).toBeFocused();
+    await expect(selected).toHaveAttribute("aria-current", "page");
+    assert.equal(await input(page).inputValue(), "Side draft");
+    await sibling.press("Enter");
     await side(page, next.id);
     await visible(next);
+    await chooser(page).click();
+    await page.locator(`#side-chat-list button[data-side-id="${target.id}"]`).click();
+    await side(page, target.id);
+    await visible(target);
   } finally {
     await page.close();
   }
