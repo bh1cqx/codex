@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const first = "00000000-0000-4000-8000-000000000001";
@@ -785,6 +785,61 @@ async function queueDuringRestart(browser) {
   }
 }
 
+async function deferredQueueReader(browser) {
+  const page = await browser.newPage(), host = queueHost(), reads = [];
+  const revision = suffix => suffix.repeat(64);
+  let entry = { ...item("media", [text("First message"), { type:"image" }, { type:"audio" }]),
+    webInputRevision:revision("a") };
+  try {
+    await fixture([first], q => {
+      const {peer, id, method, params} = q;
+      const reply = result => peer.send(JSON.stringify({id,result}));
+      if (method === "initialize") reply({userAgent:"codex/0.181.0",webQueuePreview:true});
+      else if (method === "thread/queue/list") reply({data:entry ? [entry] : [],nextCursor:null});
+      else if (method === "web/queue/read") {
+        assert.equal(params.threadId,first);assert.equal(params.queuedSubmissionId,"media");
+        assert.equal(params.expectedRevision,entry.webInputRevision);
+        reads.push({reply: input=>reply({input}), fail: ()=>peer.send(JSON.stringify({
+          id,error:{code:-32000,message:"The queued attachment is temporarily unavailable."},
+        }))});
+      } else return host.handle(q);
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + first + "#token=test");
+    await showQueue(page);
+    const preview=page.locator("#queued-list .queue-preview");
+    await expect(preview).toHaveText(/First message/);assert.equal(reads.length,0);
+    await composer(page).fill("Retain this draft");
+    await preview.click();
+    const reader = page.getByRole("dialog",{name:"Queued message",exact:true});
+    await expect(reader.locator(".plain")).toHaveText("First message");
+    await expect.poll(()=>reads.length).toBe(1);
+    const play = [ { type:"image", url:png }, { type:"audio", url:recording } ];
+    await expect(reader.getByRole("img")).toHaveCount(0);
+    entry = { ...entry, input:[text("Updated message"),{type:"image"},{type:"audio"}],
+      webInputRevision:revision("b") };
+    host.changed(first);
+    await expect.poll(()=>reads.length).toBe(2);
+    reads[0].reply([text("First message"),...play]);
+    await expect(reader.locator(".plain")).toHaveText("Updated message");
+    await expect(reader.getByRole("img")).toHaveCount(0);
+    reads[1].fail();
+    await reader.getByRole("button",{name:"Retry attachments"}).click();
+    await expect.poll(()=>reads.length).toBe(3);
+    reads[2].reply([text("Updated message"),...play]);
+    await expect(reader.getByRole("img",{name:"Attached image"})).toHaveAttribute("src",png);
+    await expect(reader.getByRole("link",{name:"Download recording 1"})).toHaveAttribute("href",recording);
+    host.changed(first);
+    await reader.getByRole("button",{name:"Close",exact:true}).click();
+    await expect(preview).toBeFocused();
+    await preview.press("Enter");
+    await expect.poll(()=>reads.length).toBe(4);
+    entry=null;host.changed(first);await expect(reader).toBeHidden();
+    reads[3].reply([text("Updated message"),...play]);
+    await expect(reader).toBeHidden();await expect(composer(page)).toHaveValue("Retain this draft");
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = process.argv.includes("--webkit")
     ? await webkit.launch()
@@ -794,6 +849,7 @@ async function queueDuringRestart(browser) {
   try {
     await longQueuePreview(browser);
     for (const owner of ["a", "b"]) await disconnectedQueueEdit(browser, owner);
+    await deferredQueueReader(browser);
     await queueDuringRestart(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {

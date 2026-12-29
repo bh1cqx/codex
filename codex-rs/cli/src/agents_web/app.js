@@ -23612,12 +23612,12 @@ function showQueuedMessage(opener, account, threadId, queueId) {
   if (modal.open || !opener.isConnected || !sameSession()) return;
   const body = el("div", "rich user-content queue-detail");
   body.tabIndex = 0;
+  const currentItem = () => sameSession() && state.queued.find(entry => entry.id === queueId);
   const currentInput = () => {
-    if (!sameSession()) return;
-    const item = state.queued.find(entry => entry.id === queueId);
+    const item = currentItem();
     return item?.input ?? item?.content;
   };
-  let lastInput, rendered;
+  let lastInput, rendered, lastRevision, controller;
   let reading = true;
   const queuedText = () => currentInput()?.filter(part => part.type === "text" && part.text)
     .map(part => part.text).join("\n\n");
@@ -23626,17 +23626,12 @@ function showQueuedMessage(opener, account, threadId, queueId) {
     if (text) void copyText(text, "Queued text copied", "Copy this queued text", true,
       () => reading && modal.open && queuedText() === text);
   });
-  const refresh = () => {
-    const input = currentInput();
-    if (!Array.isArray(input)) return false;
-    if (lastInput === input) return true;
-    lastInput = input;
-    const version = input.flatMap((part) =>
-      [part.type, part.text, part.name, part.path, part.fileId, part.url],
-    );
-    if (sameRowVersion(version, rendered)) return true;
-    rendered = version;
-    copy.hidden = !input.some(part => part.type === "text" && part.text);
+  const status = el("p", "queue-attachment-status");
+  status.setAttribute("role", "status");
+  const retry = button("Retry attachments", "secondary", () => {
+    if (reading && modal.open) void loadAttachments(currentItem());
+  });
+  function renderInput(input) {
     let recording = 0;
     body.replaceChildren(...input.map((part) => {
       if (part.type === "text") {
@@ -23657,13 +23652,51 @@ function showQueuedMessage(opener, account, threadId, queueId) {
       }
       return entry;
     }));
+  }
+  async function loadAttachments(item) {
+    if (!item?.webInputRevision) return;
+    const load = new AbortController();
+    controller = load;
+    status.textContent = "Loading attachments…";
+    retry.hidden = true;
+    body.append(status, retry);
+    const current = () => controller === load && !load.signal.aborted && modal.open &&
+      body.isConnected && currentItem()?.webInputRevision === item.webInputRevision;
+    try {
+      const full = await client.readQueuedInput(threadId, item, load.signal);
+      if (current()) renderInput(full);
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.message || "Could not load the queued attachments.";
+      retry.hidden = false;
+    }
+  }
+  const refresh = () => {
+    const item = currentItem();
+    const input = item?.input ?? item?.content;
+    if (!Array.isArray(input)) return false;
+    const revision = item.webInputRevision;
+    if (input === lastInput && revision === lastRevision) return true;
+    lastInput = input;
+    const version = input.flatMap((part) =>
+      [part.type, part.text, part.name, part.path, part.fileId, part.url],
+    );
+    if (lastRevision === revision && sameRowVersion(version, rendered)) return true;
+    lastRevision = revision;
+    rendered = version;
+    controller?.abort();
+    copy.hidden = !input.some(part => part.type === "text" && part.text);
+    renderInput(input);
+    if (revision) void loadAttachments(item);
     return true;
   };
-  if (!refresh()) return;
+  if (!Array.isArray(currentInput())) return;
   opener.focus({ preventScroll: true });
   $("dialog-form").onsubmit = (event) => event.preventDefault();
   dialog("Queued message", body, [copy, button("Close", "secondary", () => modal.close())], account);
   refreshDialog = () => { if (!refresh()) modal.close(); };
+  cancelDialogRead = () => controller?.abort();
+  refresh();
   body.focus({ preventScroll: true });
   modal.addEventListener("close", () => {
     reading = false;
