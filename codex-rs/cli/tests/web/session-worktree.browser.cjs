@@ -107,8 +107,21 @@ async function check(browser, phone) {
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
       configurable: true, value: { writeText: async value => { window.worktreeCopy = value; } },
     }));
+    const pathButton = status.getByRole("button", { name: "Copy worktree path" });
+    const beforeCopy = reads.length;
+    await expect(pathButton).toBeVisible();
+    await pathButton.press("Enter");
+    assert.equal(await page.evaluate(() => window.worktreeCopy), linked);
+    assert.equal(reads.length, beforeCopy);
+    await expect(message).toHaveValue("Keep my draft");
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("Unavailable"); }; });
+    await pathButton.click();
+    const fallback = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    await expect(fallback.getByRole("textbox")).toHaveValue(linked);
     sendItem("item/started", cmd("switch-in-flight", twin));
     await expect.poll(() => Boolean(race)).toBe(true);
+    await expect(fallback).toBeHidden();
+    await page.evaluate(() => { navigator.clipboard.writeText = async value => { window.worktreeCopy = value; }; });
     sendItem("item/started", cmd("next-in-flight", twin));
     await expect(page.locator('[data-item-id="next-in-flight"]')).toBeAttached();
     race({ worktree: { path: root, branch: "main", source: "session" } });

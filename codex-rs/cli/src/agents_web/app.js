@@ -3287,7 +3287,13 @@ function updateWorktreeLabel(thread, refresh = false) {
     const label = tree.source === "command" ? "Command worktree" : "Worktree";
     const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
     if (worktreeLabel.title !== text) {
-      const path = el("span", "worktree-path");
+      const path = button("", "worktree-path", () => {
+        const value = tree.path;
+        const current = () => path.isConnected && worktreeForStatus()?.path === value;
+        if (current()) void copyText(value, "Worktree path copied", "Copy this worktree path", false, current);
+      });
+      path.title = "Copy worktree path";
+      path.setAttribute("aria-label", "Copy worktree path");
       path.append(el("bdi", "", tree.path));
       const branch = el("span", "worktree-branch");
       branch.append(" · ", el("bdi", "", tree.branch ?? "detached HEAD"));

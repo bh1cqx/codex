@@ -2930,11 +2930,19 @@ kbd {
   column-gap: 0.5ch;
 }
 .worktree-path {
+  padding: 0;
+  text-align: left;
   flex: 1 1 11em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   direction: rtl;
+}
+.worktree-path:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+.worktree-path:focus-visible {
+  outline-offset: -2px;
 }
 .worktree-branch {
   max-width: 100%;
@@ -8829,6 +8837,11 @@ dialog h2 {
   }
   #session-worktree {
     display: block;
+  }
+  .worktree-path {
+    max-width: 100%;
+    vertical-align: bottom;
+    overflow-wrap: anywhere;
   }
 }
 @media (max-width: 370px) {
