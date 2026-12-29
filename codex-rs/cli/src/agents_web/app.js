@@ -18410,8 +18410,12 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
 async function readAttachment(file, replacement) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const mime = rasterMime(String.fromCharCode(...header));
-  // Generic files start base64 encoding only when the prompt is submitted.
-  if (!mime) return { part: { type: "file", name: file.name, blob: file.slice(0, file.size, "application/octet-stream") }, size: 0 };
+  if (!mime) {
+    const blob = file.slice(0, file.size, "application/octet-stream");
+    // Small files fit the tab-local path even when IndexedDB is unavailable.
+    const body = file.size <= 256 * 1024 ? { url: await fileDataUrl(blob) } : { blob };
+    return { part: { type: "file", name: file.name, ...body }, size: 0 };
+  }
   const url = await fileDataUrl(file.slice(0, file.size, mime));
   const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
   return { part, url, size: url.length };

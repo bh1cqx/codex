@@ -17,7 +17,35 @@ export function fileDataUrl(blob) {
 const fileDatabase = "ccx-draft-files";
 const maxStoredFiles = 64;
 const fileLifetime = 7 * 24 * 60 * 60 * 1000;
-let database;
+let database, tabOwner;
+function tabFiles() {
+  return tabOwner ??= Promise.resolve().then(() => {
+    const previous = sessionStorage.getItem("ccx-draft-tab");
+    const tab = previous || crypto.randomUUID();
+    if (!previous) sessionStorage.setItem("ccx-draft-tab", tab);
+    const locks = navigator.locks;
+    if (!locks) return { tab, shared: true };
+    return new Promise((resolve, reject) => {
+      const hold = (id, clone) => locks.request("ccx-draft-tab:" + id, { ifAvailable: true }, async lock => {
+        if (!lock) return hold(crypto.randomUUID(), true);
+        if (clone) {
+          await draftFile([tab, id], "clone");
+          sessionStorage.setItem("ccx-draft-tab", id);
+        }
+        resolve({ tab: id });
+        await new Promise(done => {
+          const leave = event => {
+            if (event.persisted) return;
+            window.removeEventListener("pagehide", leave);
+            done();
+          };
+          window.addEventListener("pagehide", leave);
+        });
+      });
+      hold(tab, false).catch(reject);
+    });
+  });
+}
 function openFileDatabase() {
   return database ??= new Promise((resolve, reject) => {
     const open = indexedDB.open(fileDatabase, 1);
@@ -38,7 +66,24 @@ async function draftFile(key, action, bytes) {
     let value;
     tx.oncomplete = () => resolve(value);
     tx.onabort = () => reject(tx.error);
-    if (action === "remove") {
+    if (action === "clone") {
+      const [source, target] = key;
+      const count = store.count();
+      count.onsuccess = () => {
+        let room = maxStoredFiles - count.result;
+        if (!room) return;
+        const read = store.openCursor(IDBKeyRange.bound([source], [source, []]));
+        read.onsuccess = () => {
+          const row = read.result;
+          if (!row) return;
+          if (row.value.expires > Date.now()) {
+            store.put(row.value, [target, ...row.key.slice(1)]);
+            --room;
+          }
+          if (room) row.continue();
+        };
+      };
+    } else if (action === "remove") {
       store.delete(key);
     } else if (action === "read") {
       const read = store.get(key);
@@ -101,27 +146,21 @@ export class TabAttachmentDrafts {
   #threads = new Map();
   #saved = new Set();
   #evicted = new Map();
-  #tab;
   #saving = new WeakSet();
   isSaving(file) {
     return this.#saving.has(file);
   }
-  #fileKey(thread, id) {
-    if (!this.#tab) {
-      this.#tab = sessionStorage.getItem("ccx-draft-tab");
-      if (!this.#tab) {
-        const tab = crypto.randomUUID();
-        sessionStorage.setItem("ccx-draft-tab", tab);
-        this.#tab = tab;
-      }
-    }
-    return [this.#tab, this.scope, thread, id];
+  async #file(thread, id, action, bytes) {
+    const owner = await tabFiles();
+    if (owner.shared && action !== "read") return;
+    return draftFile([owner.tab, this.scope, thread, id], action, bytes);
   }
   constructor(onEvict, scope = "", retained = () => false) {
     this.onEvict = onEvict;
     this.scope = scope;
     this.retained = retained;
     try {
+      if (sessionStorage.getItem("ccx-draft-tab")) void tabFiles().catch(() => {});
       for (const key of Object.keys(sessionStorage)) {
         if (!key.startsWith(scope + prefix)) continue;
         try {
@@ -138,7 +177,7 @@ export class TabAttachmentDrafts {
   async restoreFile(thread, file) {
     const part = file.storedPart;
     let bytes;
-    try { bytes = await draftFile(this.#fileKey(thread, file.id), "read"); } catch {}
+    try { bytes = await this.#file(thread, file.id, "read"); } catch {}
     if (bytes instanceof ArrayBuffer) {
       this.#saved.add(file.id);
       file.part = { ...part, blob: new Blob([bytes], { type: "application/octet-stream" }) };
@@ -150,7 +189,7 @@ export class TabAttachmentDrafts {
   releaseFile(thread, file) {
     if (this.retained(thread, file.id) || this.get(thread).some(entry => entry.id === file.id)) return;
     this.#saved.delete(file.id);
-    void draftFile(this.#fileKey(thread, file.id), "remove").catch(() => {});
+    void this.#file(thread, file.id, "remove").catch(() => {});
   }
   #draft(thread) {
     const draft = this.#threads.get(thread);
@@ -299,10 +338,9 @@ export class TabAttachmentDrafts {
         if (file.part?.blob) {
           if (previous.get(file.id) === file) continue;
           const current = () => this.get(thread).includes(file) || this.retained(thread, file.id);
-          const key = this.#fileKey(thread, file.id);
           this.#saving.add(file);
           void file.part.blob.arrayBuffer().then(bytes => {
-            if (current()) return draftFile(key, "write", bytes);
+            if (current()) return this.#file(thread, file.id, "write", bytes);
           }).then(saved => {
             if (saved && current()) this.#saved.add(file.id);
           }).catch(() => {}).finally(() => {

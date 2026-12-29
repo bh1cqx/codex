@@ -493,6 +493,13 @@ async function largeDraftFiles(browser) {
     await fresh.locator("#attach-image:enabled").waitFor();
     assert.equal(await fresh.locator("#attachments li").count(), 0);
     await fresh.close();
+    const opened = ctx.waitForEvent("page");
+    await page.evaluate(url => { window.open(url, "_blank"); }, address);
+    const copy = await opened;
+    await copy.waitForFunction(() => !document.getElementById("send").disabled);
+    assert.notEqual(await page.evaluate(() => sessionStorage.getItem("ccx-draft-tab")),
+      await copy.evaluate(() => sessionStorage.getItem("ccx-draft-tab")));
+    await count(2);
     await page.reload();
     await ready();
     assert.equal(uploads, 0);
@@ -500,7 +507,7 @@ async function largeDraftFiles(browser) {
     await page.waitForFunction(() => !!sessionStorage.getItem("codex-pending-side-drafts"));
     await list.waitFor({ state: "hidden" });
     await uploading;
-    await count(1);
+    await count(2);
     await page.reload();
     const recovery = page.locator("#side-draft-recovery");
     await page.waitForFunction(() => !document.getElementById("side-draft-recovery").hidden ||
@@ -514,18 +521,30 @@ async function largeDraftFiles(browser) {
     assert.deepEqual(await page.evaluate(() => largeWrites), []);
     await send.click();
     await page.waitForFunction(() => !sessionStorage.getItem("codex-pending-side-drafts"));
-    await count(0);
+    await count(1);
     assert.equal(starts, 1);
+    await copy.reload();
+    await copy.waitForFunction(() => !document.getElementById("send").disabled);
+    await copy.locator("#attachments").getByRole("button", { name: "Remove " + name }).click();
+    await count(0);
+    await copy.close();
     await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
     await ready();
     await count(1);
     await list.getByRole("button", { name: "Remove " + name }).click();
     await count(0);
 
-    await page.addInitScript(() => { indexedDB.open = () => { throw Error("Storage unavailable"); }; });
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "indexedDB", { configurable: true, value: undefined });
+    });
     await page.reload();
     await page.locator("#attach-image:enabled").waitFor();
-    await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from([3]) });
+    await files.setInputFiles({ name: "Small note.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+    await ready();
+    await page.reload();
+    await ready();
+    await list.getByRole("button", { name: "Remove Small note.txt" }).click();
+    await files.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
     await list.getByText("Reattach after reload", { exact: true }).waitFor();
     await page.reload();
     await list.getByRole("button", { name: "Reattach " + name }).waitFor();
@@ -550,7 +569,6 @@ async function draftFileRetention(browser) {
       await update(body);
       const open = indexedDB.open("ccx-draft-files");
       const db = await new Promise(resolve => { open.onsuccess = () => resolve(open.result); });
-      const tab = sessionStorage.getItem("ccx-draft-tab");
       const refs = sessionStorage.getItem("owner-a:codex-attachments:thread-a");
       async function copy(scope, thread) {
         sessionStorage.setItem(scope + "codex-attachments:" + thread, refs);
@@ -574,13 +592,10 @@ async function draftFileRetention(browser) {
       filled = files.isVolatile(second);
       const count = db.transaction("files").objectStore("files").count();
       const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
-      sessionStorage.setItem("ccx-draft-tab", "new-tab");
-      const fresh = await copy("owner-a:", "thread-a");
-      sessionStorage.setItem("ccx-draft-tab", tab);
       db.close();
-      return { otherAccount, otherSession, fresh, filled, size };
+      return { otherAccount, otherSession, filled, size };
     });
-    assert.deepEqual(result, { otherAccount: true, otherSession: true, fresh: true, filled: true, size: 64 });
+    assert.deepEqual(result, { otherAccount: true, otherSession: true, filled: true, size: 64 });
   } finally { await page.close(); }
 }
 async function readAttachmentReferences(browser) {
