@@ -30,7 +30,7 @@ async function check(browser, phone) {
           busy = false;
           peer.send(JSON.stringify({ id, error: { code: -32000, message: "Worktree lookup busy." } }));
         } else if (params.itemId === "hold") held = reply;
-        else if (params.itemId === "switch") race = reply;
+        else if (params.itemId?.startsWith("switch")) race = reply;
         else if (params.threadId === other) reply({ worktree: null });
         else if (params.itemId && params.itemId !== "saved") reply({ worktree: { path: linked, branch, source: "command" } });
         else reply({ worktree: { path: root, branch: "main", source: "session" } });
@@ -94,6 +94,29 @@ async function check(browser, phone) {
     await expect(status).toBeHidden();
     await focus();
     await expect(status).toHaveText("Command worktree · " + linked + " · new-topic");
+    const report = page.getByRole("dialog", { name: "Session status" });
+    const openReport = async () => {
+      await page.locator("#session-runtime").click();
+      await report.getByRole("tab", { name: "Details" }).click();
+    };
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async value => { window.worktreeCopy = value; } },
+    }));
+    const beforeReport = reads.length;
+    await openReport();
+    await report.getByRole("button", { name: "Copy Command worktree", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.worktreeCopy), linked);
+    await report.getByRole("button", { name: "Copy Worktree branch", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.worktreeCopy), "new-topic");
+    assert.equal(reads.length, beforeReport);
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("Unavailable"); }; });
+    await report.getByRole("button", { name: "Copy report", exact: true }).click();
+    const manual = report.getByRole("textbox", { name: "Report to copy" });
+    assert((await manual.inputValue()).includes("Command worktree: " + linked + "\nWorktree branch: new-topic"));
+    branch = "reviewed"; await focus();
+    await expect(report.locator("dd").filter({has: page.getByRole("button", {name: "Copy Worktree branch", exact: true})})).toHaveText("reviewed");
+    await expect(manual).toHaveCount(0);
+    await report.getByRole("button", { name: "Close", exact: true }).click();
     const changeScope = (cwd, environments) =>
       notice("thread/settings/updated", { threadId: parent, threadSettings: { cwd, environments } });
     for (const ids of [["away"], ["local", "away"]]) {
@@ -118,6 +141,23 @@ async function check(browser, phone) {
     await expect(page.locator("#thread-location")).toBeHidden();
     sendItem("item/started", cmd("switch", twin));
     await expect(page.locator('[data-item-id="switch"]')).toBeAttached();
+    assert.equal(race, undefined);
+    await openReport();
+    await expect.poll(() => Boolean(race)).toBe(true);
+    race({ worktree: { path: twin, branch: "other", source: "command" } });
+    await expect(report.getByRole("button", { name: "Copy Command worktree", exact: true })).toBeVisible();
+    await expect(status).toBeHidden();
+    const manualPath = report.getByRole("textbox", { name: "Command worktree to copy" });
+    await report.getByRole("button", { name: "Copy Command worktree", exact: true }).click();
+    await expect(manualPath).toHaveValue(twin);
+    changeScope(root + "/tests", [{ environmentId: "remote", cwd: root + "/tests" }]);
+    await expect(manualPath).toHaveCount(0);
+    await expect(report.getByRole("button", { name: "Copy Worktree branch", exact: true })).toHaveCount(0);
+    await report.getByRole("button", { name: "Close", exact: true }).click();
+    changeScope(root + "/tests", [{ environmentId: "local", cwd: root + "/tests" }]);
+    race = undefined;
+    sendItem("item/started", cmd("switch-next", twin));
+    await expect(page.locator('[data-item-id="switch-next"]')).toBeAttached();
     assert.equal(race, undefined);
     notice("web/preferences/changed", prefs);
     await expect.poll(() => Boolean(race)).toBe(true);

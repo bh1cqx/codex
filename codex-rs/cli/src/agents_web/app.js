@@ -3241,21 +3241,38 @@ function clearWorktreeLabel() {
   worktreeVisit = undefined;
   worktreeLabel.hidden = true;
 }
+function currentWorktreeVisit(visit) {
+  return visit && visit === worktreeVisit && visit.current() &&
+    visit.directory === client.worktreeDirectory && visit.hint === client.worktreeCommand &&
+    visit.revision === client.worktreeRevision && !state.loadingThread && !state.sessionUnavailable &&
+    !accountResetting && !draftScope.pending;
+}
+function worktreeForStatus() {
+  return currentWorktreeVisit(worktreeVisit) ? worktreeVisit.tree : undefined;
+}
+function statusReportOpen() {
+  return $("dialog").open && $("status-panel");
+}
 function updateWorktreeLabel(thread, refresh = false) {
   const directory = client.worktreeDirectory;
-  if (!lastHeaderProfile?.directory || !thread || !directory || thread.id !== state.selectedId ||
+  if ((!lastHeaderProfile?.directory && !statusReportOpen()) || !thread || !directory || thread.id !== state.selectedId ||
       state.connection !== "connected" || state.loadingThread || state.sessionUnavailable ||
       accountResetting || draftScope.pending) return clearWorktreeLabel();
   const hint = client.worktreeCommand, revision = client.worktreeRevision;
   const same = worktreeVisit?.current() && worktreeVisit.directory === directory && worktreeVisit.hint === hint;
   if (same && (worktreeVisit.unsupported ||
       (worktreeVisit.revision === revision && (!refresh || worktreeVisit.loading)))) return;
-  const visit = worktreeVisit = { current: client.sessionVisit(thread.id), directory, hint, revision, loading: true };
+  const visit = {
+    current: client.sessionVisit(thread.id), directory, hint, revision, loading: true,
+    tree: same ? worktreeVisit.tree : undefined,
+  };
+  worktreeVisit = visit;
   if (!same) worktreeLabel.hidden = true;
   client.currentWorktree().then(tree => {
-    if (worktreeVisit !== visit || !visit.current() || client.worktreeCommand !== hint ||
-        client.worktreeRevision !== revision || client.worktreeDirectory !== directory ||
-        state.loadingThread || state.sessionUnavailable || accountResetting || draftScope.pending) return;
+    if (!currentWorktreeVisit(visit)) return;
+    const previous = visit.tree;
+    visit.tree = previous && tree && previous.path === tree.path &&
+      previous.branch === tree.branch && previous.source === tree.source ? previous : tree;
     if (!tree) { worktreeLabel.hidden = true; return; }
     const label = tree.source === "command" ? "Command worktree" : "Worktree";
     const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
@@ -3270,8 +3287,14 @@ function updateWorktreeLabel(thread, refresh = false) {
     worktreeLabel.hidden = false;
   }).catch(error => {
     visit.unsupported = error.code === -32601;
-    if (worktreeVisit === visit) worktreeLabel.hidden = true;
-  }).finally(() => { visit.loading = false; });
+    if (worktreeVisit === visit) {
+      visit.tree = undefined;
+      worktreeLabel.hidden = true;
+    }
+  }).finally(() => {
+    visit.loading = false;
+    if (worktreeVisit === visit && statusReportOpen()) refreshDialog?.();
+  });
 }
 const WORKTREE_DISCOVERY_INTERVAL_MS = 3000;
 function syncWorktreeOwner() {
@@ -17040,7 +17063,7 @@ function approvalReviewerLabel(reviewer) {
   }
 }
 
-function statusFacts(thread) {
+function statusFacts(thread, tree) {
   const usage = state.tokenUsage;
   const { used, size, percent } = contextWindow(usage);
   const effort = thread.reasoningEffort;
@@ -17083,6 +17106,8 @@ function statusFacts(thread) {
       ["Connected daemon build", state.runtimeBuilds?.daemon],
       ["Web server build", state.runtimeBuilds?.web],
       ["Directory", thread.cwd],
+      [tree?.source === "command" ? "Command worktree" : "Worktree", tree?.path],
+      ["Worktree branch", tree && (tree.branch ?? "detached HEAD")],
       ...workspaceRootFacts(thread),
       ["Recorded Git branch", recordedGitBranch(gitInfo)],
       ["Provider", thread.modelProvider],
@@ -17124,12 +17149,12 @@ function showSessionStatus() {
   feedback.setAttribute("role", "status");
   panel.append(facts, note);
   report.append(tabs, panel);
-  let visibleBuilds = state.runtimeBuilds;
+  let visibleBuilds = state.runtimeBuilds, visibleWorktree = worktreeForStatus();
   function ownsReport() {
     return state.thread?.id === id && state.selectedId === id && state.catalogAccount === account;
   }
   report.addEventListener("copy", (event) => {
-    if (ownsReport() && visibleBuilds === state.runtimeBuilds) return;
+    if (ownsReport() && visibleBuilds === state.runtimeBuilds && visibleWorktree === worktreeForStatus()) return;
     event.preventDefault();
     event.stopPropagation();
     if (report.closest("dialog[open]")) refresh();
@@ -17238,13 +17263,15 @@ function showSessionStatus() {
       $("dialog").close();
       return false;
     }
-    if (visibleBuilds !== state.runtimeBuilds) {
+    const tree = worktreeForStatus();
+    if (visibleBuilds !== state.runtimeBuilds || visibleWorktree !== tree) {
       const focused = manual?.contains(document.activeElement);
       clearCopy();
       visibleBuilds = state.runtimeBuilds;
+      visibleWorktree = tree;
       if (focused) copyAll.focus({ preventScroll: true });
     }
-    sections = statusFacts(state.thread);
+    sections = statusFacts(state.thread, tree);
     for (const key of Object.keys(sections))
       sections[key] = sections[key].filter(([, v]) => v != null && v !== "");
     if (active) paint();
@@ -17279,6 +17306,7 @@ function showSessionStatus() {
   };
   dialog("Session status", report, [feedback, copyAll, close], account);
   refreshDialog = refresh;
+  updateWorktreeLabel(state.thread);
 }
 $("session-runtime").onclick = showSessionStatus;
 const modelTrialPanel = $("model-trial");
