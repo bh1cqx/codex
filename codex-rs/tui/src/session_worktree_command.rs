@@ -65,7 +65,9 @@ pub async fn session_worktree_directories(
         {
             environment.cwd.as_path()
         }
-        _ => color_eyre::eyre::bail!("This session has no single local execution environment."),
+        _ => {
+            color_eyre::eyre::bail!("This session has no single local execution environment.");
+        }
     };
     ensure!(
         cwd.is_absolute(),
