@@ -3822,7 +3822,7 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   vertical-align: top;
 }
 @media screen {
-  .reply-lines:not(:first-child, :last-child) {
+  .message:not([data-catchup-target]) .reply-lines:not(:first-child, :last-child) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 110em;
   }

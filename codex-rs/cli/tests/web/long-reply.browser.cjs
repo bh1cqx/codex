@@ -6,13 +6,17 @@ async function check(browser) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   const id = "00000000-0000-4000-8000-000000000001";
   const lines = Array.from({ length: 510 }, (_, i) => `Line ${i} — ${"plain words ".repeat(24).trimEnd()}`);
+  lines[257] += " Midpoint needle";
   const plain = lines.join("\n");
-  const rich = plain + " [Details](https://example.org/notes)";
+  const rich = plain.replace("Midpoint needle", "Another row") + " [Details](https://example.org/notes)";
   const prompt = { type: "userMessage", id: "prompt", content: [{ type: "text", text: "Report" }] };
   const message = (id, text) => ({ type: "agentMessage", id, text, phase: "final_answer" });
   const turn = { id: "turn", status: "completed", items: [prompt, message("formatted", rich), message("plain", plain)] };
+  let peer, offline = false;
   try {
-    await fixture([id], ({ id: rpcId, method, peer }) => {
+    await fixture([id], ({ id: rpcId, method, peer: connection }) => {
+      if (offline && method === "initialize") { connection.close(); return true; }
+      peer = connection;
       if (!["thread/read", "thread/resume", "thread/turns/list"].includes(method)) return false;
       const data = { data: [turn], nextCursor: null };
       const thread = { id, name: "Long report", cwd: "/project", status: { type: "idle" }, historyMode: "paginated" };
@@ -49,6 +53,26 @@ async function check(browser) {
     })).toBe(true);
     await page.locator("#message").fill("Keep my draft");
     await expect(page.locator("#message")).toHaveValue("Keep my draft");
+    offline = true;
+    peer.close();
+    await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "disconnected");
+    await page.locator("#find-prompt").click();
+    const dialog = page.locator("#navigator[open]");
+    await dialog.locator("#navigator-author select").selectOption("agentMessage");
+    await dialog.locator("#navigator-search").fill("Midpoint needle");
+    const matches = dialog.locator("#navigator-list .navigator-option");
+    await expect(matches).toHaveCount(1);
+    await matches.last().click();
+    await expect(dialog).toBeHidden();
+    const exactMatch = () => page.evaluate(() => {
+      const [hit] = CSS.highlights.get("conversation-find") || [];
+      if (hit?.toString() !== "Midpoint needle" || !hit.startContainer.parentElement.closest(".reply-lines")) return false;
+      const shown = hit.getBoundingClientRect(), pane = document.getElementById("history").getBoundingClientRect();
+      return shown.width > 0 && shown.top >= pane.top && shown.bottom <= pane.bottom;
+    });
+    await expect.poll(exactMatch).toBe(true);
+    await page.waitForTimeout(150);
+    assert(await exactMatch());
   } finally {
     await page.close();
   }
