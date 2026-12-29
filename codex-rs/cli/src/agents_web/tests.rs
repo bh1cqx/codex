@@ -2787,7 +2787,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
     let Some(BrowserRequest::Worktree(
         _,
         scope,
-        WorktreeRead::Current(current_worktree::Lookup::Session),
+        WorktreeRead::Current(current_worktree::Lookup::Session, _),
     )) = req(&mut tab, owner.clone()).map_err(anyhow::Error::msg)?
     else {
         bail!("missing session checkout")
@@ -2804,7 +2804,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         Ok(Some(BrowserRequest::Worktree(
             _,
             _,
-            WorktreeRead::Current(current_worktree::Lookup::Saved { .. })
+            WorktreeRead::Current(current_worktree::Lookup::Saved { .. }, _)
         )))
     ));
     forward_daemon(
@@ -2812,7 +2812,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         &mut tab,
     );
     assert!(
-        matches!(req(&mut tab,hint.clone()),Ok(Some(BrowserRequest::Worktree(_,_, WorktreeRead::Current(current_worktree::Lookup::Command(path))))) if path==Path::new("/linked"))
+        matches!(req(&mut tab,hint.clone()),Ok(Some(BrowserRequest::Worktree(_,_, WorktreeRead::Current(current_worktree::Lookup::Command(path), _)))) if path==Path::new("/linked"))
     );
     forward_daemon(
         r#"{"method":"thread/reverted","params":{"threadId":"selected"}}"#,
@@ -2823,7 +2823,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         Ok(Some(BrowserRequest::Worktree(
             _,
             _,
-            WorktreeRead::Current(current_worktree::Lookup::Saved { .. })
+            WorktreeRead::Current(current_worktree::Lookup::Saved { .. }, _)
         )))
     ));
     forward_daemon(
@@ -2836,7 +2836,7 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         Ok(Some(BrowserRequest::Worktree(
             _,
             _,
-            WorktreeRead::Current(current_worktree::Lookup::Unavailable)
+            WorktreeRead::Current(current_worktree::Lookup::Unavailable, _)
         )))
     ));
     forward_daemon(
@@ -2844,6 +2844,76 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
         &mut tab,
     );
     assert!(req(&mut tab, hint).is_err());
+    Ok(())
+}
+
+#[test]
+fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environment_move()
+-> anyhow::Result<()> {
+    use current_worktree::Lookup;
+    let mut tab = BrowserTab::default();
+    let send = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":5,"method":method,"params":params}).to_string(),
+            tab,
+            "/service",
+        )
+        .map_err(anyhow::Error::msg)
+    };
+    let rows = json!([{"id":"new","items":[
+        {"type":"commandExecution","id":"first","cwd":"/old"},
+        {"type":"commandExecution","id":"last","cwd":"/feature"},
+        {"type":"mcpToolCall","id":"tool"}]}, {"id":"old","items":[{"type":"commandExecution","id":"older","cwd":"/older"}]}]);
+    send(&mut tab, "thread/resume", json!({"threadId":"selected"}))?;
+    let meta = json!({"id":"selected","cwd":"/project","historyMode":"legacy","environments":[{"environmentId":"local","cwd":"/exec","runtimeWorkspaceRoots":[]}]});
+    forward_daemon(
+        &json!({"id":5,"result":{"thread":meta,"initialTurnsPage":{"data":rows}}}).to_string(),
+        &mut tab,
+    );
+    let hint = json!({"threadId":"selected","turnId":"new","itemId":"last"});
+    let Some(BrowserRequest::Worktree(_, scope, WorktreeRead::Current(Lookup::Command(path), cwd))) =
+        send(&mut tab, "web/worktree/current", hint.clone())?
+    else {
+        bail!("missing current command and execution directory")
+    };
+    assert_eq!(path, Path::new("/feature"));
+    assert_eq!(cwd, Path::new("/exec"));
+    forward_daemon(
+        r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"environments":[{"environmentId":"local","cwd":"/elsewhere","runtimeWorkspaceRoots":[]}]}}}"#,
+        &mut tab,
+    );
+    assert!(!scope.matches_readable(&tab));
+    assert!(
+        matches!(send(&mut tab,"web/worktree/current",hint.clone())?,Some(BrowserRequest::Worktree(_,_,WorktreeRead::Current(Lookup::Session,cwd))) if cwd==Path::new("/elsewhere"))
+    );
+    let page = json!({"threadId":"selected","sortDirection":"desc","itemsView":"full","limit":1});
+    send(&mut tab, "thread/turns/list", page.clone())?;
+    forward_daemon(
+        &json!({"id":5,"result":{"data":rows}}).to_string(),
+        &mut tab,
+    );
+    assert!(
+        matches!(send(&mut tab,"web/worktree/current",hint.clone())?, Some(BrowserRequest::Worktree(_,_,WorktreeRead::Current(Lookup::Command(path),_))) if path==Path::new("/feature"))
+    );
+    forward_daemon(
+        r#"{"method":"thread/reverted","params":{"threadId":"selected"}}"#,
+        &mut tab,
+    );
+    let mut earlier = page;
+    earlier["cursor"] = "older".into();
+    send(&mut tab, "thread/turns/list", earlier)?;
+    forward_daemon(
+        &json!({"id":5,"result":{"data":rows}}).to_string(),
+        &mut tab,
+    );
+    assert!(matches!(
+        send(&mut tab, "web/worktree/current", hint)?,
+        Some(BrowserRequest::Worktree(
+            _,
+            _,
+            WorktreeRead::Current(Lookup::Session, _)
+        ))
+    ));
     Ok(())
 }
 

@@ -1550,7 +1550,7 @@ async fn relay(
                             let socket = state.socket.clone();
                             worktree_jobs.spawn(async move {
                                 let _slot = slot;
-                                let current = matches!(operation, WorktreeRead::Current(_));
+                                let current = matches!(operation, WorktreeRead::Current(..));
                                 let result = operation.read(&scope, &socket).await;
                                 (id, scope, account_generation, current, result)
                             });
@@ -2528,7 +2528,7 @@ impl CatalogMark {
 }
 
 enum WorktreeRead {
-    Current(current_worktree::Lookup),
+    Current(current_worktree::Lookup, PathBuf),
     List,
     Diff(PathBuf, worktree_diff::Mode),
 }
@@ -2537,7 +2537,7 @@ impl WorktreeRead {
     async fn read(self, scope: &ThreadScope, socket: &Path) -> anyhow::Result<serde_json::Value> {
         let cwd = &scope.cwd;
         match self {
-            Self::Current(lookup) => lookup.read(scope, socket).await,
+            Self::Current(lookup, cwd) => lookup.read(&scope.thread_id, &cwd, socket).await,
             Self::List => Ok(json!({"worktrees":worktree_diff::list(cwd).await?})),
             Self::Diff(path, mode) => Ok(serde_json::to_value(
                 worktree_diff::read(cwd, &path, mode).await?,
@@ -3615,9 +3615,9 @@ fn client_message(
             let params = req.params.take().unwrap_or_default();
             let invalid = || rpc_error(Some(&req.id), -32602, "Invalid Git worktree request.");
             let (id, operation) = if req.method == "web/worktree/current" {
-                let (id, lookup) =
+                let (id, lookup, cwd) =
                     current_worktree::Lookup::parse(params, tab).ok_or_else(invalid)?;
-                (id, WorktreeRead::Current(lookup))
+                (id, WorktreeRead::Current(lookup, cwd))
             } else if req.method == "web/worktree/list" {
                 let id = params
                     .as_object()
@@ -4432,6 +4432,7 @@ struct BrowserTab {
     matching_daemon_build: bool,
     confirmed_agent_parent: Option<agent_parent::Relation>,
     worktree_command: Option<current_worktree::Command>,
+    worktree_page: Option<RequestId>,
     started_here: bool,
     resumed_here: bool,
     restartable_root: bool,
@@ -4569,7 +4570,15 @@ impl ForkWorkspaceRoots {
 #[serde(from = "serde_json::Value")]
 struct ThreadEnvironments {
     fork_roots: ForkWorkspaceRoots,
-    local_checkout: bool,
+    checkout: WorktreeDirectory,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum WorktreeDirectory {
+    #[default]
+    Session,
+    Local(PathBuf),
+    Unavailable,
 }
 
 impl Default for ThreadEnvironments {
@@ -4580,11 +4589,22 @@ impl Default for ThreadEnvironments {
 
 impl From<serde_json::Value> for ThreadEnvironments {
     fn from(value: serde_json::Value) -> Self {
-        let local_checkout = value.is_null() || value.as_array().is_some_and(|envs| {
-            envs.is_empty() || matches!(envs.as_slice(), [e] if e["environmentId"] == codex_exec_server::LOCAL_ENVIRONMENT_ID)
-        });
+        let checkout = match value.as_array().map(Vec::as_slice) {
+            None if value.is_null() => WorktreeDirectory::Session,
+            Some([]) => WorktreeDirectory::Session,
+            Some([env]) if env["environmentId"] == codex_exec_server::LOCAL_ENVIRONMENT_ID => {
+                match env.get("cwd").and_then(serde_json::Value::as_str) {
+                    Some(path) if Path::new(path).is_absolute() => {
+                        WorktreeDirectory::Local(path.into())
+                    }
+                    None => WorktreeDirectory::Session,
+                    _ => WorktreeDirectory::Unavailable,
+                }
+            }
+            _ => WorktreeDirectory::Unavailable,
+        };
         Self {
-            local_checkout,
+            checkout,
             fork_roots: value.into(),
         }
     }
@@ -4626,6 +4646,7 @@ struct ThreadViewReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadView {
+    initial_turns_page: Option<current_worktree::Page>,
     collaboration_mode: Option<serde_json::Value>,
     // Explicit fields let Serde skip the initial turn page while reading attachment metadata.
     runtime_workspace_roots: Option<Vec<String>>,
@@ -4871,6 +4892,7 @@ impl BrowserTab {
     }
 
     fn invalidate_selection(&mut self) {
+        self.worktree_page = None;
         self.worktree_command = None;
         self.contended_writer = None;
         self.statusline_lifetime = None;
@@ -5066,6 +5088,17 @@ impl BrowserTab {
                     .then(|| thread_id.map(str::to_owned))
                     .flatten();
             }
+            "thread/turns/list"
+                if thread_id.is_some_and(|id| self.owns_readable_thread(id))
+                    && params.is_some_and(|p| {
+                        p["cursor"].is_null()
+                            && p["sortDirection"] == "desc"
+                            && p["itemsView"] == "full"
+                    })
+                    && self.worktree_command.is_none() =>
+            {
+                self.worktree_page = Some(req.id.clone());
+            }
             "thread/read"
                 if self.opening.is_none()
                     && thread_id.is_some()
@@ -5159,6 +5192,7 @@ impl BrowserTab {
                 .is_ok_and(|note| note.params.thread_id == thread.id)
         {
             if envelope.method == Some("thread/reverted") {
+                self.worktree_page = None;
                 self.worktree_command = None;
             }
             self.checkpoint_activity = self.checkpoint_activity.wrapping_add(1);
@@ -5222,7 +5256,7 @@ impl BrowserTab {
             } else {
                 self.reading.take().map(|(_, id)| id)
             };
-            // Skip the transcript when reading the daemon's confirmed session and directory.
+            // Read selection metadata and command directories from the attached turn page.
             if let Ok(ThreadViewReply { result }) = serde_json::from_str(text)
                 && expected_id.is_none_or(|id| id == result.thread.id)
             {
@@ -5244,6 +5278,9 @@ impl BrowserTab {
                 }
                 self.account_attached &= attached;
                 self.interactive_attachment = attached;
+                self.worktree_command = result
+                    .initial_turns_page
+                    .and_then(|page| page.command(&thread.id));
                 self.thread = Some(thread);
             } else if let Some(id) = &self.resume_selection {
                 if attached
@@ -5309,16 +5346,18 @@ impl BrowserTab {
             let cwd_changed = settings["cwd"]
                 .as_str()
                 .is_some_and(|cwd| thread.cwd != Path::new(cwd));
-            let before = thread.environments.local_checkout;
-            if let Some(envs) = settings
-                .get("environments")
-                .filter(|value| !value.is_null())
-            {
-                thread.environments = ThreadEnvironments::from(envs.clone());
-            } else {
-                thread.environments.fork_roots.update(settings, cwd_changed);
-            }
-            if before != thread.environments.local_checkout || cwd_changed {
+            let environment_changed =
+                if let Some(envs) = settings.get("environments").filter(|v| !v.is_null()) {
+                    let updated = ThreadEnvironments::from(envs.clone());
+                    let changed = thread.environments.checkout != updated.checkout;
+                    thread.environments = updated;
+                    changed
+                } else {
+                    thread.environments.fork_roots.update(settings, cwd_changed);
+                    false
+                };
+            if environment_changed || cwd_changed {
+                self.worktree_page = None;
                 self.worktree_command = None;
                 self.selection_generation += 1;
             }
@@ -5536,6 +5575,14 @@ fn browser_daemon_message<'a>(
         && envelope.id.is_some()
         && tab.initializing == envelope.id;
     tab.observe_directory(&envelope, text);
+    if main_connection
+        && envelope.method.is_none()
+        && envelope.id.is_some()
+        && envelope.id == tab.worktree_page
+    {
+        tab.worktree_page = None;
+        current_worktree::observe_read_page(tab, text);
+    }
     if envelope.id.is_none() && matches!(envelope.method, Some("item/started" | "item/completed")) {
         current_worktree::observe(tab, text, envelope.method == Some("item/started"));
     }

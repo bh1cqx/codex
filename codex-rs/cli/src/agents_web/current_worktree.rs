@@ -1,8 +1,8 @@
 //! Resolve the selected session's checkout from daemon-owned directories.
 use super::BrowserTab;
 use super::DaemonRpc;
-use super::ThreadScope;
 use super::WithParams;
+use super::WorktreeDirectory;
 use super::worktree_diff;
 use serde::Deserialize;
 use serde_json::Value;
@@ -18,19 +18,59 @@ struct Request {
     item_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct Command {
     thread_id: String,
     turn_id: String,
-    item: Item,
+    id: String,
+    cwd: PathBuf,
 }
 
 #[derive(Deserialize)]
-struct Item {
-    r#type: String,
+struct HistoryItem {
+    #[serde(rename = "type")]
+    kind: String,
+    id: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
+impl HistoryItem {
+    fn command(self, thread: &str, turn: &str) -> Option<Command> {
+        let cwd = self.cwd?;
+        if self.kind != "commandExecution" || !cwd.is_absolute() {
+            return None;
+        }
+        Some(Command {
+            thread_id: thread.into(),
+            turn_id: turn.into(),
+            id: self.id?,
+            cwd,
+        })
+    }
+}
+
+// Read only command identity and directory from the bounded page already sent to the tab.
+#[derive(Default, Deserialize)]
+pub(super) struct Page {
+    #[serde(default)]
+    data: Vec<Turn>,
+}
+
+#[derive(Deserialize)]
+struct Turn {
     id: String,
-    cwd: PathBuf,
+    #[serde(default)]
+    items: Vec<HistoryItem>,
+}
+
+impl Page {
+    pub(super) fn command(self, thread: &str) -> Option<Command> {
+        self.data.into_iter().find_map(|turn| {
+            turn.items
+                .into_iter()
+                .rev()
+                .find_map(|item| item.command(thread, &turn.id))
+        })
+    }
 }
 
 pub(super) enum Lookup {
@@ -41,7 +81,7 @@ pub(super) enum Lookup {
 }
 
 impl Lookup {
-    pub(super) fn parse(value: Value, tab: &BrowserTab) -> Option<(String, Self)> {
+    pub(super) fn parse(value: Value, tab: &BrowserTab) -> Option<(String, Self, PathBuf)> {
         let Request {
             thread_id,
             turn_id,
@@ -56,33 +96,44 @@ impl Lookup {
             return None;
         }
         let thread = tab.readable_thread(&thread_id)?;
-        let lookup = if !thread.environments.local_checkout {
-            Self::Unavailable
-        } else if let Some((turn, item)) = hint {
+        let cwd = match &thread.environments.checkout {
+            WorktreeDirectory::Session => &thread.cwd,
+            WorktreeDirectory::Local(cwd) => cwd,
+            WorktreeDirectory::Unavailable => {
+                return Some((thread_id, Self::Unavailable, thread.cwd.clone()));
+            }
+        };
+        let lookup = if let Some((turn, item)) = hint {
             match &tab.worktree_command {
                 Some(cmd)
-                    if cmd.thread_id == thread_id && cmd.turn_id == turn && cmd.item.id == item =>
+                    if cmd.thread_id == thread_id && cmd.turn_id == turn && cmd.id == item =>
                 {
-                    Self::Command(cmd.item.cwd.clone())
+                    Self::Command(cmd.cwd.clone())
+                }
+                _ if thread.history_mode.as_deref() == Some("legacy") || thread.ephemeral => {
+                    Self::Session
                 }
                 _ => Self::Saved { turn, item },
             }
         } else {
             Self::Session
         };
-        Some((thread_id, lookup))
+        Some((thread_id, lookup, cwd.clone()))
     }
 
-    pub(super) async fn read(self, scope: &ThreadScope, socket: &Path) -> anyhow::Result<Value> {
+    pub(super) async fn read(
+        self,
+        thread: &str,
+        cwd: &Path,
+        socket: &Path,
+    ) -> anyhow::Result<Value> {
         let command = match self {
             Self::Unavailable => return Ok(json!({"worktree":null})),
             Self::Session => None,
             Self::Command(cwd) => Some(cwd),
-            Self::Saved { turn, item } => {
-                saved_command(socket, &scope.thread_id, &turn, &item).await
-            }
+            Self::Saved { turn, item } => saved_command(socket, thread, &turn, &item).await,
         };
-        worktree_diff::current(&scope.cwd, command).await
+        worktree_diff::current(cwd, command).await
     }
 }
 
@@ -112,14 +163,34 @@ async fn saved_command(socket: &Path, thread: &str, turn: &str, item: &str) -> O
 }
 
 pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
-    let Ok(WithParams { params: cmd }) = serde_json::from_str::<WithParams<Command>>(text) else {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Note {
+        thread_id: String,
+        turn_id: String,
+        item: HistoryItem,
+    }
+    let Ok(WithParams { params: note }) = serde_json::from_str::<WithParams<Note>>(text) else {
         return;
     };
-    if cmd.item.r#type == "commandExecution"
-        && cmd.item.cwd.is_absolute()
-        && tab.owns_readable_thread(&cmd.thread_id)
+    if tab.owns_readable_thread(&note.thread_id)
         && (started || tab.worktree_command.is_none())
+        && let Some(command) = note.item.command(&note.thread_id, &note.turn_id)
     {
-        tab.worktree_command = Some(cmd);
+        tab.worktree_command = Some(command);
+    }
+}
+
+pub(super) fn observe_read_page(tab: &mut BrowserTab, text: &str) {
+    #[derive(Deserialize)]
+    struct Reply {
+        result: Page,
+    }
+    if tab.worktree_command.is_none()
+        && let Some(thread) = &tab.thread
+        && tab.owns_readable_thread(&thread.id)
+        && let Ok(reply) = serde_json::from_str::<Reply>(text)
+    {
+        tab.worktree_command = reply.result.command(&thread.id);
     }
 }
