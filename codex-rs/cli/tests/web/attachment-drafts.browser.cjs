@@ -448,6 +448,57 @@ async function verifyFileUploads(browser) {
     await page.close();
   }
 }
+async function pendingBatch(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture(ids)(page);
+    await page.addInitScript(() => {
+      const slice = File.prototype.slice;
+      File.prototype.slice = function (start, end, ...rest) {
+        const blob = slice.call(this, start, end, ...rest);
+        if (end === 12 && this.name === "slow.docx") {
+          const header = blob.arrayBuffer.bind(blob);
+          blob.arrayBuffer = () => new Promise(resolve => {
+            window.finishRead = () => resolve(header());
+          });
+        }
+        if (end === 12 && this.name === "broken.bin")
+          blob.arrayBuffer = async () => { throw new Error("Reading broken.bin failed."); };
+        return blob;
+      };
+    });
+    await page.goto(`${origin}/?thread=${ids[0]}#token=test`);
+    await page.locator("#attach-image:enabled").waitFor();
+    const list = page.locator("#attachments"), picker = page.locator("#image-files");
+    const doc = name => file(name, Buffer.from([0xff, 42]));
+    await picker.setInputFiles([doc("slow.docx"), file("plot.png"), doc("broken.bin"), doc("notes")]);
+    await list.getByText("plot.png", {exact:true}).waitFor();
+    await list.getByText("notes", {exact:true}).waitFor();
+    await page.getByText("Reading broken.bin failed.", {exact:true}).waitFor();
+    assert(await page.locator("#send").isDisabled());
+    await list.getByRole("button", {name:"Remove slow.docx"}).click();
+    await page.locator("#send:enabled").waitFor();
+    await picker.setInputFiles(doc("later.bin"));
+    await list.getByText("later.bin", {exact:true}).waitFor();
+    await page.evaluate(() => finishRead());
+    await page.locator("#undo-attachment").click();
+    await page.locator("#send:enabled").waitFor();
+    const names = ["slow.docx", "plot.png", "notes", "later.bin"];
+    assert.deepEqual(await list.locator(".attachment-name").allTextContents(), names);
+    await page.reload();
+    await page.locator("#send:enabled").waitFor();
+    assert.deepEqual(await list.locator(".attachment-name").allTextContents(), names);
+
+    await picker.setInputFiles([doc("slow.docx"), doc("keep.bin")]);
+    await list.getByText("keep.bin", {exact:true}).waitFor();
+    await page.reload();
+    await list.getByRole("button", {name:"Reattach slow.docx"}).waitFor();
+    assert(await page.locator("#send").isDisabled());
+    assert.deepEqual((await list.locator(".attachment-name").allTextContents()).slice(-2), [
+      "Reattach slow.docx", "keep.bin",
+    ]);
+  } finally { await page.close(); }
+}
 async function largeDraftFiles(browser) {
   const ctx = await browser.newContext(), page = await ctx.newPage(), id = ids[0];
   const bytes = Buffer.alloc(8 * 1024 * 1024, Buffer.from([0, 255, 42])), name = "Large collection.bin";
@@ -721,6 +772,7 @@ async function readAttachmentReferences(browser) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await pendingBatch(browser);
     await draftFileRetention(browser);
     await largeDraftFiles(browser);
     await verifyFileUploads(browser);

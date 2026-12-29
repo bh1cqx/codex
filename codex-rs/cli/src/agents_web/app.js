@@ -18456,33 +18456,44 @@ function addFiles(files, replacementId) {
     : [...old, ...batch];
   batch.forEach((entry, index) => pendingAttachmentFiles.set(entry, files[index]));
   setAttachments(id, next);
+  const ready = new Map();
+  let remaining = batch.length, timer;
+  function applyReads() {
+    clearTimeout(timer);
+    timer = undefined;
+    window.removeEventListener("pagehide", applyReads);
+    const current = attachmentsFor(id);
+    let size = current.reduce((total, file) => total + file.size, 0);
+    function resolve(entry, attached) {
+      if (!ready.has(entry)) return entry;
+      const { file, error } = ready.get(entry);
+      if (file && (!file.size || size + file.size < MAX_WEB_FRAME_BYTES)) {
+        if (attached) size += file.size;
+        return file;
+      }
+      if (attached && selected === id)
+        showError(error ?? "These images exceed the 16 MiB encoded message limit. Remove an image or choose a smaller file.");
+      return replacement;
+    }
+    const updated = current.map(entry => resolve(entry, true)).filter(Boolean);
+    if (removedAttachment && ready.has(removedAttachment.image)) {
+      const file = resolve(removedAttachment.image, false);
+      if (file) removedAttachment.image = file;
+      else removedAttachment = null;
+    }
+    ready.clear();
+    setAttachments(id, updated, false);
+  }
   batch.forEach(async (entry, index) => {
     try {
-      const loaded = { ...entry, ...await readAttachment(files[index], replacement) };
-      if (loaded.size && attachmentsFor(id).reduce((size, file) => size + file.size, loaded.size) >= MAX_WEB_FRAME_BYTES)
-        throw new Error("These images exceed the 16 MiB encoded message limit. Remove an image or choose a smaller file.");
-      if (removedAttachment?.image === entry) removedAttachment.image = loaded;
-      setAttachments(
-        id,
-        attachmentsFor(id).map((image) => (image === entry ? loaded : image)),
-        false,
-      );
+      ready.set(entry, { file: { ...entry, ...await readAttachment(files[index], replacement) } });
     } catch (error) {
-      if (removedAttachment?.image === entry) {
-        if (replacement) removedAttachment.image = replacement;
-        else removedAttachment = null;
-        if (selected === id) composerState();
-      }
-      if (attachmentsFor(id).includes(entry)) {
-        setAttachments(
-          id,
-          attachmentsFor(id).flatMap((image) =>
-            image !== entry ? [image] : replacement ? [replacement] : [],
-          ),
-          false,
-        );
-        if (selected === id) showError(error);
-      }
+      ready.set(entry, { error });
+    }
+    if (--remaining === 0) applyReads();
+    else if (timer === undefined) {
+      timer = setTimeout(applyReads, 0);
+      window.addEventListener("pagehide", applyReads);
     }
   });
 }
