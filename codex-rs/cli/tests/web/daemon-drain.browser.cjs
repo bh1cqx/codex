@@ -169,6 +169,12 @@ async function check(browser, popout) {
       await expect(finder.locator(`#navigator-session-${foreign.id}`)).toHaveCount(0);
       socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
       await page.clock.runFor(80);
+      await expect(directSide).toHaveAccessibleName(/Side investigation.*Recent side chat · Observations/);
+      await filter.fill(side.id);
+      await expect(filter).toHaveAttribute("aria-activedescendant", `navigator-session-${side.id}`);
+      await filter.fill(thread.name);
+      await expect(directSide).toHaveCount(0);
+      await filter.fill("");
       await expect(directSide).toHaveCount(0);
       await filter.press("Escape");
       socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"active",activeFlags:[]}}}));

@@ -606,6 +606,16 @@ async function recentSideHeader(browser, mobile) {
       ({ threadId: main, mode: "reuse", sideThreadId })));
     assert.deepEqual(api.sends, []);
     await open(page.locator("#back"));
+    await open(page.locator("#switch-session"));
+    const search = page.locator("#navigator-search");
+    await search.fill(saved);
+    await expect(page.locator(`#navigator-session-${saved}`)).toContainText("Recent side chat · Renamed parent");
+    await search.press("Enter");
+    await side(page, saved, "Saved side response");
+    await expect(input(page)).toHaveValue("Second draft");
+    await open(goMain(page));
+    await expect(input(page)).toHaveValue("Parent draft");
+    await open(page.locator("#back"));
     await open(row(page, other));
     await body(page, "Other parent answer");
     assert(await nav.isHidden());

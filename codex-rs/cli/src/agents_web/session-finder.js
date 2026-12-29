@@ -473,7 +473,7 @@ export function installSessionFinder({
       const siblings = client.state.recentSideChats.get(item.link.main);
       const chat = siblings?.find(chat => chat.id === item.id);
       if (!parent || !withinSessionDateRange(parent, dateRange) || chat?.storage !== item.sideChat.storage ||
-          !activeSideRow(parent, chat, siblings, sessionSearchPattern(input.value.trim()))) return;
+          !sideChatRow(parent, chat, siblings, sessionSearchPattern(input.value.trim()))) return;
       if (destinationTab) destinationTab.finish(linkedWindowUrl(item.link));
       else {
         dialog.close();
@@ -2337,11 +2337,12 @@ export function installSessionFinder({
     };
   }
 
-  function activeSideRow(parent, chat, siblings, match, exactId) {
-    if (!chat?.active) return;
+  function sideChatRow(parent, chat, siblings, match, exactId) {
+    if (!chat || (!chat.active && (scope || !match))) return;
     const title = recentSideTitle(chat, siblings);
-    const detail = `${scope === "active" ? "Side chat" : "Active side chat"} · ${threadTitle(parent)}`;
-    if (!match || match.test(title) || match.test(detail) || match.test(chat.id))
+    const kind = scope === "active" ? "Side chat" : chat.active ? "Active side chat" : "Recent side chat";
+    const detail = `${kind} · ${threadTitle(parent)}`;
+    if (!match || match.test(title) || match.test(chat.id) || (chat.active && match.test(detail)))
       return { id: chat.id, title, titleMatch: catalogMatch(title, match), detail,
         exact: chat.id === exactId, link: { main: parent.id, side: chat.id }, sideChat: chat };
   }
@@ -2358,7 +2359,7 @@ export function installSessionFinder({
       const firstSide = rows.length;
       if (siblings && client.state.connection === "connected" && client.hasCatalogMembership(thread.id)) {
         for (const chat of siblings) {
-          const row = activeSideRow(thread, chat, siblings, match, exactId);
+          const row = sideChatRow(thread, chat, siblings, match, exactId);
           if (row) rows.push(row);
         }
       }
