@@ -7648,8 +7648,15 @@ impl ThreadRequestProcessor {
             SortDirection::Desc => StoreSortDirection::Desc,
         };
 
+        // Each local indexed page resolves legacy names from the same rename journal.
+        let store_limit =
+            if *use_state_db_only && self.thread_store.as_any().is::<LocalThreadStore>() {
+                ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize
+            } else {
+                THREAD_LIST_MAX_LIMIT
+            };
         while remaining > 0 {
-            let page_size = remaining.min(THREAD_LIST_MAX_LIMIT);
+            let page_size = remaining.min(store_limit);
             let page = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
