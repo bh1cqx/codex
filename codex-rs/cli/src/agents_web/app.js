@@ -12952,7 +12952,7 @@ function outlineEntry(turn, questions, query, started) {
   for (const [item, text] of outlinePrompts(turn, questions)) {
     if (!text) continue;
     const first = opening === undefined;
-    if (first) opening = text.slice(0, 120).split("\n", 1)[0];
+    if (first) opening = ccxBoot.labelPrefix(text, 120).split("\n", 1)[0];
     if (!query) return { title: opening };
     const hit = loadedMessageMatch(text, query);
     if (!hit) continue;
