@@ -2022,7 +2022,7 @@ pub struct ThreadListResponse {
 #[serde(untagged, rename_all_fields = "camelCase")]
 #[ts(export_to = "v2/")]
 pub enum ThreadListCompressedResponse {
-    Page(ThreadListResponse),
+    Page(#[schemars(schema_with = "ThreadListResponse::json_schema")] ThreadListResponse),
     Gzip {
         #[ts(rename = "decodedBytes")]
         decoded_bytes: u32,
