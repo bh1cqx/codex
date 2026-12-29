@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::path::PathBuf;
 
 use crate::SavedTranscriptSelection;
 use crate::app::transcript_export::render_saved_transcript_range;
@@ -78,14 +79,47 @@ pub async fn run_session_export_command_with_selection(
     selection: SavedTranscriptSelection<'_>,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
-    let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut app_server = start_app_server_for_session_command(
-        options,
-        codex_home.to_path_buf(),
-        SessionCommand::Export,
-    )
-    .await?;
+    let (codex_home, mut app_server) = export_server(options).await?;
     export_session(&mut app_server, codex_home.as_path(), &target, selection).await
+}
+
+async fn export_server(
+    options: SessionArchiveCommandOptions,
+) -> Result<(PathBuf, AppServerSession)> {
+    let home = find_codex_home()
+        .wrap_err("failed to find Codex home")?
+        .to_path_buf();
+    let server =
+        start_app_server_for_session_command(options, home.clone(), SessionCommand::Export).await?;
+    Ok((home, server))
+}
+
+/// Export one turn from its linked main session or verified attachment.
+pub async fn export_linked_turn(
+    main: ThreadId,
+    side: Option<ThreadId>,
+    turn: &str,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
+    let selection =
+        SavedTranscriptSelection::new(None, Some(turn)).map_err(|message| eyre!(message))?;
+    let (home, mut server) = export_server(options).await?;
+    let parent = read_saved_session(&mut server, &home, &main.to_string()).await?;
+    ensure!(
+        parent.attached_to_thread_id.is_none(),
+        "The linked session is attached to another session."
+    );
+    let owner = if let Some(side) = side {
+        let child = read_saved_session(&mut server, &home, &side.to_string()).await?;
+        ensure!(
+            child.attached_to_thread_id.as_deref() == Some(parent.id.as_str()),
+            "The link points to a different side-chat parent."
+        );
+        child
+    } else {
+        parent
+    };
+    export_read_session(&mut server, &owner, selection).await
 }
 
 pub(super) async fn export_session(
@@ -95,8 +129,16 @@ pub(super) async fn export_session(
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<String> {
     let metadata = read_saved_session(app_server, codex_home, target).await?;
+    export_read_session(app_server, &metadata, selection).await
+}
+
+async fn export_read_session(
+    app_server: &mut AppServerSession,
+    metadata: &Thread,
+    selection: SavedTranscriptSelection<'_>,
+) -> Result<String> {
     let id = ThreadId::from_string(&metadata.id).wrap_err("invalid saved session ID")?;
-    let turns = saved_turns(app_server, id, &metadata, selection).await?;
+    let turns = saved_turns(app_server, id, metadata, selection).await?;
     ensure!(
         turns
             .iter()
@@ -104,7 +146,7 @@ pub(super) async fn export_session(
         "The server returned incomplete saved turn contents."
     );
     let range = selection.range(&turns).map_err(|message| eyre!(message))?;
-    let show_raw = show_raw_reasoning(app_server, &metadata, &turns[range.clone()]).await?;
+    let show_raw = show_raw_reasoning(app_server, metadata, &turns[range.clone()]).await?;
     render_saved_transcript_range(id, metadata.cwd.as_path(), turns, show_raw, range)
         .map_err(|message| eyre!(message))
 }

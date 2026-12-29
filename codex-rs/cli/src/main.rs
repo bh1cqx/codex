@@ -84,6 +84,7 @@ mod sandbox_uninstall;
 mod sessions_cmd;
 mod standalone_update;
 mod state_db_recovery;
+mod turn_link;
 mod turns_cmd;
 mod worktree_cmd;
 #[cfg(not(windows))]
@@ -442,8 +443,23 @@ struct SessionArchiveCommand {
 #[derive(Debug, Parser)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
 struct SessionExportCommand {
+    /// Session UUID or exact name.
+    #[arg(
+        value_name = "SESSION",
+        required_unless_present = "from_link",
+        conflicts_with = "from_link"
+    )]
+    target: Option<String>,
+
+    /// Export the turn named by a copied CCX web link using the selected daemon.
+    #[arg(long, value_name = "URL", conflicts_with_all = ["last_turns", "turn_id"])]
+    from_link: Option<String>,
+
     #[clap(flatten)]
-    session: SessionArchiveCommand,
+    remote: InteractiveRemoteOptions,
+
+    #[clap(flatten)]
+    config_overrides: SessionArchiveConfigOverrides,
 
     /// Export only the most recent N saved turns, oldest first.
     #[arg(long, value_name = "N")]
@@ -1189,7 +1205,7 @@ async fn dispatch_cli(
     };
     let session_remote = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
-        Some(Subcommand::Export(options)) => Some(("export", &options.session.remote)),
+        Some(Subcommand::Export(options)) => Some(("export", &options.remote)),
         Some(Subcommand::Turns(options)) => Some(("turns", &options.session.remote)),
         Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
@@ -1820,20 +1836,25 @@ async fn dispatch_cli(
             history_find_cmd::run(&cmd.session.target, cmd.search, options).await?;
         }
         Some(Subcommand::Export(cmd)) => {
-            let options = session_options(
-                cmd.session.remote,
-                cmd.session.config_overrides,
-                interactive,
-            )?;
-            let selection =
-                codex_tui::SavedTranscriptSelection::new(cmd.last_turns, cmd.turn_id.as_deref())
-                    .map_err(anyhow::Error::msg)?;
-            let markdown = codex_tui::run_session_export_command_with_selection(
-                cmd.session.target,
-                selection,
-                options,
-            )
-            .await
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            let markdown = if let Some(url) = cmd.from_link {
+                let link = turn_link::parse(&url)
+                    .ok_or_else(|| anyhow::anyhow!("Expected a copied CCX web turn link."))?;
+                codex_tui::export_linked_turn(link.main, link.side, &link.turn, options).await
+            } else {
+                let selection = codex_tui::SavedTranscriptSelection::new(
+                    cmd.last_turns,
+                    cmd.turn_id.as_deref(),
+                )
+                .map_err(anyhow::Error::msg)?;
+                codex_tui::run_session_export_command_with_selection(
+                    cmd.target
+                        .expect("clap requires a session without --from-link"),
+                    selection,
+                    options,
+                )
+                .await
+            }
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
             history_output::write_markdown(std::io::stdout().lock(), &markdown)?;
         }
@@ -2562,7 +2583,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Archive(command) | Subcommand::Unarchive(command)) => {
             command.config_overrides.shared.worktree
         }
-        Some(Subcommand::Export(command)) => command.session.config_overrides.shared.worktree,
+        Some(Subcommand::Export(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
@@ -3472,12 +3493,9 @@ enabled = true
         let Some(Subcommand::Export(cmd)) = cli.subcommand else {
             panic!("expected export subcommand");
         };
-        assert_eq!(cmd.session.target, "Design review");
-        assert_eq!(
-            cmd.session.remote.remote.as_deref(),
-            Some("ws://127.0.0.1:8766")
-        );
-        assert!(cmd.session.config_overrides.strict_config);
+        assert_eq!(cmd.target.as_deref(), Some("Design review"));
+        assert_eq!(cmd.remote.remote.as_deref(), Some("ws://127.0.0.1:8766"));
+        assert!(cmd.config_overrides.strict_config);
         assert_eq!(cmd.last_turns.map(NonZeroUsize::get), Some(3));
         let selected =
             MultitoolCli::try_parse_from(["codex", "export", "session", "--turn", "turn-1"])
@@ -3486,6 +3504,20 @@ enabled = true
             panic!("expected export");
         };
         assert_eq!(selected.turn_id.as_deref(), Some("turn-1"));
+        for extra in [
+            &["session"][..],
+            &["--turn", "turn-1"],
+            &["--last-turns", "1"],
+        ] {
+            assert!(
+                MultitoolCli::try_parse_from(
+                    ["ccx", "export", "--from-link", "link"]
+                        .into_iter()
+                        .chain(extra.iter().copied())
+                )
+                .is_err()
+            );
+        }
         assert!(
             MultitoolCli::try_parse_from([
                 "codex",
