@@ -192,9 +192,9 @@ async function verify(browser, mobile) {
       const position = () =>
         notice.evaluate((node) => getComputedStyle(node).position);
       await page.locator("#image-files").setInputFiles({
-        name: "note.txt",
-        mimeType: "text/plain",
-        buffer: Buffer.from("Attachment validation fixture"),
+        name: "large.bin",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(12 * 1024 * 1024),
       });
       await notice.waitFor();
       assert.equal(await position(), "static");

@@ -151,7 +151,7 @@ async function verify(browser, width) {
         assert(!(await queue.isVisible()));
       }
       for (const name of [
-        "Attach images",
+        "Attach files",
         "Choose a command",
         "Mention a skill",
       ])
@@ -226,7 +226,7 @@ async function verify(browser, width) {
             "Working and the queue count fit on one row",
           );
           await activate(summary);
-          await queued.getByText(queuedText, { exact: true }).waitFor();
+          await queued.getByRole("button", { name: /^Read queued message: Keep every sample/ }).waitFor();
           const expanded = await queued.boundingBox();
           assert(
             Math.abs(expanded.width - size.form.w) <= 1,

@@ -120,7 +120,7 @@ export class TabAttachmentDrafts {
           part.type === "image" && inlineImage.test(part.url)
             ? part.url
             : undefined,
-        size: part.url?.length ?? 0,
+        size: part.type === "file" ? 0 : part.url?.length ?? 0,
       };
     });
     this.#threads.set(thread, files);

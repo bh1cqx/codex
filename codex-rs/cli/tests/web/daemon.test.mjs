@@ -5795,6 +5795,9 @@ test("a drain-only history visit queues only a verified saved session", async t 
       assert.equal(q.params.currentAccountOnly, true);
       assert.equal(q.params.archived, false);
       p.respond(q, page(q.params.includedThreadIds.includes(allowed.id) ? [allowed] : []));
+    } else if (q.method === "web/promptAttachment/upload") {
+      assert.deepEqual(q.params, { threadId: allowed.id, name: "notes", dataBase64: "AP8=" });
+      p.respond(q, { path: "/attachments/notes" });
     } else if (q.method === "thread/queue/add") p.respond(q, {queuedSubmission: {id:"queued", ...q.params}});
     else return;
     return true;
@@ -5802,11 +5805,15 @@ test("a drain-only history visit queues only a verified saved session", async t 
   await client.openThread(allowed.id);
   assert.equal(client.state.thread.canAcceptDirectInput, false);
   assert.equal(client.queueDuringDrain, true);
-  await client.send("Later");
+  const file = { type: "file", name: "notes", url: "data:application/octet-stream;base64,AP8=" };
+  await client.send("Later", [file]);
+  assert.deepEqual(peer.messages.find(q => q.method === "thread/queue/add").params.input.at(-1),
+    { type: "text", text: 'Attached file "/attachments/notes"', text_elements: [] });
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
   await assert.rejects(client.openThread(other.id), /unavailable for the current account/);
   assert.equal(client.queueDuringDrain, false);
-  await assert.rejects(client.send("Wrong owner"), /read-only/);
+  await assert.rejects(client.send("Wrong owner", [file]), /read-only/);
+  assert.equal(peer.messages.filter(q => q.method === "web/promptAttachment/upload").length, 1);
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
 });
 
@@ -6846,6 +6853,43 @@ test("delivers native image inputs for new turns, steering, and queued follow-up
     /16 MiB encoded message/,
   );
   assert.equal(peer.messages.length, count);
+});
+
+test("uploads prompt files on the selected thread and delivers their paths", async t => {
+  const uploads = [], deliveries = [], prefix = "data:application/octet-stream;base64,";
+  const fallback = sideResponses();
+  const { client } = await fixture(t, (peer, q) => {
+    if (q.method === "web/promptAttachment/upload") {
+      uploads.push(q.params);
+      peer.respond(q, { path: "/attachments/" + q.params.threadId + "/" + q.params.name });
+    } else if (["turn/start", "turn/steer", "thread/queue/add"].includes(q.method)) {
+      deliveries.push(q);
+      peer.respond(q, {});
+    } else return fallback(peer, q);
+    return true;
+  });
+  const large = "A".repeat(9 * 1024 * 1024);
+  const file = (name, data = "") => ({ type: "file", name, url: prefix + data });
+  const pathInput = (thread, name) => ({
+    type: "text", text: "Attached file " + JSON.stringify("/attachments/" + thread + "/" + name), text_elements: [],
+  });
+  await client.openThread(sideParent);
+  await client.send("", [file("large one", large), file("large two", large)]);
+  assert.deepEqual(uploads.map(q => [q.threadId, q.name, q.dataBase64.length]), [
+    [sideParent, "large one", large.length], [sideParent, "large two", large.length],
+  ]);
+  assert.equal(deliveries[0].method, "turn/steer");
+  assert.deepEqual(deliveries[0].params.input, [pathInput(sideParent, "large one"), pathInput(sideParent, "large two")]);
+  await client.queue("", [file("queued")]);
+  assert.equal(deliveries[1].method, "thread/queue/add");
+  assert.deepEqual(deliveries[1].params.input, [pathInput(sideParent, "queued")]);
+  await client.createSideChat("", [file("side.docx")]);
+  assert.deepEqual(uploads.at(-1), { threadId: sideChild, name: "side.docx", dataBase64: "" });
+  assert.equal(deliveries[2].method, "turn/start");
+  assert.deepEqual(deliveries[2].params.input, [pathInput(sideChild, "side.docx")]);
+  await assert.rejects(client.send("", [file("oversize", "A".repeat(16 * 1024 ** 2))]), /16 MiB encoded upload limit/);
+  assert.equal(uploads.length, 4);
+  assert.equal(deliveries.length, 3);
 });
 
 test("preserves recovered native attachments and skill identities on send, steer and requeue", async (t) => {

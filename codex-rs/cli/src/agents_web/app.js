@@ -4,6 +4,7 @@ import {
 import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-panel.js";
 import {
   activityOrder,
+  PROMPT_FILE_URL,
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
@@ -1218,11 +1219,20 @@ function recordDraftDelivery(change) {
     });
   try {
     if (draftDeliveries.size) {
-      const drafts = [...draftDeliveries.values()].map((draft) =>
-        draft.target && !draft.queuedSubmissionId
-          ? { ...draft, images: [] }
-          : draft,
-      );
+      const drafts = [...draftDeliveries.values()].map((draft) => {
+        if (!draft.target || draft.queuedSubmissionId) return draft;
+        const files = draft.images.filter(file => file.part?.type === "file");
+        if (!files.length) return { ...draft, images: [] };
+        return {
+          ...draft,
+          images: files,
+          attachmentNames: [
+            ...files.map(file => file.name),
+            ...draft.images.filter(file => file.part?.type !== "file").map(file => file.name),
+            ...draft.attachmentNames.slice(draft.images.length),
+          ],
+        };
+      });
       try {
         sessionStorage.setItem(draftDeliveryKey, JSON.stringify(drafts));
       } catch {
@@ -18103,6 +18113,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
     case "btw": {
       const menuImages = parts === undefined ? attachmentsFor(thread.id) : [];
       const images = parts ?? menuImages.map(attachmentInput);
+      if (images.some(part => !part)) throw new Error("Wait for your attachments to finish loading or reattach missing files.");
       await enterSide(
         args || images.length ? "new" : "reuse",
         args,
@@ -18253,7 +18264,7 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
 }
 
 const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix);
-const pendingImageFiles = new WeakMap();
+const pendingAttachmentFiles = new WeakMap();
 let removedAttachment;
 const undoAttachment = $("undo-attachment");
 function canUndoAttachment() {
@@ -18384,19 +18395,21 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
     messageBox.setSelectionRange(next.length, next.length);
   }
 }
-async function imageUrl(file) {
+async function readAttachment(file, replacement) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const mime = rasterMime(String.fromCharCode(...header));
-  if (!mime)
-    throw new Error(`“${file.name}” needs a PNG, JPEG, GIF, or WebP image.`);
-  return new Promise((resolve, reject) => {
+  const url = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(new Error(`Could not read “${file.name}”.`));
-    reader.readAsDataURL(file.slice(0, file.size, mime));
+    reader.readAsDataURL(file.slice(0, file.size, mime || "application/octet-stream"));
   });
+  // Only inline images share the turn request's byte limit.
+  if (!mime) return { part: { type: "file", name: file.name, url }, size: 0 };
+  const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
+  return { part, url, size: url.length };
 }
-function addImages(files, replacementId) {
+function addFiles(files, replacementId) {
   const thread = state?.thread;
   if (
     draftScope.pending ||
@@ -18414,29 +18427,22 @@ function addImages(files, replacementId) {
     replacementId &&
     old.find((file) => file.id === replacementId && file.missingInput);
   if (replacementId && !replacement) return;
-  const batch = Array.from(files, (file) => ({
-    id: crypto.randomUUID(),
-    name: file.name,
-    size: Math.ceil(file.size / 3) * 4 + 23,
-  }));
+  const oversized = files.find((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
+  if (oversized) {
+    showError(`“${oversized.name}” exceeds the 16 MiB encoded upload limit. Choose a file smaller than 12 MiB.`);
+    return;
+  }
+  const batch = files.map((file) => ({ id: crypto.randomUUID(), name: file.name, size: 0 }));
   const next = replacement
     ? old.flatMap((file) => (file === replacement ? batch : [file]))
     : [...old, ...batch];
-  if (
-    next.reduce((total, image) => total + image.size, 0) >= MAX_WEB_FRAME_BYTES
-  ) {
-    showError(
-      "These images exceed the 16 MiB encoded message limit. Remove an image or use a smaller file.",
-    );
-    return;
-  }
-  batch.forEach((entry, index) => pendingImageFiles.set(entry, files[index]));
+  batch.forEach((entry, index) => pendingAttachmentFiles.set(entry, files[index]));
   setAttachments(id, next);
   batch.forEach(async (entry, index) => {
     try {
-      const url = await imageUrl(files[index]);
-      const part = replacement && { ...replacement.missingInput, url };
-      const loaded = { ...entry, url, part };
+      const loaded = { ...entry, ...await readAttachment(files[index], replacement) };
+      if (loaded.size && attachmentsFor(id).reduce((size, file) => size + file.size, loaded.size) >= MAX_WEB_FRAME_BYTES)
+        throw new Error("These images exceed the 16 MiB encoded message limit. Remove an image or choose a smaller file.");
       if (removedAttachment?.image === entry) removedAttachment.image = loaded;
       setAttachments(
         id,
@@ -18479,11 +18485,11 @@ function renderAttachments(images) {
           row.append(img);
         }
         let name;
-        if (image.missingInput?.type === "image") {
+        if (["image", "file"].includes(image.missingInput?.type)) {
           name = button(
             `Reattach ${image.name}`,
             "attachment-name reattach-image",
-            () => chooseImages(image.id),
+            () => chooseFiles(image.id),
           );
         } else {
           const label = image.missingInput
@@ -18530,14 +18536,14 @@ function renderAttachments(images) {
   );
 }
 let filePicker;
-function chooseImages(replacementId) {
+function chooseFiles(replacementId) {
   if (draftScope.pending || accountResetting) return;
   filePicker = { threadId: selected, account: state.catalogAccount, replacementId };
   const input = $("image-files");
   input.multiple = !replacementId;
   input.click();
 }
-$("attach-image").onclick = () => chooseImages();
+$("attach-image").onclick = () => chooseFiles();
 $("image-files").oncancel = () => {
   filePicker = null;
   recheckRestart();
@@ -18549,10 +18555,10 @@ $("image-files").onchange = (event) => {
   filePicker = null;
   recheckRestart();
   if (!target || (target.threadId === selected && target.account === state.catalogAccount))
-    addImages(files, target?.replacementId);
+    addFiles(files, target?.replacementId);
   else
     showError(
-      "The session changed while choosing images. Select the files again in this session.",
+      "The session changed while choosing files. Select the files again in this session.",
     );
 };
 messageBox.addEventListener("paste", (event) => {
@@ -18569,7 +18575,7 @@ messageBox.addEventListener("paste", (event) => {
     );
     messageBox.dispatchEvent(new Event("input"));
   }
-  addImages(files);
+  addFiles(files);
 });
 const composer = $("composer");
 composer.addEventListener("dragover", (event) => {
@@ -18586,7 +18592,7 @@ composer.addEventListener("drop", (event) => {
   composer.classList.remove("drop-images");
   if (event.dataTransfer.files.length) {
     event.preventDefault();
-    addImages(Array.from(event.dataTransfer.files));
+    addFiles(Array.from(event.dataTransfer.files));
   }
 });
 let turnClock, clockStart;
@@ -19617,10 +19623,10 @@ function reconnectInventory(current) {
     if (value || options.queueEdit) items.set(JSON.stringify(key), { name, value, ...options });
   };
   const addFile = (key, file) => {
-    const local = pendingImageFiles.get(file) ?? file.url ?? file.part?.url;
+    const local = pendingAttachmentFiles.get(file) ?? file.url ?? file.part?.url;
     if (
       local instanceof Blob ||
-      (typeof local === "string" && inlineImage.test(local))
+      (typeof local === "string" && (inlineImage.test(local) || local.startsWith(PROMPT_FILE_URL)))
     )
       add(key, file.name, local, { file: true });
   };
@@ -19871,7 +19877,7 @@ function installReconnectInputs() {
       row.append(title);
       if (item.file) {
         row.append(
-          button("Save image", "secondary", () => {
+          button("Save file", "secondary", () => {
             const blob = item.value instanceof Blob;
             const url = blob ? URL.createObjectURL(item.value) : item.value;
             const a = el("a", "");

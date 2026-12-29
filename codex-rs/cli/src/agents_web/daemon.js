@@ -17,6 +17,7 @@ import {
 
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
 export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
+export const PROMPT_FILE_URL = "data:application/octet-stream;base64,";
 // Browser-only ordering stays out of tool payloads displayed as JSON.
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
@@ -3149,12 +3150,12 @@ export function createAgentClient({
         if (adoptId !== undefined) return;
         const message = JSON.stringify({ id, method, params });
         if (
-          (Array.isArray(params?.input) || method === "web/queue/edit") &&
+          (Array.isArray(params?.input) || method === "web/queue/edit" || method === "web/promptAttachment/upload") &&
           new Blob([message]).size > MAX_WEB_FRAME_BYTES
         ) {
-          throw new Error(
-            "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.",
-          );
+          throw new Error(method === "web/promptAttachment/upload"
+            ? `“${params.name}” exceeds the 16 MiB encoded upload limit. Choose a smaller file.`
+            : "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.");
         }
         socket.send(message);
       } catch (error) {
@@ -13704,16 +13705,24 @@ export function createAgentClient({
         value.slice(0, r.start) + " ".repeat(r.end-r.start) + value.slice(r.end), text) : text;
     const refs = bindMentions ? unboundSkills(skillText, parts) : [];
     const skills = refs.length ? catalogSkills(refs, await listSkills()) : [];
-    if (
-      peer !== socket ||
-      account !== catalogAccount ||
-      generation !== selection ||
-      promptThread() !== threadId ||
-      (!canQueueDuringDrain() && activeTurn !== state.activeTurnId)
-    )
-      throw new Error(
-        "The session changed before delivery. Check the current turn and send again.",
-      );
+    function checkDelivery() {
+      if (
+        peer !== socket || account !== catalogAccount || generation !== selection ||
+        promptThread() !== threadId || (!canQueueDuringDrain() && activeTurn !== state.activeTurnId)
+      ) throw new Error("The session changed before delivery. Check the current turn and send again.");
+    }
+    checkDelivery();
+    for (const [i, part] of parts.entries()) {
+      if (part?.type !== "file") continue;
+      if (!part.url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
+      const { path } = await request("web/promptAttachment/upload", {
+        threadId, name: part.name, dataBase64: part.url.slice(PROMPT_FILE_URL.length),
+      });
+      checkDelivery();
+      if (typeof path !== "string" || !path.startsWith("/"))
+        throw new Error(`CCX did not return a file path for “${part.name}”.`);
+      parts[i] = { type: "text", text: "Attached file " + JSON.stringify(path), text_elements: [] };
+    }
     const params = {
       threadId,
       input: [
@@ -13746,15 +13755,15 @@ export function createAgentClient({
     }
     const temporary = activeSideStorage === "temporary";
     const key = params.clientUserMessageId;
-    const draft = {
-      mainId: state.mainId,
-      sideId: threadId,
-      id: key,
-      text,
-      images: [...attachments],
-      plugins,
-    };
     if (temporary) {
+      const draft = {
+        mainId: state.mainId,
+        sideId: threadId,
+        id: key,
+        text: params.input.filter(part => part.type === "text").map(part => part.text).join("\n\n"),
+        images: attachments.filter(part => part?.type !== "file"),
+        plugins,
+      };
       temporaryDrafts.set(key, draft);
       onSideDraft({ ...draft, status: "queued" });
     }

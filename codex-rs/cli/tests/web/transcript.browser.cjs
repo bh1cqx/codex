@@ -634,8 +634,9 @@ async function verify(browser, width, colorScheme) {
       mimeType: "image/png",
       buffer: Buffer.from("not a picture"),
     });
-    await page.getByText(/wrong.png.*needs a PNG/).waitFor();
-    await page.getByRole("button", { name: "Dismiss notice" }).click();
+    await page.locator("#attachments").getByText("wrong.png", { exact: true }).waitFor();
+    assert.equal(await previews.count(), 1);
+    await page.getByRole("button", { name: "Remove wrong.png" }).click();
     await page.evaluate(() => {
       window.rejectImage = true;
     });

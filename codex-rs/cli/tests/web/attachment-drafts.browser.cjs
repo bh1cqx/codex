@@ -354,6 +354,92 @@ async function run(browser, mobile) {
     await ctx.close();
   }
 }
+async function verifyFileUploads(browser) {
+  const page = await browser.newPage();
+  const uploads = [], turns = [];
+  let hold, held, reject;
+  try {
+    await fixture(ids, ({ peer, id, method, params }) => {
+      if (method === "web/promptAttachment/upload") {
+        uploads.push(params);
+        const reply = () => peer.send(JSON.stringify(reject
+          ? { id, error: { code: -32000, message: "Upload unavailable" } }
+          : { id, result: { path: "/attachments/fixture/" + params.name } }));
+        if (hold) held = reply;
+        else reply();
+      } else if (method === "turn/start") {
+        turns.push(params);
+        peer.send(JSON.stringify({ id, result: {} }));
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + ids[0] + "#token=test");
+    const picker = page.locator("#image-files"), attachments = page.locator("#attachments"),
+      send = page.locator("#send"), name = "Quarterly notes.docx", bytes = Buffer.from([80, 75, 3, 4, 0, 255]),
+      word = { name, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: bytes };
+    const ready = () => page.waitForFunction(() => !document.getElementById("send").disabled);
+    await page.getByRole("button", { name: "Attach files" }).waitFor();
+    assert.equal(await picker.getAttribute("accept"), null);
+    await picker.setInputFiles(word);
+    await ready();
+    await page.reload();
+    await attachments.getByText(name, { exact: true }).waitFor();
+    assert.equal(await attachments.locator("img").count(), 0);
+    assert.equal(uploads.length, 0);
+    reject = true;
+    await send.click();
+    await page.locator("#notice").getByText("Upload unavailable").waitFor();
+    assert.equal(turns.length, 0);
+    await attachments.getByText(name, { exact: true }).waitFor();
+    reject = false;
+    const extra = await page.evaluate(() => {
+      const results = [];
+      for (const [event, name, bytes] of [["drop", "binary", [0, 128, 255]], ["paste", "empty", []]]) {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array(bytes)], name, { type: "text/html" }));
+        const target = document.querySelector(event === "paste" ? "#message" : "#composer");
+        const e = new Event(event, { bubbles: true, cancelable: true });
+        Object.defineProperty(e, event === "paste" ? "clipboardData" : "dataTransfer", { value: data });
+        results.push(target.dispatchEvent(e));
+      }
+      return results;
+    });
+    assert.deepEqual(extra, [false, false]);
+    await ready();
+    await send.click();
+    await attachments.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => !sessionStorage.getItem("codex-pending-side-drafts"));
+    const names = [name, "binary", "empty"];
+    assert.deepEqual(uploads.slice(1), names.map((name, i) => ({
+      threadId: ids[0], name, dataBase64: [bytes, Buffer.from([0, 128, 255]), Buffer.alloc(0)][i].toString("base64"),
+    })));
+    assert.deepEqual(turns[0].input, names.map(name => ({
+      type: "text", text: "Attached file " + JSON.stringify("/attachments/fixture/" + name), text_elements: [],
+    })));
+
+    await picker.setInputFiles(word);
+    await ready();
+    hold = true;
+    await send.click();
+    await attachments.waitFor({ state: "hidden" });
+    await page.locator("#back").click();
+    await row(page, ids[1]).click();
+    await page.locator("#attach-image:enabled").waitFor();
+    assert.equal(typeof held, "function");
+    held();
+    await page.locator("#notice").getByText(/session changed before delivery/i).waitFor();
+    assert.equal(await attachments.locator("li").count(), 0);
+    assert.equal(turns.length, 1);
+    await page.locator("#back").click();
+    await row(page, ids[0]).click();
+    await attachments.getByText(name, { exact: true }).waitFor();
+    await page.reload();
+    await attachments.getByText(name, { exact: true }).waitFor();
+    await ready();
+  } finally {
+    await page.close();
+  }
+}
 async function readAttachmentReferences(browser) {
   const page = await browser.newPage();
   try {
@@ -432,6 +518,7 @@ async function readAttachmentReferences(browser) {
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await verifyFileUploads(browser);
     await readAttachmentReferences(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
