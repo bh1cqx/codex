@@ -58,6 +58,30 @@ pub fn standalone_cli_package_complete(package: &Path) -> bool {
             }
             meta.is_file()
         })
+        && standalone_alias_matches(
+            &package.join(format!("bin/codex{suffix}")),
+            &package.join(format!("bin/ccx{suffix}")),
+        )
+        .unwrap_or(false)
+}
+
+fn standalone_alias_matches(entry: &Path, alias: &Path) -> Result<bool> {
+    let entry_meta = entry.metadata()?;
+    let alias_meta = alias.metadata()?;
+    if alias_meta.len() != entry_meta.len() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (alias_meta.dev(), alias_meta.ino()) == (entry_meta.dev(), entry_meta.ino()) {
+            return Ok(true);
+        }
+    }
+    // Some extractors materialize the hardlink as a separate file.
+    let identity =
+        |file| managed_install::executable_identity_from_reader(std::fs::File::open(file)?);
+    Ok(identity(entry)?.same_contents(&identity(alias)?))
 }
 
 /// Select a locally built standalone release only while the invoking package still owns current.

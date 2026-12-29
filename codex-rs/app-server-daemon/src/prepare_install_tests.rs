@@ -97,6 +97,25 @@ fn package(root: &Path, version: &str) -> PathBuf {
 }
 
 #[test]
+fn standalone_alias_must_match_the_entrypoint() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let bin = package(root, "1.0.0");
+    let alias = root.join("bin/ccx");
+    std::fs::hard_link(&bin, root.join("bin/codex-exec-server"))?;
+    std::fs::hard_link(&bin, &alias)?;
+    assert!(super::standalone_cli_package_complete(root));
+    std::fs::remove_file(&alias)?;
+    std::fs::copy(&bin, &alias)?;
+    assert!(super::standalone_cli_package_complete(root));
+    let mut different = std::fs::read(&alias)?;
+    different[0] ^= 1;
+    std::fs::write(alias, different)?;
+    assert!(!super::standalone_cli_package_complete(root));
+    Ok(())
+}
+
+#[test]
 fn cargo_replacement_updates_the_voice_manifest_and_both_command_names() -> anyhow::Result<()> {
     use sha2::Digest;
     let temp = tempfile::tempdir()?;
