@@ -12,15 +12,20 @@ pub(super) async fn encode(
     page: ThreadListResponse,
 ) -> Result<ThreadListCompressedResponse, JSONRPCErrorError> {
     let preview_bytes: usize = page.data.iter().map(|row| row.preview.len()).sum();
-    if preview_bytes < 32 * 1024 {
+    // A full catalog page with short previews mostly repeats thread metadata.
+    let metadata_page = page.data.len() >= 25 && preview_bytes < page.data.len() * 1024;
+    if !metadata_page && preview_bytes < 32 * 1024 {
         return Ok(ThreadListCompressedResponse::Page(page));
     }
     tokio::task::spawn_blocking(move || {
-        if page.data.iter().any(|row| {
-            let preview = row.preview.as_bytes();
-            let sample = &preview[..preview.len().min(2048)];
-            preview.len() >= 1024 && gzip(sample).is_some()
-        }) && let Ok(bytes) = serde_json::to_vec(&page)
+        let worth_encoding = metadata_page
+            || page.data.iter().any(|row| {
+                let preview = row.preview.as_bytes();
+                let sample = &preview[..preview.len().min(2048)];
+                preview.len() >= 1024 && gzip(sample).is_some()
+            });
+        if worth_encoding
+            && let Ok(bytes) = serde_json::to_vec(&page)
             && bytes.len() < 128 << 20
             && let Some(encoded) = gzip(&bytes)
         {
@@ -47,6 +52,45 @@ mod tests {
     use super::*;
     use flate2::read::GzDecoder;
     use std::io::Read;
+
+    #[tokio::test]
+    async fn full_pages_with_short_previews_compress_losslessly() {
+        let row = serde_json::json!({
+            "id": "t", "sessionId": "t", "preview": "Read the receipt",
+            "ephemeral": false, "modelProvider": "fixture", "createdAt": 0, "updatedAt": 0,
+            "status": {"type": "idle"}, "cwd": "/project", "cliVersion": "test",
+            "source": "cli", "turns": []
+        });
+        let mut page: ThreadListResponse = serde_json::from_value(serde_json::json!({
+            "data": [row], "readStates": {}, "nextCursor": "more", "backwardsCursor": "previous"
+        }))
+        .unwrap();
+        assert!(matches!(
+            encode(page.clone()).await.unwrap(),
+            ThreadListCompressedResponse::Page(_)
+        ));
+        page.data.resize(25, page.data[0].clone());
+        for (index, thread) in page.data.iter_mut().enumerate() {
+            thread.id = index.to_string();
+        }
+        let ThreadListCompressedResponse::Gzip {
+            decoded_bytes,
+            web_catalog_gzip,
+        } = encode(page.clone()).await.unwrap()
+        else {
+            panic!("expected a compressed catalog");
+        };
+        let compressed = STANDARD.decode(web_catalog_gzip).unwrap();
+        let mut restored = Vec::new();
+        GzDecoder::new(&compressed[..])
+            .read_to_end(&mut restored)
+            .unwrap();
+        assert_eq!(restored.len(), decoded_bytes as usize);
+        assert_eq!(
+            serde_json::from_slice::<ThreadListResponse>(&restored).unwrap(),
+            page
+        );
+    }
 
     #[test]
     fn large_catalog_json_round_trips_without_expanding_small_or_incompressible_pages() {
