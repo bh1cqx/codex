@@ -2737,8 +2737,8 @@ export function createAgentClient({
         !preview.every((part, index) => {
           if (typeof part?.type !== "string") return false;
           const full = reply.input[index];
-          if ((part.type === "image" || part.type === "audio") && !Object.hasOwn(part, "url") && !Object.hasOwn(part, "fileId")) {
-            if (typeof full?.url !== "string" || !full.url.startsWith("data:")) return false;
+          if ((part.type === "image" || part.type === "audio") && !Object.hasOwn(part, "url") &&
+              typeof full?.url === "string" && /^data:/i.test(full.url)) {
             const { url, ...metadata } = full;
             return sameCatalogData(metadata, part);
           }

@@ -8278,8 +8278,8 @@ test("a burst of queue changes discards obsolete pages and publishes the latest 
 
 test("compact queue rows retain receipts and load inline media only for the requested action", async t => {
   const prompt = {type:"text", text:"Send this", text_elements:[]};
-  const native = [prompt, {type:"image", detail:"original", url:"data:image/png;base64,YQ=="},
-    {type:"audio", url:"data:audio/wav;base64,Yg=="}, {type:"image", fileId:"saved"}];
+  const native = [prompt, {type:"image", detail:"original", fileId:null, url:"dAtA:image/png;base64,YQ=="},
+    {type:"audio", url:"DATA:audio/wav;base64,Yg=="}, {type:"image", fileId:"saved"}];
   const compact = native.map(({url, ...part}) => part);
   const rows = [{id:"mixed", clientUserMessageId:"delivery", webInputRevision:"first", input:compact},
     {id:"plain", clientUserMessageId:"other", input:[prompt]}], reads = [], edits = [], snapshots = [];
