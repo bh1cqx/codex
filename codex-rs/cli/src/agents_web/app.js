@@ -821,7 +821,7 @@ function catalogAgentOutcomes() {
     const issue = agentRowIssue(outcome, key, failed);
     const searchLabel = outcome === "Failed" && failed
       ? failedTurnLabel : issue || confirmedAgentOutcome(outcome);
-    return { outcome, issue, searchLabel };
+    return { parent, outcome, issue, searchLabel };
   };
 }
 const failedTurnLabel = "Last turn failed";
@@ -9832,7 +9832,7 @@ function renderCatalog(calendarChanged = false) {
     ? new Set() : null;
   const menuBeforeLayout = rowMenu.captureRowPosition();
   const bellActions = !link && ringingOwners?.size ? [] : null;
-  const tree = link ? visible : catalogAgentTree.render(visible, threads, {
+  const tree = link ? visible : catalogAgentTree.render(visible, id => client.catalogRow(id, threads), {
     account: state.catalogAccount,
     scope: filtered ? JSON.stringify([query, filter, catalogColor, catalogDirectory]) : "",
     searching: Boolean(query), otherAgents,

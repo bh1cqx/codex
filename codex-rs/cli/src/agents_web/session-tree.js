@@ -92,10 +92,8 @@ function setBellLabel(button, label) {
 }
 
 // Include the ancestry of matches, even when a parent is outside the current catalog page.
-export function sessionForest(entries, threads, includeHiddenChildren = false, ringingOwners, waitingAgents, nodes = new Map()) {
+export function sessionForest(entries, threadById, { agentStates, ringingOwners, waitingAgents }, includeHiddenChildren = false, nodes = new Map()) {
   if (!entries.length) return [];
-  const known = new Map();
-  for (const thread of threads) known.set(thread.id, thread);
   const roots = [];
   for (const entry of entries) {
     let id = entry.thread.id;
@@ -106,11 +104,11 @@ export function sessionForest(entries, threads, includeHiddenChildren = false, r
     }
     const path = [];
     do {
-      const thread = known.get(id);
+      const thread = threadById(id);
       const child = { id, thread, match: undefined, representative: entry, children: [] };
       nodes.set(id, child);
       path.push(child);
-      id = spawnedSessionParent(thread);
+      id = agentStates.get(id)?.parent;
       existing = id && nodes.get(id);
     } while (id && !existing);
     path[0].match = entry;
@@ -157,12 +155,12 @@ export function sessionForest(entries, threads, includeHiddenChildren = false, r
     }
   }
   if (includeHiddenChildren) {
-    for (const thread of known.values()) {
-      if (nodes.has(thread.id)) continue;
-      const parent = nodes.get(spawnedSessionParent(thread));
+    for (const [id, agent] of agentStates) {
+      if (nodes.has(id)) continue;
+      const parent = nodes.get(agent.parent);
       if (parent && (parent.match || parent.children.length)) {
         parent.hiddenChildIds ??= [];
-        parent.hiddenChildIds.push(thread.id);
+        parent.hiddenChildIds.push(id);
       }
     }
   }
@@ -321,7 +319,7 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     return added;
   }
 
-  function render(entries, threads, view) {
+  function render(entries, threadById, view) {
     if (account !== view.account) {
       account = view.account;
       expanded.clear();
@@ -336,13 +334,13 @@ export function installSessionTree({ list, el, icon, reconcile, title, activate,
     // Reconcile existing branch controls once when the last spawned agent disappears.
     if (!view.agentStates.size && !hadAgents) return entries;
     hadAgents = view.agentStates.size > 0;
-    const roots = sessionForest(entries, threads, Boolean(view.scope), view.ringingOwners, view.waitingAgents);
+    const roots = sessionForest(entries, threadById, view, Boolean(view.scope));
     // Offer complete families only under rows already present in the search results.
     let families;
     function familyFor(id) {
       if (!families) {
         families = new Map();
-        sessionForest([...entries, ...view.otherAgents], threads, true, view.ringingOwners, view.waitingAgents, families);
+        sessionForest([...entries, ...view.otherAgents], threadById, view, true, families);
       }
       const family = families.get(id);
       return family?.children.length ? family : null;

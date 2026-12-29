@@ -1,11 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentBellLabels, agentBranchSummary, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, sessionForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
+import { agentBellLabels, agentBranchSummary, agentOutcomeText, agentRowIssue, confirmedAgentOutcome, sessionForest as buildForest, spawnedSessionParent } from "../../src/agents_web/session-tree.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = (n, parent) => ({ id: id(n), ...(parent && { parentThreadId: id(parent) }) });
 const entries = rows => rows.map(thread => ({ thread }));
 const shape = nodes => nodes.map(n => [n.id, shape(n.children)]);
+
+function sessionForest(matches, threads, includeHidden = false, ringingOwners, waitingAgents) {
+  const known = new Map(threads.map(thread => [thread.id, thread]));
+  const agentStates = new Map();
+  for (const thread of known.values()) {
+    const parent = spawnedSessionParent(thread);
+    if (parent) agentStates.set(thread.id, { parent });
+  }
+  return buildForest(matches, id => known.get(id), { agentStates, ringingOwners, waitingAgents }, includeHidden);
+}
+
+test("filtered matches look up only their ancestry while counting direct hidden agents", () => {
+  const threads = [row(3, 2), row(2, 1), row(1), row(4, 2), row(5, 1), row(6)];
+  const known = new Map(threads.map(thread => [thread.id, thread]));
+  const agentStates = new Map(threads.filter(thread => thread.parentThreadId)
+    .map(thread => [thread.id, { parent: thread.parentThreadId }]));
+  const visited = [];
+  const [parent] = buildForest(entries([threads[0]]), id => {
+    visited.push(id);
+    return known.get(id);
+  }, { agentStates }, true);
+  assert.deepEqual(visited, [id(3), id(2), id(1)]);
+  assert.deepEqual(parent.hiddenChildIds, [id(5)]);
+  assert.deepEqual(parent.children[0].hiddenChildIds, [id(4)]);
+});
 
 test("duplicate terminal actions use directory labels and distinguish sessions in the same directory", () => {
   const name = "Open ringing terminal for /root/review in Release review";
