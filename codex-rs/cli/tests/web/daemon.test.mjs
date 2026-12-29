@@ -14745,7 +14745,8 @@ test("side availability ignores superseded reads and checks a verified replaceme
     lists = [];
   const fallback = sideResponses();
   const { client, peer } = await fixture(t, (p, q) => {
-    if (q.method === "web/sideConversation/availability") probes.push(q);
+    if (q.method === "web/sideConversation/recent") p.respond(q, {chats:[]});
+    else if (q.method === "web/sideConversation/availability") probes.push(q);
     else if (q.method === "web/sideConversation/list") lists.push(q);
     else return fallback(p, q);
     return true;
@@ -14753,7 +14754,7 @@ test("side availability ignores superseded reads and checks a verified replaceme
   await client.openThread(sideParent);
   client.checkSideAvailability();
   client.checkSideAvailability({ force: true });
-  assert.equal(probes.length, 1);
+  await until(() => probes.length === 1);
   assert.equal(lists.length, 0);
   assert.deepEqual(probes[0].params, { threadId: sideParent });
   peer.respond(probes[0], { sideThreadId: sideChild });
@@ -14768,7 +14769,7 @@ test("side availability ignores superseded reads and checks a verified replaceme
   peer.respond(probes[1], { sideThreadId: sideChild });
   await setImmediate();
   client.checkSideAvailability();
-  assert.equal(probes.length, 3);
+  await until(() => probes.length === 3);
   assert.equal(client.state.availableSideId, null);
   const sibling = "00000000-0000-4000-8000-000000000104";
   peer.respond(probes[2], { sideThreadId: sibling });
@@ -14792,6 +14793,7 @@ test("side availability ignores superseded reads and checks a verified replaceme
 
   await client.openThread(otherMain);
   client.checkSideAvailability();
+  await setImmediate();
   const oldParent = probes.at(-1);
   await client.openThread(sideParent);
   peer.respond(oldParent, { sideThreadId: sibling });
@@ -14870,6 +14872,56 @@ test("an in-flight side roster keeps later renames for rows the server confirms"
   const refresh = client.listSideChats();
   peer.respond(lists[1], response);
   assert.deepEqual((await refresh).map(chat => chat.name), ["Old name", "Old name"]);
+});
+
+test("a cold parent reuses its pending recent side lookup and still checks older chats", async t => {
+  const recent = [], probes = [], fallback = sideResponses();
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") recent.push(q);
+    else if (q.method === "web/sideConversation/availability") probes.push(q);
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => recent.length === 1);
+  client.checkSideAvailability();
+  client.checkSideAvailability({force:true});
+  assert.equal(probes.length, 0);
+  peer.respond(recent[0], {chats:[{id:sideChild, parentId:sideParent, name:"Notes", preview:"",
+    active:true, updatedAt:Math.floor(Date.now() / 1000), storage:"attached"}]});
+  await until(() => client.state.availableSideId === sideChild);
+  assert.equal(probes.length, 0);
+  await client.openThread(otherMain);
+  await until(() => recent.length === 2);
+  client.checkSideAvailability();
+  assert.equal(probes.length, 0);
+  peer.respond(recent[1], {chats:[]});
+  await until(() => probes.length === 1);
+  assert.deepEqual(probes[0].params, {threadId:otherMain});
+  peer.respond(probes[0], {sideThreadId:sideChild});
+  await until(() => client.state.availableSideId === sideChild);
+});
+
+test("availability can finish while a cold recent-side page is still outstanding", async t => {
+  const probes = [], recent = [], fallback = sideResponses();
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") recent.push(q);
+    else if (q.method === "web/sideConversation/availability") probes.push(q);
+    else return fallback(p, q);
+    return true;
+  });
+  await client.openThread(sideParent);
+  await until(() => recent.length === 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  client.checkSideAvailability();
+  assert.equal(probes.length, 0);
+  t.mock.timers.tick(1_000);
+  await until(() => probes.length === 1);
+  peer.respond(probes[0], {sideThreadId:sideChild});
+  await until(() => client.state.availableSideId === sideChild);
+  peer.respond(recent[0], {chats:[]});
+  await setImmediate();
+  assert.equal(client.state.availableSideId, sideChild);
 });
 
 test("a fresh recent side supplies availability until its verified lookup expires", async t => {

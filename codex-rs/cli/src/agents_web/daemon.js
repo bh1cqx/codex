@@ -1373,6 +1373,7 @@ function updateItem(method, params, item) {
 const QUOTA_REFRESH_MS = 60_000;
 // A side chat created by another native client does not announce its parent.
 const SIDE_AVAILABILITY_REFRESH_MS = 60_000;
+const SIDE_AVAILABILITY_WAIT_MS = 150;
 const QUOTA_FRESH_MS = 15 * 60_000;
 
 function quotaWindow(window, previous, now) {
@@ -8567,7 +8568,19 @@ export function createAgentClient({
     }, Math.max(0, until - Date.now()));
   }
 
-  function checkSideAvailability({ roster = false, force = false } = {}) {
+  function useRecentSide(parent) {
+    const recent = state.recentSideChats.get(parent)?.[0];
+    const until = verifiedSideUntil.get(recent);
+    if (until === undefined || until <= Date.now()) return false;
+    scheduleSideAvailability(until);
+    if (state.availableSideId !== recent.id) {
+      state.availableSideId = recent.id;
+      changed();
+    }
+    return true;
+  }
+
+  async function checkSideAvailability({ roster = false, force = false } = {}) {
     const parent = state.mainId;
     if (
       !parent ||
@@ -8587,38 +8600,40 @@ export function createAgentClient({
       listSideChats().catch(() => {});
       return;
     }
-    const recent = state.recentSideChats.get(parent)?.[0];
-    const until = verifiedSideUntil.get(recent);
-    if (!force && until > Date.now() && !recentSideRequest?.ids.has(parent)) {
-      scheduleSideAvailability(until);
-      if (state.availableSideId !== recent.id) {
-        state.availableSideId = recent.id;
-        changed();
-      }
-      return;
-    }
-    scheduleSideAvailability();
+    const batch = recentSideRequest;
+    if (!force && !batch?.ids.has(parent) && useRecentSide(parent)) return;
     const probe = (sideProbe = { removed: new Set() });
-    request("web/sideConversation/availability", { threadId: parent })
-      .then((result) => {
-        if (sideProbe !== probe || sideList || nextSideCheck === 0) return;
-        const id = result?.sideThreadId;
-        if (probe.removed.has(id)) {
-          nextSideCheck = 0;
-          return;
-        }
-        state.availableSideId =
-          uuid.test(id) && id !== parent && !archivedSides.has(id) ? id : null;
-        if (id === null && state.sideChats.length) state.sideChats = [];
-      })
-      .catch(() => {
-        if (sideProbe === probe && !sideList) state.availableSideId = null;
-      })
-      .finally(() => {
-        if (sideProbe !== probe) return;
+    const waiting = !force && batch && !batch.hint && batch.ids.has(parent) && !state.recentSideChats.has(parent);
+    scheduleSideAvailability();
+    let timer;
+    try {
+      if (waiting) {
+        // Slow preview reads can finish after the cheaper availability probe.
+        await Promise.race([batch.done, new Promise(resolve => {
+          timer = setTimeout(resolve, SIDE_AVAILABILITY_WAIT_MS);
+        })]);
+        if (sideProbe !== probe || sideList || !nextSideCheck) return;
+        if (batch.ids.has(parent) && useRecentSide(parent)) return;
+      }
+      const result = await request("web/sideConversation/availability", { threadId: parent });
+      if (sideProbe !== probe || sideList || !nextSideCheck) return;
+      const id = result?.sideThreadId;
+      if (probe.removed.has(id)) {
+        nextSideCheck = 0;
+        return;
+      }
+      state.availableSideId =
+        uuid.test(id) && id !== parent && !archivedSides.has(id) ? id : null;
+      if (id === null && state.sideChats.length) state.sideChats = [];
+    } catch {
+      if (sideProbe === probe && !sideList) state.availableSideId = null;
+    } finally {
+      clearTimeout(timer);
+      if (sideProbe === probe) {
         sideProbe = null;
         changed();
-      });
+      }
+    }
   }
 
   function listSideChats() {
