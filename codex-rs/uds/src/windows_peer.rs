@@ -79,6 +79,7 @@ pub(super) fn ensure_non_elevated_peer(socket: RawSocket) -> io::Result<()> {
     // Implicit reuse must not change either side's elevation context.
     for token in [current_token, token] {
         let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
+        let mut returned = 0;
         if unsafe {
             GetTokenInformation(
                 token,
