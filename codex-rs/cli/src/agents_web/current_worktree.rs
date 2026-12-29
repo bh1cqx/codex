@@ -27,7 +27,7 @@ pub(super) struct Command {
 
 #[derive(Deserialize)]
 struct HistoryItem {
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     kind: String,
     id: Option<String>,
     cwd: Option<PathBuf>,
@@ -57,7 +57,7 @@ pub(super) struct Page {
 
 #[derive(Deserialize)]
 struct Turn {
-    id: String,
+    id: Option<String>,
     #[serde(default)]
     items: Vec<HistoryItem>,
 }
@@ -65,10 +65,11 @@ struct Turn {
 impl Page {
     pub(super) fn command(self, thread: &str) -> Option<Command> {
         self.data.into_iter().find_map(|turn| {
+            let id = turn.id?;
             turn.items
                 .into_iter()
                 .rev()
-                .find_map(|item| item.command(thread, &turn.id))
+                .find_map(|item| item.command(thread, &id))
         })
     }
 }

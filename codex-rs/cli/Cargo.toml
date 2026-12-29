@@ -104,7 +104,7 @@ owo-colors = { workspace = true }
 rand = { workspace = true }
 regex-lite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 similar = { workspace = true }

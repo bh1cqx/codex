@@ -4639,16 +4639,17 @@ struct ThreadDirectory {
 }
 
 #[derive(Deserialize)]
-struct ThreadViewReply {
-    result: ThreadView,
+struct ThreadViewReply<'a> {
+    #[serde(borrow)]
+    result: ThreadView<'a>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ThreadView {
-    initial_turns_page: Option<current_worktree::Page>,
+struct ThreadView<'a> {
+    #[serde(borrow)]
+    initial_turns_page: Option<&'a serde_json::value::RawValue>,
     collaboration_mode: Option<serde_json::Value>,
-    // Explicit fields let Serde skip the initial turn page while reading attachment metadata.
     runtime_workspace_roots: Option<Vec<String>>,
     service_tier: Option<String>,
     thread: ThreadDirectory,
@@ -5217,7 +5218,7 @@ impl BrowserTab {
             && self.receipt_query == envelope.id
         {
             self.receipt_query = None;
-            if let Ok(reply) = serde_json::from_str::<ThreadViewReply>(text)
+            if let Ok(reply) = serde_json::from_str::<ThreadViewReply<'_>>(text)
                 && self
                     .thread
                     .as_ref()
@@ -5280,6 +5281,7 @@ impl BrowserTab {
                 self.interactive_attachment = attached;
                 self.worktree_command = result
                     .initial_turns_page
+                    .and_then(|raw| serde_json::from_str::<current_worktree::Page>(raw.get()).ok())
                     .and_then(|page| page.command(&thread.id));
                 self.thread = Some(thread);
             } else if let Some(id) = &self.resume_selection {

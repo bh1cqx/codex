@@ -1797,6 +1797,28 @@ fn attached_fork_tab(
 }
 
 #[test]
+fn unsupported_worktree_history_does_not_block_session_attachment() -> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    for page in [json!({"data": "unrecognized"}), json!("older format")] {
+        let mut tab = BrowserTab::default();
+        client_message(
+            &json!({"id": 1, "method": "thread/resume", "params": {"threadId": id}}).to_string(),
+            &mut tab,
+            "/fixture",
+        )
+        .map_err(anyhow::Error::msg)?;
+        let reply = json!({"id": 1, "result": {
+            "thread": {"id": id, "cwd": "/fixture", "canAcceptDirectInput": true},
+            "initialTurnsPage": page,
+        }});
+        assert!(forward_daemon(&reply.to_string(), &mut tab));
+        assert!(tab.owns_readable_thread(&id));
+        assert!(tab.worktree_command.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn attached_session_reads_launch_settings_without_decoding_the_initial_page() -> anyhow::Result<()>
 {
     let parent = ThreadId::new().to_string();
@@ -1819,6 +1841,7 @@ fn attached_session_reads_launch_settings_without_decoding_the_initial_page() ->
         &format!("{}0{}", "[".repeat(160), "]".repeat(160)),
     );
     assert!(forward_daemon(&wire, &mut tab));
+    assert!(tab.worktree_command.is_none());
     let thread = tab.thread.expect("the verified session was attached");
     assert_eq!(thread.id, parent);
     assert_eq!(
