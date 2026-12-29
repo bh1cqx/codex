@@ -9478,12 +9478,9 @@ export function createAgentClient({
               watchWriter(id);
               return;
             }
-            if (serverDraining(error)) {
-              stopWriterRetry();
-              changed();
-              return;
-            }
-            throw error;
+            if (!serverDraining(error)) throw error;
+            if (error.data?.queueDuringDrain !== true) return;
+            stopWriterRetry();
           }
           // A separate daemon may hold the writer lease while the saved transcript remains readable.
           receiptReads.delete(id);
@@ -13765,6 +13762,7 @@ export function createAgentClient({
           drainQueueVisit?.id === threadId && error.message === `thread ${threadId} already has an active writer`) {
         leaveDrainQueue();
         state.error = ACTIVE_WRITER_NOTICE;
+        if (retrySessionWriter) waitForWriter(threadId);
         changed();
       }
       // A rejected add remains in the composer's draft. Loss of confirmation is recovered on disconnect.

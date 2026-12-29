@@ -532,6 +532,13 @@ impl LocalThreadStore {
             .map_err(std::io::Error::other)?
     }
 
+    pub async fn writer_is_available(&self, thread_id: ThreadId) -> std::io::Result<bool> {
+        let locks = self.writer_lock_coordinator.clone();
+        tokio::task::spawn_blocking(move || locks.writer_is_available(thread_id))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
     /// Keeps a queued submission under the thread's writer lease across a managed restart.
     /// A live recorder materializes the creator metadata before ownership is checked.
     pub async fn lock_drain_queue(

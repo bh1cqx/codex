@@ -8096,6 +8096,45 @@ test("an overloaded writer retry keeps the saved session until a later resume", 
   assert(!peer.messages.some(q => q.method.startsWith("turn/")));
 });
 
+test("a released writer can queue through a managed drain and recover from renewed contention", async t => {
+  const entry = projectRow(1, 1, { ephemeral: false });
+  const conflict = { code: -32600, message: `thread ${entry.id} already has an active writer` };
+  const available = { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } };
+  let refusal = conflict, denyAdd = true;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.receive({ id: q.id, error: refusal });
+    else if (q.method === "thread/read") p.respond(q, { thread: entry });
+    else if (q.method === "thread/list" && q.params.includedThreadIds) {
+      assert.equal(q.params.currentAccountOnly, true);
+      p.respond(q, page([entry]));
+    } else if (q.method === "thread/queue/add") {
+      if (denyAdd) p.receive({ id: q.id, error: conflict });
+      else p.respond(q, { queuedSubmission: { id: "queued", ...q.params } });
+    } else return false;
+    return true;
+  });
+  await client.openThread(entry.id);
+  assert(client.waitingForWriter);
+  refusal = available;
+  peer.notify("web/session/writerReleased", { threadId: entry.id });
+  await until(() => client.queueDuringDrain);
+  await assert.rejects(client.send("Draft"), /active writer/);
+  assert(client.waitingForWriter);
+  assert.equal(client.queueDuringDrain, false);
+  refusal = conflict;
+  client.syncWriterPolling();
+  await setImmediate();
+  assert(client.waitingForWriter);
+  assert.equal(client.queueDuringDrain, false);
+  refusal = available;
+  denyAdd = false;
+  peer.notify("web/session/writerReleased", { threadId: entry.id });
+  await until(() => client.queueDuringDrain);
+  await client.send("Draft");
+  assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 2);
+  assert(!peer.messages.some(q => ["turn/start", "turn/steer"].includes(q.method)));
+});
+
 test("a contended spawned thread waits for its live input capability", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const source = { subAgent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } } };

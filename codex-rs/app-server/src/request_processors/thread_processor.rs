@@ -6233,6 +6233,17 @@ impl ThreadRequestProcessor {
                 .await?;
             Some((existing_thread_id, existing_thread, source_thread))
         } else if warm_only {
+            if let Some(store) = self.local_store()
+                && let Ok(id) = ThreadId::from_string(&params.thread_id)
+                && !store
+                    .writer_is_available(id)
+                    .await
+                    .map_err(|err| internal_error(format!("check session writer: {err}")))?
+            {
+                return Err(invalid_request(format!(
+                    "thread {id} already has an active writer"
+                )));
+            }
             return Err(crate::error_code::managed_drain_queue_error());
         } else {
             let source_thread = self
