@@ -18411,10 +18411,12 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
     messageBox.setSelectionRange(next.length, next.length);
   }
 }
-async function readAttachment(file, replacement) {
+async function readAttachment(file, replacement, threadId) {
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const mime = rasterMime(String.fromCharCode(...header));
   if (!mime) {
+    if (!promptUploadFits(threadId, file))
+      throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB encoded upload.`);
     const blob = file.slice(0, file.size, "application/octet-stream");
     // Small files fit the tab-local path even when IndexedDB is unavailable.
     const body = file.size <= 256 * 1024 ? { url: await fileDataUrl(blob) } : { blob };
@@ -18442,7 +18444,7 @@ function addFiles(files, replacementId) {
     replacementId &&
     old.find((file) => file.id === replacementId && file.missingInput);
   if (replacementId && !replacement) return;
-  const oversized = files.filter((file) => !promptUploadFits(id, file));
+  const oversized = files.filter((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
   if (oversized.length) {
     const rejected = new Set(oversized);
     files = files.filter((file) => !rejected.has(file));
@@ -18486,7 +18488,7 @@ function addFiles(files, replacementId) {
   }
   batch.forEach(async (entry, index) => {
     try {
-      ready.set(entry, { file: { ...entry, ...await readAttachment(files[index], replacement) } });
+      ready.set(entry, { file: { ...entry, ...await readAttachment(files[index], replacement, id) } });
     } catch (error) {
       ready.set(entry, { error });
     }

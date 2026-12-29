@@ -382,12 +382,12 @@ async function verifyFileUploads(browser) {
     assert.equal(await picker.getAttribute("accept"), null);
     const oversized = { name: "Large archive.zip", mimeType: "application/zip", buffer: Buffer.alloc(12 * 1024 * 1024) };
     const almost = { ...oversized, name: 'Résumé "appendix".zip', buffer: oversized.buffer.subarray(48) };
-    await picker.setInputFiles([oversized, word, almost]);
+    await picker.setInputFiles([oversized, word]);
     await page.locator("#notice").getByText(/Large archive\.zip/).waitFor();
-    assert((await page.locator("#notice").textContent()).includes(almost.name));
     await attachments.getByText(name, { exact: true }).waitFor({ timeout: 3000 });
     assert.deepEqual(await attachments.locator(".attachment-name").allTextContents(), [name]);
-    await picker.setInputFiles(oversized);
+    await picker.setInputFiles(almost);
+    await page.locator("#notice").getByText(/Résumé "appendix"\.zip/).waitFor();
     assert.deepEqual(await attachments.locator(".attachment-name").allTextContents(), [name]);
     await ready();
     await page.reload();
