@@ -21035,6 +21035,7 @@ function recentDirectories(field, choose, forFilter = false, showFullPaths = fal
   return {
     section,
     update(paths) {
+      if (directories === paths) return;
       directories = paths;
       keepDirectoryPosition(sync);
     },
@@ -21069,7 +21070,7 @@ function showContinueDirectoryDialog({
     field.dispatchEvent(new Event("input"));
     reviewButton.focus({ preventScroll: true });
   };
-  const choices = recentDirectories(field, chooseFolder, false, true).section;
+  const { section: choices, update: updateChoices } = recentDirectories(field, chooseFolder, false, true);
   const review = el("section", "directory-review");
   const reviewTitle = el("h3", "", "Review destination");
   reviewTitle.id = "continue-directory-review";
@@ -21239,7 +21240,11 @@ function showContinueDirectoryDialog({
   };
   dialog("Continue in another directory", body, [cancel, reviewButton, accept], account);
   modal.addEventListener("close", () => clearTimeout(retryTimer), { once: true });
-  refreshDialog = () => { if (attached() && !current()) modal.close(); };
+  refreshDialog = () => {
+    if (!attached()) return;
+    if (!current()) modal.close();
+    else updateChoices(catalogDirectories());
+  };
   clearReview();
   field.focus();
 }
