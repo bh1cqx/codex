@@ -5,10 +5,11 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000082";
 
 async function check(browser, popout) {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: {width: popout ? 360 : 1280, height: 780},
     isMobile: popout, hasTouch: popout,
   });
+  const page = await context.newPage();
   const errors = [], forces = [], queued = [], starts = [];
   const thread = {id, cwd:"/notes", name:"Observations", source:"cli", ephemeral:false,
     historyMode:"paginated", canAcceptDirectInput:true, status:{type:"idle"}};
@@ -20,17 +21,19 @@ async function check(browser, popout) {
   const side = named("86", "Side investigation");
   const foreign = named("87", "Other session");
   const catalog = [thread, working, approval, child];
-  let socket, connections = 0, holdReconnect = false, current = {draining:false, drainId:null, canForce:false};
+  let socket, connections = 0, openingCatalog = false, holdReconnect = false, current = {draining:false, drainId:null, canForce:false};
   if (popout) current = {draining:true, drainId:"first", canForce:true};
-  const publish = () => socket.send(JSON.stringify({method:"web/daemon/drainState", params:current}));
+  const publish = (recipient = socket) => recipient.send(JSON.stringify({method:"web/daemon/drainState", params:current}));
   try {
     page.on("pageerror", error => errors.push(error.message));
     await fixture([id], ({peer, method, id:request, params}) => {
       const reply = result => peer.send(JSON.stringify({id:request,result}));
       if (method === "initialize") {
         assert.equal(params.webDaemonDrain, true);
-        socket = peer;
-        connections++;
+        if (!openingCatalog) {
+          socket = peer;
+          connections++;
+        }
         reply({userAgent:"codex/0.181.0", webDaemonDrain:true});
       } else if (method === "thread/read" || method === "thread/resume") {
         const opened = [...catalog,side].find(row => row.id === params.threadId);
@@ -54,7 +57,15 @@ async function check(browser, popout) {
         forces.push({params, reply, reject:message=>peer.send(JSON.stringify({id:request,error:{code:-32000,message}}))});
       } else return false;
       return true;
-    }, origin, method => { if (method === "initialized" && !holdReconnect) publish(); })(page);
+    }, origin, (method, _, peer) => {
+      if (method !== "initialized" || holdReconnect) return;
+      if (openingCatalog) {
+        peer.send(JSON.stringify({method:"web/daemon/drainState",params:{
+          draining:true,drainId:current.drainId,canForce:true,
+        }}));
+        setTimeout(() => publish(peer), 75);
+      } else publish(peer);
+    })(page.context());
     await page.goto(origin + (popout ? "/?view=session&thread=" + id : "/") + "#token=test");
     if (popout) await expect(page.locator("#message")).toBeEnabled();
     else await expect(page.locator(".session-row").first()).toBeVisible();
@@ -64,6 +75,22 @@ async function check(browser, popout) {
     const progress = banner.locator("#daemon-drain-progress");
     const decisions = banner.getByRole("button", { name: "Review pending decisions" });
     const hit = target => popout ? target.tap() : target.click();
+    async function openFromDrain(control, panel, activate) {
+      const selectedUrl = page.url();
+      await expect(control).toBeVisible();
+      openingCatalog = true;
+      const [target] = await Promise.all([page.context().waitForEvent("page"), activate()]);
+      try {
+        await expect(target.locator(panel)).toBeVisible();
+        assert.equal(await target.evaluate(() => window.opener), null);
+        assert.equal(new URL(target.url()).searchParams.has("thread"), false);
+        await expect(page).toHaveURL(selectedUrl);
+        await expect(page.locator("#message")).toHaveValue("Unsent in popout");
+      } finally {
+        openingCatalog = false;
+        await target.close();
+      }
+    }
     if (!popout) {
       await expect(banner).toBeHidden();
       current = {draining:true, drainId:null, canForce:false};
@@ -92,8 +119,21 @@ async function check(browser, popout) {
     current = {...current, runningTurns:2, startedAt:start.getTime() / 1000};
     publish();
     await expect(progress).toHaveText("2 active turns · Less than 1 min elapsed");
-    if (popout) await expect(active).toBeHidden();
-    else {
+    if (popout) {
+      await page.locator("#message").fill("Unsent in popout");
+      await openFromDrain(active, "#navigator-session-" + working.id, () => active.tap());
+      openingCatalog = true;
+      const stale = await page.context().newPage();
+      try {
+        await stale.goto(origin + "/?drainView=sessions&drainId=finished#token=test");
+        await expect(stale.locator("#daemon-drain-progress")).toContainText("2 active turns");
+        await expect(stale.locator("#navigator")).toBeHidden();
+        assert.equal(new URL(stale.url()).searchParams.has("drainView"), false);
+      } finally {
+        openingCatalog = false;
+        await stale.close();
+      }
+    } else {
       await page.locator("#switch-session").press("Enter");
       const finder = page.locator("#navigator"), filter = finder.locator("#navigator-search");
       const directSide = finder.locator(`#navigator-session-${side.id}`);
@@ -151,8 +191,9 @@ async function check(browser, popout) {
     current = {...current, countsChangedAt:current.startedAt + 290, waitingForUser:1, childAgentTurns:1};
     publish();
     await expect(progress).toHaveText("2 active turns (1 child agent) · 1 awaiting approval or input · 4 min elapsed");
-    if (popout) await expect(decisions).toBeHidden();
-    else {
+    if (popout) {
+      await openFromDrain(decisions, "#decision-inbox", () => decisions.press("Enter"));
+    } else {
       await decisions.press("Enter");
       const inbox = page.locator("#decision-inbox");
       await expect(inbox).toBeVisible();
@@ -235,7 +276,7 @@ async function check(browser, popout) {
     assert.equal(forces.length, 2);
     if (popout) await expect(page.locator("#message")).toHaveValue("Keep this draft");
     assert.deepEqual(errors, []);
-  } finally { await page.close(); }
+  } finally { await context.close(); }
 }
 
 (async () => {

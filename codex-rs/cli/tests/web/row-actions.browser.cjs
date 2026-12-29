@@ -47,7 +47,7 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
       peer.onMessage((message) => {
         const { id, method, params, result: response } = JSON.parse(message);
         if (id == null) {
-          onNotification?.(method, params);
+          onNotification?.(method, params, peer);
           return;
         }
         if (onRequest?.({ peer, id, method, params, response })) return;

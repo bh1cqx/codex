@@ -24013,21 +24013,53 @@ const drainNotice = $("daemon-drain"), drainAction = $("force-daemon-restart");
 activateOnEnterRelease(drainAction, () => client.forceDaemonRestart(state.daemonDrain), () => state.daemonDrain);
 const drainProgress = $("daemon-drain-progress"), drainSessions = $("drain-active-sessions");
 const drainDecisions = $("drain-decisions");
+let requestedDrainView = !sessionWindow && !launchThread && launchParams.get("drainView");
+if (requestedDrainView !== "sessions" && requestedDrainView !== "decisions") requestedDrainView = null;
+
+function openDrainView(view) {
+  const drain = state.daemonDrain;
+  const count = view === "sessions" ? drain?.runningTurns : drain?.waitingForUser;
+  if (!(count > 0) || !client.serverDraining ||
+      state.connection !== "connected" || accountResetting || draftScope.pending) return;
+  if (sessionWindow) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set("drainView", view);
+    url.searchParams.set("drainId", drain.id);
+    openPrivateTab(url);
+  } else if (view === "sessions") showActiveSessions();
+  else openDecisionInbox(true);
+}
+
+function resumeDrainView() {
+  const drain = state.daemonDrain, view = requestedDrainView;
+  if (!drain?.id || !client.serverDraining || state.connection !== "connected" ||
+      accountResetting || draftScope.pending) return;
+  const url = new URL(location.href);
+  if (url.searchParams.get("drainView") !== view) {
+    requestedDrainView = null;
+    return;
+  }
+  const sameDrain = url.searchParams.get("drainId") === drain.id;
+  if (sameDrain && (view === "sessions" ? drain.runningTurns : drain.waitingForUser) == null) return;
+  requestedDrainView = null;
+  url.searchParams.delete("drainView");
+  url.searchParams.delete("drainId");
+  history.replaceState(history.state, "", url);
+  if (sameDrain && !state.selectedId && !document.querySelector("dialog[open]")) openDrainView(view);
+}
+
 activateOnEnterRelease(drainDecisions, () => {
-  if (!state.daemonDrain?.waitingForUser || sessionWindow || state.connection !== "connected" ||
-      accountResetting || draftScope.pending || document.querySelector("dialog[open]")) return;
-  openDecisionInbox(true);
+  if (!document.querySelector("dialog[open]")) openDrainView("decisions");
 }, () => state.daemonDrain);
-drainSessions.onclick = () => {
-  if (state.daemonDrain && !accountResetting && !draftScope.pending) showActiveSessions();
-};
+drainSessions.onclick = () => openDrainView("sessions");
 let drainTick, drainMinute;
 function showDrainProgress() {
   const { runningTurns, startedAt, pendingRequests, waitingForUser, childAgentTurns, countsChangedAt } = state?.daemonDrain ?? {};
   const now = Date.now();
   const minutes = startedAt == null ? null : Math.floor((now - startedAt * 1000) / 60_000);
-  drainSessions.hidden = sessionWindow || !(runningTurns > 0) || state.connection !== "connected";
-  drainDecisions.hidden = sessionWindow || !(waitingForUser > 0) || state.connection !== "connected";
+  drainSessions.toggleAttribute("hidden", !(runningTurns > 0) || state.connection !== "connected");
+  drainDecisions.toggleAttribute("hidden", !(waitingForUser > 0) || state.connection !== "connected");
+  if (requestedDrainView) resumeDrainView();
   const children = childAgentTurns > 0 ? ` (${childAgentTurns} child agent${childAgentTurns === 1 ? "" : "s"})` : "";
   const count = runningTurns == null ? "" : `${runningTurns} active turn${runningTurns === 1 ? "" : "s"}${children}`;
   const elapsed = minutes == null || minutes < 0 ? "" : minutes ? `${minutes} min elapsed` : "Less than 1 min elapsed";
