@@ -69,19 +69,27 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     )?);
     let start = || {
         let service = Arc::clone(&state);
-        tokio::spawn(async move { service.restart_if_idle(true).await })
+        tokio::spawn(async move {
+            service
+                .restart_if_idle(true, |_| {}, std::future::pending())
+                .await
+        })
     };
     let first = state.admit_request().context("first tab")?;
     let second = state.admit_request().context("second tab")?;
     let mut a = state.restarts.subscribe();
     let mut b = state.restarts.subscribe();
     assert_eq!(
-        state.restart_if_idle(false).await,
+        state
+            .restart_if_idle(false, |_| {}, std::future::pending())
+            .await,
         Err("the open tabs need a reusable launch token to reconnect")
     );
     let terminal = state.admit_request().context("terminal")?;
     assert_eq!(
-        state.restart_if_idle(true).await,
+        state
+            .restart_if_idle(true, |_| {}, std::future::pending())
+            .await,
         Err("the web server has other work in progress")
     );
     drop(terminal);
@@ -96,19 +104,35 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     vote.send(Err(TAB_WAITING))?;
     assert_eq!(attempt.await?, Err(TAB_WAITING));
 
-    let attempt = start();
-    let Restart::Check(_, vote) = a.recv().await? else {
+    let (retry, requested) = tokio::sync::oneshot::channel();
+    let service = Arc::clone(&state);
+    let attempt = tokio::spawn(async move {
+        service
+            .restart_if_idle(true, |_| {}, async { requested.await.unwrap() })
+            .await
+    });
+    let Restart::Check(_, stale) = a.recv().await? else {
         bail!("expected check")
     };
     let Restart::Check(_, _) = b.recv().await? else {
         bail!("expected check")
     };
-    vote.send(Ok(()))?;
-    assert_eq!(
-        attempt.await?,
-        Err("a browser tab did not answer the restart check in time")
-    );
-    let attempt = start();
+    retry.send(()).unwrap();
+    assert_eq!(attempt.await?, Err("a new restart check was requested"));
+    state.restart_retry.notified().await;
+    assert!(stale.send(Ok(())).is_err());
+
+    let (delayed, missed) = tokio::sync::oneshot::channel();
+    let service = Arc::clone(&state);
+    let attempt = tokio::spawn(async move {
+        service
+            .restart_if_idle(
+                true,
+                |reason| delayed.send(reason).unwrap(),
+                std::future::pending(),
+            )
+            .await
+    });
     let Restart::Check(round, vote) = a.recv().await? else {
         bail!("expected check")
     };
@@ -116,6 +140,12 @@ async fn a_managed_restart_requires_every_tab_to_agree_and_disconnect() -> anyho
     let Restart::Check(b_round, vote) = b.recv().await? else {
         bail!("expected check")
     };
+    assert_eq!(
+        missed.await?,
+        "a browser tab did not answer the restart check in time"
+    );
+    assert!(!attempt.is_finished());
+    assert!(state.admit_request().is_some());
     assert_eq!(b_round, round);
     vote.send(Ok(()))?;
     assert!(matches!(a.recv().await?, Restart::Close(id) if id == round));
@@ -176,7 +206,11 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
         (None, TAB_WAITING),
     ] {
         let service = Arc::clone(&state);
-        let attempt = tokio::spawn(async move { service.restart_if_idle(true).await });
+        let attempt = tokio::spawn(async move {
+            service
+                .restart_if_idle(true, |_| {}, std::future::pending())
+                .await
+        });
         let check: Value = serde_json::from_str(
             &tab.next()
                 .await
@@ -197,7 +231,11 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     // An interactive reply during a ballot invalidates the vote, but its tab can still request a new check.
     for initially_ready in [false, true] {
         let service = Arc::clone(&state);
-        let interrupted = tokio::spawn(async move { service.restart_if_idle(true).await });
+        let interrupted = tokio::spawn(async move {
+            service
+                .restart_if_idle(true, |_| {}, std::future::pending())
+                .await
+        });
         let check: Value = serde_json::from_str(
             &tab.next()
                 .await
@@ -245,7 +283,11 @@ async fn a_tab_that_stays_after_a_close_request_can_retry_its_round() -> anyhow:
     }
 
     let service = Arc::clone(&state);
-    let attempt = tokio::spawn(async move { service.restart_if_idle(true).await });
+    let attempt = tokio::spawn(async move {
+        service
+            .restart_if_idle(true, |_| {}, std::future::pending())
+            .await
+    });
     let check: Value = serde_json::from_str(
         &tab.next()
             .await
@@ -483,7 +525,9 @@ async fn initializing_tab_rechecks_once_and_catalog_refresh_keeps_its_vote() -> 
         .await?;
     assert_eq!(next(&mut peer).await?["method"], "initialize");
     assert_eq!(
-        state.restart_if_idle(true).await,
+        state
+            .restart_if_idle(true, |_| {}, std::future::pending())
+            .await,
         Err("a browser connection is initializing")
     );
     peer.send(DaemonMessage::text(

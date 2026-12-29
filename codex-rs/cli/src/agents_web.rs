@@ -324,7 +324,12 @@ impl WebState {
     }
 
     #[cfg(any(unix, test))]
-    async fn restart_if_idle(&self, stable_token: bool) -> RestartVote {
+    async fn restart_if_idle(
+        &self,
+        stable_token: bool,
+        report_wait: impl FnOnce(&'static str),
+        recheck: impl Future<Output = ()>,
+    ) -> RestartVote {
         if self.close_if_idle() {
             return Ok(());
         }
@@ -346,36 +351,49 @@ impl WebState {
         if self.restarts.send(Restart::Check(round, vote)).ok() != Some(peers) {
             return Err("the set of connected tabs changed");
         }
-        // A suspended browser can miss a check. The next signal starts a fresh round.
-        let mut timeout_reason = "a browser tab did not answer the restart check in time";
-        let result = tokio::time::timeout(Duration::from_secs(1), async {
+        let wait_for_votes = async {
             for _ in 0..peers {
                 votes
                     .recv()
                     .await
                     .ok_or("the restart check was interrupted")??;
             }
-            let requests = {
-                let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
-                if !only_peers(&requests)
-                    || self.restarts.send(Restart::Close(round)).ok() != Some(peers)
-                {
-                    return Err(
-                        "connections or web server activity changed during the restart check",
-                    );
+            Ok(())
+        };
+        tokio::pin!(wait_for_votes);
+        tokio::select! {
+            result = async {
+                match tokio::time::timeout(Duration::from_secs(1), &mut wait_for_votes).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        report_wait("a browser tab did not answer the restart check in time");
+                        wait_for_votes.await
+                    }
                 }
-                // Close admission under the same lock that registers incoming requests.
-                requests.close();
-                requests.clone()
-            };
-            timeout_reason = "the web server is waiting for connections or accepted work to finish";
-            requests.wait().await;
-            self.can_restart()
+            } => result?,
+            () = recheck => {
+                self.restart_retry.notify_one();
+                return Err("a new restart check was requested");
+            }
+        }
+        let requests = {
+            let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+            if !only_peers(&requests)
+                || self.restarts.send(Restart::Close(round)).ok() != Some(peers)
+            {
+                return Err("connections or web server activity changed during the restart check");
+            }
+            // Close admission under the same lock that registers incoming requests.
+            requests.close();
+            requests.clone()
+        };
+        let result = match tokio::time::timeout(Duration::from_secs(1), requests.wait()).await {
+            Ok(()) => self
+                .can_restart()
                 .then_some(())
-                .ok_or("a download or an automatic-answer session is still active")
-        })
-        .await;
-        let result = result.unwrap_or(Err(timeout_reason));
+                .ok_or("a download or an automatic-answer session is still active"),
+            Err(_) => Err("the web server is waiting for connections or accepted work to finish"),
+        };
         if result.is_err() {
             self.requests
                 .lock()
@@ -512,6 +530,12 @@ pub(crate) async fn run(
     #[cfg(unix)]
     let server = server.with_graceful_shutdown(async move {
         let mut last_reason = None;
+        let mut report_wait = |reason| {
+            if last_reason != Some(reason) {
+                let _ = writeln!(std::io::stderr(), "Web restart deferred because {reason}.");
+                last_reason = Some(reason);
+            }
+        };
         loop {
             tokio::select! {
                 signal = restarts.recv() => {
@@ -522,13 +546,15 @@ pub(crate) async fn run(
                 }
                 () = state.restart_retry.notified(), if state.restart_requested.load(Ordering::Relaxed) => (),
             }
-            match state.restart_if_idle(web_token_stdin).await {
-                Ok(()) => return,
-                Err(reason) if last_reason != Some(reason) => {
-                    let _ = writeln!(std::io::stderr(), "Web restart deferred because {reason}.");
-                    last_reason = Some(reason);
+            let recheck = async {
+                tokio::select! {
+                    _ = restarts.recv() => (),
+                    () = state.restart_retry.notified() => (),
                 }
-                Err(_) => (),
+            };
+            match state.restart_if_idle(web_token_stdin, &mut report_wait, recheck).await {
+                Ok(()) => return,
+                Err(reason) => report_wait(reason),
             }
         }
         std::future::pending::<()>().await;
