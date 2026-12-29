@@ -19,6 +19,7 @@ use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_protocol::ThreadId;
+use codex_protocol::queue_display::file_preview_label;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_thread_store::LiteralMatcher;
 use codex_tui::HistoryTimeRange;
@@ -545,12 +546,13 @@ fn write_table_row(
         .name
         .as_deref()
         .filter(|name| !name.trim().is_empty())
-        .unwrap_or(&row.preview);
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| file_preview_label(&row.preview));
     write!(
         out,
         "{}\t{time}\t{}\t{}",
         single_line(&row.id),
-        single_line(title).style(title_style),
+        single_line(&title).style(title_style),
         single_line(&row.cwd)
     )?;
     if let Some(snippet) = &row.snippet {
