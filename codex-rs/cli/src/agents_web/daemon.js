@@ -12994,7 +12994,7 @@ export function createAgentClient({
         catalogOccurrencesSupported = initialized?.webCatalogOccurrenceSearch === true;
         archivePreviewSupported = initialized?.webArchivePreview === true;
         const agent = initialized?.userAgent ?? "";
-        daemonVersion = /^[^\s/]+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
+        daemonVersion = /^\S+\/(\d+)\.(\d+)\.(\d+)(-[^\s(]+)?(?=\s|$)/.exec(agent);
         const daemonCommit = structuredCommit(initialized?.buildCommit);
         // Try the combined interactive group on the releases that introduced it.
         tryCombinedCatalog = Boolean(daemonVersion && (+daemonVersion[1] > 0 || +daemonVersion[2] >= 180));

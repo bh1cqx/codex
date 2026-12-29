@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { open, source } = require("./account-usage.browser.cjs");
 
@@ -78,7 +79,7 @@ async function runtimeBuildDetails(browser, mobile) {
     await field("Connected daemon build").click();
     const manual = dlg.getByRole("textbox", { name: "Connected daemon build to copy" });
     assert((await manual.inputValue()).includes(daemonCommit));
-    response = { userAgent: "sdk/4.2.1 editor/0.125.0 (fixture)", buildCommit: "development checkout" };
+    response = { userAgent: "editor/0.172.0 (fixture)", buildCommit: "development checkout" };
     host.clearConnection();
     await manual.waitFor({ state: "detached" });
     await page.waitForFunction(() =>
@@ -86,12 +87,12 @@ async function runtimeBuildDetails(browser, mobile) {
       !document.querySelector("#status-panel")?.textContent.includes("0.142.0"));
     await openDetails();
     await page.evaluate(() => { window.denyBuildCopy = false; });
-    await copied("Connected daemon build", "0.125.0");
+    await copied("Connected daemon build", "0.172.0");
     assert.equal(await field("Web server build").count(), 0);
     await page.evaluate(() => { window.delayBuildCopy = true; });
     await field("report").click();
     await page.waitForFunction(() => typeof window.rejectBuildCopy === "function");
-    response = { userAgent: "acme/editor/0.130.0 (fixture)" };
+    response = { userAgent: "acme/editor/0.175.0 (fixture)" };
     host.clearConnection();
     await page.waitForFunction(() => !document.querySelector("#workspace[data-connected]"));
     await page.evaluate(async () => {
@@ -102,7 +103,13 @@ async function runtimeBuildDetails(browser, mobile) {
     assert.equal(await dlg.getByRole("textbox").count(), 0);
     await page.waitForFunction(() => document.querySelector("#workspace[data-connected]"));
     await openDetails();
-    await copied("Connected daemon build", "0.130.0");
+    await copied("Connected daemon build", "0.175.0");
+
+    // Earlier daemons cannot verify the account for a saved link.
+    response = { userAgent: "acme/editor/0.130.0 (fixture)" };
+    host.clearConnection();
+    await page.getByText("This daemon cannot verify the saved session’s account.", { exact: true }).waitFor();
+    assert.equal(await dlg.isVisible(), false);
   } finally {
     await ctx.close();
   }
@@ -163,8 +170,7 @@ async function check(browser, mobile) {
     if (mobile)
       assert.equal(await page.locator("#account-usage").isVisible(), false);
     else
-      assert.equal(
-        await page.locator("#account-usage").getAttribute("aria-label"),
+      await expect(page.locator("#account-usage")).toHaveAccessibleName(
         "Codex usage, 5-hour limit 77% left, Weekly limit 38% left",
       );
     if (!mobile) {

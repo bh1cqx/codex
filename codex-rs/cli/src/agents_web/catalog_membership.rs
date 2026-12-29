@@ -87,7 +87,7 @@ pub(super) fn daemon_release(initialized: &Value) -> Option<(u32, u32, u32, bool
         .as_str()?
         .split_ascii_whitespace()
         .next()?
-        .split_once('/')?;
+        .rsplit_once('/')?;
     if product.is_empty() {
         return None;
     }
@@ -1071,7 +1071,12 @@ mod tests {
 
     #[test]
     fn requires_a_supported_daemon_and_a_complete_exact_id_page() {
-        for ua in ["codex/0.171.0 (test)", "codex/0.172.0", "codex/1.0.0"] {
+        for ua in [
+            "codex/0.171.0 (test)",
+            "codex/0.172.0",
+            "codex/1.0.0",
+            "editor/client/0.175.0 (test)",
+        ] {
             assert_eq!(
                 account_lookup(&json!({"userAgent":ua})),
                 AccountLookup::Indexed,
@@ -1081,6 +1086,7 @@ mod tests {
         for ua in [
             "",
             "codex/0.170.9",
+            "editor/client/0.130.0 (test)",
             "codex/0.171.0-alpha.3",
             "codex/unknown",
             "codex/0.171",
