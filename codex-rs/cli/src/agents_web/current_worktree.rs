@@ -49,8 +49,8 @@ impl HistoryItem {
 }
 
 // Read only command identity and directory from the bounded page already sent to the tab.
-#[derive(Default, Deserialize)]
-pub(super) struct Page {
+#[derive(Deserialize)]
+struct Page {
     #[serde(default)]
     data: Vec<Turn>,
 }
@@ -63,7 +63,7 @@ struct Turn {
 }
 
 impl Page {
-    pub(super) fn command(self, thread: &str) -> Option<Command> {
+    fn command(self, thread: &str) -> Option<Command> {
         self.data.into_iter().find_map(|turn| {
             let id = turn.id?;
             turn.items
@@ -163,12 +163,23 @@ async fn saved_command(socket: &Path, thread: &str, turn: &str, item: &str) -> O
     cwd.is_absolute().then_some(cwd)
 }
 
-pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
-    if !tab.readable_selection || (!started && tab.worktree_command.is_some()) {
-        return;
-    }
+fn may_contain_command(text: &str) -> bool {
     // Escaped JSON can spell the discriminator without its literal bytes.
-    if !text.contains("commandExecution") && !text.contains(r"\u") {
+    text.contains("commandExecution") || text.contains(r"\u")
+}
+
+pub(super) fn initial_command(text: &str, thread: &str) -> Option<Command> {
+    if !may_contain_command(text) {
+        return None;
+    }
+    serde_json::from_str::<Page>(text).ok()?.command(thread)
+}
+
+pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
+    if !tab.readable_selection
+        || (!started && tab.worktree_command.is_some())
+        || !may_contain_command(text)
+    {
         return;
     }
     #[derive(Deserialize)]
@@ -196,6 +207,7 @@ pub(super) fn observe_read_page(tab: &mut BrowserTab, text: &str) {
     if tab.worktree_command.is_none()
         && let Some(thread) = &tab.thread
         && tab.owns_readable_thread(&thread.id)
+        && may_contain_command(text)
         && let Ok(reply) = serde_json::from_str::<Reply>(text)
     {
         tab.worktree_command = reply.result.command(&thread.id);

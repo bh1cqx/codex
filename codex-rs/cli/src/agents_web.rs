@@ -5364,8 +5364,7 @@ impl BrowserTab {
                 self.interactive_attachment = attached;
                 self.worktree_command = result
                     .initial_turns_page
-                    .and_then(|raw| serde_json::from_str::<current_worktree::Page>(raw.get()).ok())
-                    .and_then(|page| page.command(&thread.id));
+                    .and_then(|raw| current_worktree::initial_command(raw.get(), &thread.id));
                 self.thread = Some(thread);
             } else if let Some(id) = &self.resume_selection {
                 if attached

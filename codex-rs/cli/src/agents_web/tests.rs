@@ -2931,10 +2931,15 @@ fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environmen
         {"type":"commandExecution","id":"first","cwd":"/old"},
         {"type":"commandExecution","id":"last","cwd":"/feature"},
         {"type":"mcpToolCall","id":"tool"}]}, {"id":"old","items":[{"type":"commandExecution","id":"older","cwd":"/older"}]}]);
+    let encoded = |value: Value| {
+        value
+            .to_string()
+            .replace("commandExecution", r"command\u0045xecution")
+    };
     send(&mut tab, "thread/resume", json!({"threadId":"selected"}))?;
     let meta = json!({"id":"selected","cwd":"/project","historyMode":"legacy","environments":[{"environmentId":"local","cwd":"/exec","runtimeWorkspaceRoots":[]}]});
     forward_daemon(
-        &json!({"id":5,"result":{"thread":meta,"initialTurnsPage":{"data":rows}}}).to_string(),
+        &encoded(json!({"id":5,"result":{"thread":meta,"initialTurnsPage":{"data":rows}}})),
         &mut tab,
     );
     let hint = json!({"threadId":"selected","turnId":"new","itemId":"last"});
@@ -2956,7 +2961,7 @@ fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environmen
     let page = json!({"threadId":"selected","sortDirection":"desc","itemsView":"full","limit":1});
     send(&mut tab, "thread/turns/list", page.clone())?;
     browser_daemon_message(
-        &json!({"id":5,"result":{"data":rows}}).to_string(),
+        &encoded(json!({"id":5,"result":{"data":rows}})),
         &mut tab,
         true,
     );
