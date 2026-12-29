@@ -70,6 +70,17 @@ export function messageText(body, format) {
   return serialize(body, range, format === "markdown");
 }
 
+function proseSourceSlice(source, start, end) {
+  // Each displayed UTF-16 unit consumes at most two source units.
+  const prefix = source.slice(0, end * 2);
+  for (const escape of prefix.matchAll(/\\[`*_{}\[\]()#+.!:|<>~-]/g)) {
+    if (escape.index >= end) break;
+    if (escape.index < start) start++;
+    end++;
+  }
+  return source.slice(start, end);
+}
+
 // Follow the two boundary paths to avoid visiting unselected siblings in a long transcript.
 function serialize(root, range, markdown) {
   if (
@@ -101,26 +112,25 @@ function serialize(root, range, markdown) {
         : ends.get(node)?.nextSibling;
     for (; child && child !== end; child = child.nextSibling) yield child;
   }
-  function visible(node) {
-    if (node.matches(excluded)) return false;
+  function visibleDisplay(node) {
+    if (node.matches(excluded)) return "";
     const style = getComputedStyle(node);
-    return (
-      style.display !== "none" &&
+    const display = style.display;
+    return display !== "none" &&
       style.visibility === "visible" &&
       style.contentVisibility !== "hidden" &&
       style.opacity !== "0"
-    );
+      ? display
+      : "";
   }
-  function flow(node, rich, raw) {
+  function flow(node, rich, raw, display) {
     let result = "",
       previous = "",
       previousBlock = false;
-    const display = !rich && !raw && getComputedStyle(node).display;
     const spaced =
       node.localName === "summary" ||
-      display === "flex" ||
-      display === "inline-flex" ||
-      display === "grid";
+      (!rich &&
+        (display === "flex" || display === "inline-flex" || display === "grid"));
     for (const child of selectedChildren(node)) {
       if (
         node.localName === "details" &&
@@ -147,7 +157,7 @@ function serialize(root, range, markdown) {
   }
   function selectedCode(block) {
     for (const child of selectedChildren(block))
-      if (child.localName === "pre" && visible(child)) {
+      if (child.localName === "pre" && visibleDisplay(child)) {
         const text = flow(child, false, true);
         if (text) return markdown ? fenced(child, text) : text;
       }
@@ -164,7 +174,7 @@ function serialize(root, range, markdown) {
     const rows = [];
     let ordinal;
     for (const li of selectedChildren(node)) {
-      if (li.localName !== "li" || !visible(li)) continue;
+      if (li.localName !== "li" || !visibleDisplay(li)) continue;
       const indent = "    ".repeat(depth);
       let marker = "-";
       if (node.localName === "ol") {
@@ -179,7 +189,7 @@ function serialize(root, range, markdown) {
       let nested;
       for (const child of selectedChildren(li)) {
         if (child.localName === "ol" || child.localName === "ul") {
-          if (visible(child)) (nested ??= []).push(child);
+          if (visibleDisplay(child)) (nested ??= []).push(child);
         } else text += render(child, rich, false);
       }
       const status =
@@ -199,14 +209,16 @@ function serialize(root, range, markdown) {
     let first = Infinity,
       last = -1;
     for (const section of selectedChildren(node)) {
-      if (!section.matches?.("thead,tbody,tfoot") || !visible(section))
+      if (!section.matches?.("thead,tbody,tfoot") || !visibleDisplay(section))
         continue;
       for (const row of selectedChildren(section)) {
-        if (row.localName !== "tr" || !visible(row)) continue;
+        if (row.localName !== "tr" || !visibleDisplay(row)) continue;
         const cells = [];
         for (const cell of selectedChildren(row)) {
-          if (!cell.matches?.("td,th") || !visible(cell)) continue;
-          const text = flow(cell, rich, false);
+          if (!cell.matches?.("td,th")) continue;
+          const display = visibleDisplay(cell);
+          if (!display) continue;
+          const text = flow(cell, rich, false, display);
           first = Math.min(first, cell.cellIndex);
           last = Math.max(last, cell.cellIndex);
           cells.push({
@@ -264,23 +276,28 @@ function serialize(root, range, markdown) {
         const source = node.parentElement.dataset.proseSource;
         if (!source) return text;
         if (start === 0 && end === node.length) return source;
-        return (source.match(/\\[`*_{}\[\]()#+.!:|<>~-]|[\s\S]/g) || [])
-          .slice(start, end)
-          .join("");
+        return proseSourceSlice(source, start, end);
       }
       return text
         .replace(/[\\`*_[\]~<>]/g, "\\$&")
         .replace(/^( {0,3})([#>+-])(?=[\t ]|$)/gm, "$1\\$2")
         .replace(/^( {0,3}\d{1,9})([.)])(?=[\t ])/gm, "$1\\$2");
     }
-    if (node.nodeType !== 1 || !visible(node)) return "";
+    if (node.nodeType !== 1) return "";
+    const display = visibleDisplay(node);
+    if (!display) return "";
     const tag = node.localName;
     rich ||= markdown && node.matches(".rich:not(.user-content)");
     if (tag === "select") {
       const labels = [];
       for (const option of node.selectedOptions)
         if (range.intersectsNode(option) && !option.matches(excluded)) {
-          const label = flow(option, false, false);
+          const label = flow(
+            option,
+            false,
+            false,
+            getComputedStyle(option).display,
+          );
           if (label) labels.push(label);
         }
       return labels.join(" ");
@@ -303,7 +320,7 @@ function serialize(root, range, markdown) {
       return table(node, rich);
     if (tag === "br") return "\n";
     if (tag === "hr") return rich ? "---" : "";
-    const text = flow(node, rich, raw);
+    const text = flow(node, rich, raw, display);
     if (!rich || raw || !text) return text;
     if (tag === "a") {
       const target = linkTarget(node);

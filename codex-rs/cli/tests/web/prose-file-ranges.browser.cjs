@@ -13,7 +13,7 @@ async function check(browser, touch) {
     windows = String.raw`C:\src\sample.ts#L5C2-L7C9`,
     uri = "file:///project/lib/view.rs#L3-L5",
     escapedSpace = "docs/user%20guide.md:5-7",
-    escapedName = String.raw`\_\_init\_\_.py:1-2`,
+    escapedName = String.raw`🌊/\_\_init\_\_.py:1-2`,
     plain = "src/plan.js:8-9";
   const source = [
     `Review (${path}), then **${windows}**.`,
@@ -112,7 +112,7 @@ async function check(browser, touch) {
       "src/__tests__/util.ts:10-11",
       uri,
       escapedSpace,
-      "__init__.py:1-2",
+      "🌊/__init__.py:1-2",
     ]);
     assert.equal(await reply.locator("pre a,code a,a a").count(), 0);
     assert.equal(await p.locator('[data-item-id="prompt"] a').count(), 0);
@@ -130,7 +130,7 @@ async function check(browser, touch) {
     for (const [label, path] of [
       [uri, "/project/lib/view.rs"],
       [escapedSpace, "/project/docs/user guide.md"],
-      ["__init__.py:1-2", "/project/__init__.py"],
+      ["🌊/__init__.py:1-2", "/project/🌊/__init__.py"],
     ]) {
       const route = new URL(
         await reply
@@ -157,7 +157,7 @@ async function check(browser, touch) {
     assert(copied[1].includes(`(${path})`));
     assert(copied[1].includes(`**${windows}**`));
     assert(
-      copied[0].includes(`See ${uri}, ${escapedSpace} and __init__.py:1-2.`),
+      copied[0].includes(`See ${uri}, ${escapedSpace} and 🌊/__init__.py:1-2.`),
     );
     assert(
       copied[1].includes(`See ${uri}, ${escapedSpace} and ${escapedName}.`),
@@ -165,15 +165,24 @@ async function check(browser, touch) {
     assert(!copied[1].includes("?thread="));
     assert.equal(copied[2], path.slice(4));
     const partial = await reply
-      .getByRole("link", { name: "__init__.py:1-2", exact: true })
+      .getByRole("link", { name: "🌊/__init__.py:1-2", exact: true })
       .evaluate(async (link) => {
         const { selectionMarkdown } = await import("/copy-markdown.js");
         const range = document.createRange();
-        range.setStart(link.firstChild, 1);
-        range.setEnd(link.firstChild, 7);
-        return selectionMarkdown(link.closest(".rich"), range);
+        const text = link.firstChild;
+        const selections = [[0, 4], [4, 10], [9, 11], [11, text.length]];
+        return selections.map(([start, end]) => {
+          range.setStart(text, start);
+          range.setEnd(text, end);
+          return selectionMarkdown(link.closest(".rich"), range);
+        });
       });
-    assert.equal(partial, String.raw`\_init\_`);
+    assert.deepEqual(partial, [
+      String.raw`🌊/\_`,
+      String.raw`\_init\_`,
+      String.raw`\_\_`,
+      ".py:1-2",
+    ]);
     assert.deepEqual(reads, []);
     assert.deepEqual(downloads, []);
     if (touch) await bare.tap();
