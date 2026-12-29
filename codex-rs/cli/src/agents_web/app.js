@@ -2098,7 +2098,7 @@ function popOut(targetView, ...review) {
 $("pop-out-session").onclick = () => popOut("session");
 
 let sideChooserFor = null;
-let sideChooserVersion;
+let sideChooserVersion, sideChooserNeedsList;
 const sideFilter = $("side-chat-filter");
 let sideFilterOwner, sideCompositionStart;
 function sideFilterText() {
@@ -2162,6 +2162,7 @@ function selectedSideTitle() {
 function closeSideChooser(focus = false) {
   sideChooserFor = null;
   sideChooserVersion = null;
+  sideChooserNeedsList = false;
   sideFilterOwner = null;
   sideChoiceLost = false;
   sideCompositionStart = undefined;
@@ -2181,7 +2182,7 @@ function toggleSideChooser() {
   if (sideChooserFor === state.mainId) return closeSideChooser(true);
   sideChooserFor = state.mainId;
   sideFilterOwner = state.catalogAccount;
-  loadSides();
+  sideChooserNeedsList = true;
   renderSideNavigation();
   (!sideFilter.hidden && !matchMedia("(pointer: coarse)").matches
     ? sideFilter
@@ -2368,7 +2369,11 @@ function renderSideNavigation(checkAvailability = true) {
     closeSideChooser();
     return;
   }
-  if (checkAvailability && !trigger.disabled) client.checkSideAvailability({ roster: open });
+  const awaitingRoster = open && state.loadingThread;
+  if (open && !awaitingRoster && sideChooserNeedsList) {
+    sideChooserNeedsList = false;
+    loadSides();
+  } else if (checkAvailability && !trigger.disabled) client.checkSideAvailability({ roster: open });
   if (trigger.ariaExpanded !== String(open)) trigger.ariaExpanded = String(open);
   $("side-context").toggleAttribute("hidden", !side);
   if (side) {
@@ -2402,9 +2407,10 @@ function renderSideNavigation(checkAvailability = true) {
   const term = filterable ? sideFilterText().trim().toLocaleLowerCase() : "";
   const canCreate = Boolean(state.thread) && parent?.canAcceptDirectInput !== false;
   const recent = state.recentSideChats.get(state.mainId);
+  const opening = state.creatingSide || awaitingRoster;
   const version = [
     chats, recent, term, filterable, state.mainId, state.selectedId, state.sideStorage, state.sideError,
-    state.creatingSide, state.sideLoading, online, canCreate,
+    state.creatingSide, state.sideLoading, awaitingRoster, online, canCreate,
   ];
   if (sameRowVersion(sideChooserVersion, version)) {
     sideRowMenu.sync();
@@ -2415,14 +2421,14 @@ function renderSideNavigation(checkAvailability = true) {
   const active = new Set(recent?.filter(chat => chat.active).map(chat => chat.id));
   const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
-  const busy = state.creatingSide || state.sideLoading;
+  const busy = opening || state.sideLoading;
   const note = $("side-storage");
   note.hidden = state.sideStorage !== "temporary";
   const message =
     error ||
     (state.creatingSide
       ? "Opening side conversation…"
-      : state.sideLoading
+      : state.sideLoading || awaitingRoster
         ? "Loading side conversations…"
         : term && chats.length
           ? matches.length
@@ -2492,7 +2498,7 @@ function renderSideNavigation(checkAvailability = true) {
         } else detail?.remove();
         const tooltip = identity ? `${label} · ${chat.id}` : label;
         if (pick.title !== tooltip) pick.title = tooltip;
-        pick.disabled = !online || state.creatingSide;
+        pick.disabled = !online || opening;
         const more = pick.nextElementSibling;
         if (more) {
           const actions = identity ? `Actions for ${label}, ID ${identity}` : `Actions for ${label}`;
@@ -2500,7 +2506,7 @@ function renderSideNavigation(checkAvailability = true) {
             more.title = actions;
             more.setAttribute("aria-label", actions);
           }
-          more.disabled = !online || state.creatingSide;
+          more.disabled = !online || opening;
         }
         if (state.selectedId === chat.id)
           pick.setAttribute("aria-current", "true");

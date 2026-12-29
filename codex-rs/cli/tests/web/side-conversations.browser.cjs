@@ -963,6 +963,48 @@ async function filterSideChats(browser, phone) {
   }
 }
 
+async function openChooserWhileReturning(browser) {
+  const page = await browser.newPage();
+  try {
+    const sibling = "00000000-0000-4000-8000-000000000007";
+    const api = backend(true, [{ id: sibling, name: "Existing side" }]);
+    let hold = false, resume, reads = 0;
+    await fixture([main, other], q => {
+      if (hold && q.method === "thread/resume" && q.params.threadId === main) {
+        resume = () => { hold = false; api.handle(q); };
+        return true;
+      }
+      if (q.method === "web/sideConversation/list") {
+        reads++;
+        if (hold) {
+          q.peer.send(JSON.stringify({ id: q.id, error: { code: -32602, message: "Open the main conversation first." } }));
+          return true;
+        }
+      }
+      return api.handle(q);
+    })(page);
+    await page.goto(origin + "/?thread=" + main + "#token=fixture");
+    await body(page, "Parent reference only");
+    await input(page).fill("Parent draft");
+    await page.locator("#recent-side-chats button").filter({ hasText: saved.slice(-8) }).click();
+    await side(page, saved, "Saved side response");
+    hold = true;
+    await goMain(page).click();
+    await expect.poll(() => Boolean(resume)).toBe(true);
+    await chooser(page).click();
+    await expect(page.locator("#side-list-status")).toHaveText("Loading side conversations…");
+    assert.equal(reads, 0);
+    await page.locator("#close-side-chooser").click();
+    await chooser(page).click();
+    await expect(page.locator("#side-list-status")).toHaveText("Loading side conversations…");
+    resume();
+    await expect(page.locator("#side-chat-list button[data-side-id]")).toHaveCount(2);
+    assert.equal(reads, 1);
+    await expect(input(page)).toHaveValue("Parent draft");
+  } finally {
+    await page.close();
+  }
+}
 async function sideOwnerBeforePaint(browser) {
   const sibling = "00000000-0000-4000-9000-000000000020";
   const page = await browser.newPage();
@@ -1794,6 +1836,7 @@ if (require.main === module)
       }
       for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
       await openSavedSideInTab(b);
+      await openChooserWhileReturning(b);
       await sideOwnerBeforePaint(b);
       await sideChoiceBeforePaint(b);
       await externalSideAvailability(b);
