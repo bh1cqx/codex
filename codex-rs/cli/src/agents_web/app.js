@@ -7293,6 +7293,7 @@ function updateCatalogRowSearch(node, thread, search) {
     previous &&
     previous.match === match &&
     previous.title === title &&
+    previous.titlePattern === search.titlePattern &&
     previous.branch === search.branch &&
     previous.preview === search.preview &&
     previous.operation === operation &&
@@ -7360,7 +7361,7 @@ function updateCatalogRowSearch(node, thread, search) {
   const titleMatches = markCatalogMatch(
     node.querySelector(".row-title > bdi"),
     title,
-    match,
+    search.titlePattern,
     true,
   );
   const project = node.querySelector(".row-project");
@@ -9561,9 +9562,13 @@ function renderCatalog(calendarChanged = false) {
         ? null
         : branch;
     const title = (child && agentName(thread)) || threadTitle(thread);
+    const rowMatch = outsideSearch ? null : match;
+    // Only a title match needs text beyond the catalog label.
+    const titlePattern = title.length > ccxBoot.catalogLabelLength && !rowMatch?.test(title) ? null : rowMatch;
     const search = {
-      match: outsideSearch ? null : match,
-      title: match ? title : ccxBoot.catalogLabel(title),
+      match: rowMatch,
+      title: titlePattern ? title : ccxBoot.catalogLabel(title),
+      titlePattern,
       preview: savedMatch === "title" && thread.preview,
       operation,
       ...catalogSnippet(thread, key, draft, lastTurnFailed, match),

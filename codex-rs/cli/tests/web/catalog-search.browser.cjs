@@ -549,6 +549,20 @@ async function verify(browser, width) {
     const preview = await row(1)
       .locator(".snippet-line.agent")
       .getAttribute("title");
+    const longName = "Review ".repeat(128) + "Cedar [v2]";
+    announce("thread/name/updated", { threadId: ids[0], threadName: longName });
+    const label = row(0).locator(".row-title");
+    await page.waitForFunction(() => document.querySelector(".row-title").title.endsWith("…"));
+    const shortName = await label.innerText();
+    await query.fill("/workspace/atlas");
+    assert.equal(await label.innerText(), shortName);
+    assert.equal(await label.getAttribute("title"), shortName);
+    await query.fill("cedar [v2]");
+    assert.equal(await label.locator("mark").innerText(), "Cedar [v2]");
+    assert.equal(await label.getAttribute("title"), longName);
+    await query.fill("");
+    announce("thread/name/updated", { threadId: ids[0], threadName: threads[0].name });
+    await row(0).getByText(threads[0].name, { exact: true }).waitFor();
     assert(preview.includes("Read receipt") && preview.includes("Cedar [v2]"));
     assert(!preview.includes("prompt="));
     {
