@@ -33,6 +33,8 @@ use crate::thread_sample::SampleThread;
 use crate::thread_sample::generate_sample;
 use crate::turn_metadata::TurnCache;
 use codex_app_server_protocol::SelectedCapabilityRoot;
+use codex_app_server_protocol::ThreadFirstPromptParams;
+use codex_app_server_protocol::ThreadFirstPromptResponse;
 use codex_app_server_protocol::ThreadHistoryMode as ApiThreadHistoryMode;
 use codex_app_server_protocol::ThreadImageReadParams;
 use codex_app_server_protocol::ThreadItem;
@@ -1508,6 +1510,39 @@ impl ThreadRequestProcessor {
                 false
             },
         )
+    }
+
+    pub(crate) async fn thread_first_prompt(
+        &self,
+        params: ThreadFirstPromptParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let mut cursor = None;
+        let mut message = None;
+        let defer_images = self.can_defer_images().await;
+        // Most side chats start with a prompt. Scan the next 15 items only as needed.
+        for limit in [1, 15] {
+            let page = self
+                .thread_items_list_response_inner(ThreadItemsListParams {
+                    thread_id: params.thread_id.clone(),
+                    turn_id: None,
+                    cursor,
+                    limit: Some(limit),
+                    sort_direction: Some(SortDirection::Asc),
+                    defer_images,
+                    omit_audio_data: true,
+                    defer_output: None,
+                })
+                .await?;
+            message = page
+                .data
+                .iter()
+                .find_map(|entry| ThreadFirstPromptResponse::from_item(&entry.item.payload));
+            if message.is_some() || page.next_cursor.is_none() {
+                break;
+            }
+            cursor = page.next_cursor.map(ThreadItemsListCursor::Opaque);
+        }
+        Ok(Some(ThreadFirstPromptResponse { message }.into()))
     }
 
     pub(crate) async fn thread_latest_reply(

@@ -870,7 +870,7 @@ async fn pipelined_side_previews_match_their_replies_and_continuations() -> anyh
         account_lookup: Default::default(),
     };
     let mut previews: [String; 4] = Default::default();
-    fill_prompt_previews(&mut peer, children.into_iter().zip(&mut previews)).await;
+    fill_prompt_previews(&mut peer, children.into_iter().zip(&mut previews), false).await;
     daemon.await??;
     assert_eq!(previews, ["[Image]", "", "", "Fourth line"]);
     Ok(())
@@ -897,7 +897,12 @@ async fn preview_deadlines_cover_blocked_writes_and_preserve_received_labels() -
             account_lookup: Default::default(),
         };
         let mut label = String::new();
-        fill_prompt_previews(&mut peer, std::iter::once((ThreadId::new(), &mut label))).await;
+        fill_prompt_previews(
+            &mut peer,
+            std::iter::once((ThreadId::new(), &mut label)),
+            false,
+        )
+        .await;
         assert!(label.is_empty());
         anyhow::Ok(())
     };
@@ -913,7 +918,11 @@ async fn preview_deadlines_cover_blocked_writes_and_preserve_received_labels() -
             account_lookup: Default::default(),
         };
         let mut labels: [String; 2] = Default::default();
-        let read = fill_prompt_previews(&mut peer, labels.iter_mut().map(|s| (ThreadId::new(), s)));
+        let read = fill_prompt_previews(
+            &mut peer,
+            labels.iter_mut().map(|s| (ThreadId::new(), s)),
+            false,
+        );
         let respond = async {
             let first: Value = serde_json::from_str(
                 &server

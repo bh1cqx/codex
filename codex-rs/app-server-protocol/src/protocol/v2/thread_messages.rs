@@ -62,6 +62,41 @@ pub struct SavedReplyPreview {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadFirstPromptParams {
+    pub thread_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadFirstPromptResponse {
+    pub message: Option<String>,
+}
+
+impl ThreadFirstPromptResponse {
+    pub fn text_preview(text: &str) -> Option<String> {
+        let line = codex_protocol::protocol::strip_user_message_prefix(text)
+            .lines()
+            .next()?;
+        Some(line.chars().take(240).collect())
+    }
+
+    pub fn from_item(item: &ThreadItemPayload) -> Option<String> {
+        let ThreadItemPayload::UserMessage { content, .. } = item else {
+            return None;
+        };
+        content.iter().find_map(|part| match part {
+            UserInput::Text { text, .. } => Self::text_preview(text),
+            UserInput::Image { .. } | UserInput::LocalImage { .. } => Some("[Image]".to_owned()),
+            UserInput::Audio { .. } | UserInput::LocalAudio { .. } => Some("[Audio]".to_owned()),
+            UserInput::Skill { .. } | UserInput::Mention { .. } => None,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadLatestReplyParams {
     pub thread_id: String,
 }
@@ -306,6 +341,48 @@ impl ThreadItemOutputDeferral {
 #[cfg(test)]
 mod tests {
     use super::ThreadLatestReplyResponse;
+
+    #[test]
+    fn first_prompt_uses_the_first_displayable_part_and_strips_one_context_prefix() {
+        use super::ThreadFirstPromptResponse;
+        use serde_json::json;
+
+        let text = format!(
+            "{}## My request for Codex:   label ## My request for Codex: again   \r\nmore",
+            "🧵".repeat(500)
+        );
+        for (parts, expected) in [
+            (
+                json!([{"type":"text","text":" \n "},{"type":"text","text":text}]),
+                Some("label ## My request for Codex: again   "),
+            ),
+            (
+                json!([{"type":"localImage","path":"/tmp/image"},{"type":"text","text":"caption"}]),
+                Some("[Image]"),
+            ),
+            (
+                json!([{"type":"localAudio","path":"/tmp/audio"}]),
+                Some("[Audio]"),
+            ),
+            (
+                json!([{"type":"mention","name":"note","path":"note"}]),
+                None,
+            ),
+        ] {
+            let item =
+                serde_json::from_value(json!({"type":"userMessage","id":"u","content":parts}))
+                    .unwrap();
+            assert_eq!(
+                ThreadFirstPromptResponse::from_item(&item).as_deref(),
+                expected
+            );
+        }
+        let text = "🧵".repeat(241);
+        assert_eq!(
+            ThreadFirstPromptResponse::text_preview(&text),
+            Some("🧵".repeat(240))
+        );
+    }
 
     #[test]
     fn preview_json_bounds_metadata_and_preserves_escaped_messages() {

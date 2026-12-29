@@ -323,6 +323,12 @@ Clients using a separate reply request recheck membership before releasing it. W
 `sideWorkspaceEnabled` using its current config or its saved working directory
 if the parent is unloaded. An invisible session does not return feature state.
 
+With `experimentalApi`, `thread/firstPrompt` accepts a `threadId` and returns
+a `message` from the first 16 visible saved items in history order. It returns
+the first nonempty user prompt's first line, up to 240 Unicode scalar values.
+An image or audio part can supply the label. The field is null when none of
+the first 16 items contains a usable prompt.
+
 With `experimentalApi`, `thread/latestReply` accepts a `threadId` and returns
 the newest nonempty saved assistant message, including when later turns have
 no reply. The `message` field is null for an unanswered conversation. The

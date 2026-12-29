@@ -2,6 +2,7 @@
 
 use super::*;
 use anyhow::ensure;
+use codex_app_server_protocol::ThreadFirstPromptResponse;
 use codex_context_fragments::ContextualUserFragment;
 use codex_context_fragments::SIDE_BOUNDARY_TITLE;
 use codex_context_fragments::SideConversationPolicy;
@@ -585,7 +586,7 @@ pub(super) async fn checkpoint(
     }
 }
 
-fn matching_build(initialized: &Value) -> bool {
+pub(super) fn matching_build(initialized: &Value) -> bool {
     BuildInfo::get()
         .git_commit()
         .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
@@ -679,6 +680,7 @@ async fn supports_attached(
 pub(super) async fn fill_prompt_previews<'a>(
     peer: &mut super::DaemonRpc,
     mut previews: impl Iterator<Item = (ThreadId, &'a mut String)>,
+    native_preview: bool,
 ) {
     loop {
         let mut next: Vec<_> = previews
@@ -694,14 +696,19 @@ pub(super) async fn fill_prompt_previews<'a>(
             let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             let mut waiting = HashMap::new();
             for (id, preview, cursor) in next.drain(..) {
-                let mut params = json!({"threadId":id, "sortDirection":"asc", "limit":limit,
-                    "deferImages":true, "omitAudioData":true,
-                    "deferOutput":{"commandExecution":true, "mcpToolCall":true}});
-                if !cursor.is_null() {
-                    params["cursor"] = cursor;
-                }
+                let (method, params) = if native_preview {
+                    ("thread/firstPrompt", json!({"threadId":id}))
+                } else {
+                    let mut params = json!({"threadId":id, "sortDirection":"asc", "limit":limit,
+                        "deferImages":true, "omitAudioData":true,
+                        "deferOutput":{"commandExecution":true, "mcpToolCall":true}});
+                    if !cursor.is_null() {
+                        params["cursor"] = cursor;
+                    }
+                    ("thread/items/list", params)
+                };
                 peer.id += 1;
-                let request = json!({"id": peer.id, "method":"thread/items/list", "params":params});
+                let request = json!({"id": peer.id, "method":method, "params":params});
                 let send = peer.socket.send(DaemonMessage::text(request.to_string()));
                 if !matches!(tokio::time::timeout_at(deadline, send).await, Ok(Ok(()))) {
                     return;
@@ -725,6 +732,12 @@ pub(super) async fn fill_prompt_previews<'a>(
                     continue;
                 };
                 let page = &reply["result"];
+                if native_preview {
+                    if let Some(text) = page["message"].as_str() {
+                        *preview = text.to_owned();
+                    }
+                    continue;
+                }
                 let Some(rows) = page["data"].as_array() else {
                     continue;
                 };
@@ -747,19 +760,11 @@ fn prompt_preview(item: &Value) -> Option<String> {
     for part in item["content"].as_array().into_iter().flatten() {
         match part["type"].as_str() {
             Some("text") => {
-                let text = codex_protocol::protocol::strip_user_message_prefix(
-                    part["text"].as_str().unwrap_or_default(),
-                )
-                .trim();
-                if !text.is_empty() {
-                    return Some(
-                        text.lines()
-                            .next()
-                            .unwrap_or_default()
-                            .chars()
-                            .take(240)
-                            .collect(),
-                    );
+                if let Some(text) = part["text"]
+                    .as_str()
+                    .and_then(ThreadFirstPromptResponse::text_preview)
+                {
+                    return Some(text);
                 }
             }
             Some("image" | "localImage") => return Some("[Image]".into()),
@@ -776,6 +781,7 @@ async fn saved_chats(
     parent: ThreadId,
     request: &Request,
     target: Option<ThreadId>,
+    native_preview: bool,
 ) -> anyhow::Result<Vec<Chat>> {
     let full_list = matches!(request, Request::Read(Read::List, _));
     let newest = matches!(request, Request::Open(_)) && target.is_none();
@@ -860,6 +866,7 @@ async fn saved_chats(
             .iter_mut()
             .filter(|chat| chat.name.is_none())
             .map(|chat| (chat.id, &mut chat.preview)),
+        native_preview,
     )
     .await;
     Ok(chats)
@@ -938,12 +945,21 @@ pub(super) async fn read_saved_roster(
     parent: ThreadId,
     kind: Read,
 ) -> anyhow::Result<ResultView> {
-    let mut peer = DaemonRpc::new(socket, "codex_agents_web_catalog").await?;
+    let (mut peer, initialized) =
+        DaemonRpc::initialized(socket, "codex_agents_web_catalog", true).await?;
     ensure!(
         catalog_membership::has_main(&mut peer, parent).await?,
         "The saved session is unavailable."
     );
-    let chats = saved_chats(&mut peer, home, parent, &Request::Read(kind, parent), None).await?;
+    let chats = saved_chats(
+        &mut peer,
+        home,
+        parent,
+        &Request::Read(kind, parent),
+        None,
+        matching_build(&initialized),
+    )
+    .await?;
     Ok(ResultView::Reply(match kind {
         Read::Availability => json!({"sideThreadId": chats.first().map(|chat| chat.id)}),
         Read::List => json!({"storage":"attached","chats":chats}),
@@ -1146,7 +1162,16 @@ pub(super) async fn run(
         })
     );
     let (mut chats, attached) = if attached && discover {
-        match saved_chats(&mut peer, &home, parent, &request, target).await {
+        match saved_chats(
+            &mut peer,
+            &home,
+            parent,
+            &request,
+            target,
+            matching_build(&initialized),
+        )
+        .await
+        {
             Err(e)
                 if e.downcast_ref::<DaemonError>().is_some_and(|d| {
                     d.code == -32601 && d.message == "attached threads is not supported yet"

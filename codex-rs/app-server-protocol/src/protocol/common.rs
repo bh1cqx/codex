@@ -1073,6 +1073,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSavedMembershipResponse,
     },
+    #[experimental("thread/firstPrompt")]
+    ThreadFirstPrompt => "thread/firstPrompt" {
+        params: v2::ThreadFirstPromptParams,
+        serialization: None,
+        response: v2::ThreadFirstPromptResponse,
+    },
     #[experimental("thread/latestReply")]
     ThreadLatestReply => "thread/latestReply" {
         params: v2::ThreadLatestReplyParams,

@@ -577,6 +577,7 @@ pub(super) async fn list(
             .iter_mut()
             .filter(|chat| chat.storage == "attached" && chat.name.is_none())
             .map(|chat| (chat.id, &mut chat.preview)),
+        side::matching_build(&info),
     )
     .await;
     Ok(Page {
