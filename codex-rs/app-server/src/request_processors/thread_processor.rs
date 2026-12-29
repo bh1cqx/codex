@@ -3703,16 +3703,6 @@ impl ThreadRequestProcessor {
             ancestor_thread_id,
             attached_to_thread_id,
         } = params;
-        let (label, search_term) = if matches!(delivery, ThreadListDelivery::ByLabel) {
-            let label = search_term
-                .filter(|label| !label.trim().is_empty())
-                .ok_or_else(|| {
-                    invalid_params("thread/list/byLabel requires a nonempty searchTerm")
-                })?;
-            (Some(label), None)
-        } else {
-            (None, search_term)
-        };
         let included_thread_ids = included_thread_ids
             .map(|ids| parse_thread_list_ids(ids, "included"))
             .transpose()?;
@@ -3757,6 +3747,16 @@ impl ThreadRequestProcessor {
                 "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
             ));
         }
+        let (label, search_term) = if matches!(delivery, ThreadListDelivery::ByLabel) {
+            let label = search_term
+                .filter(|label| !label.trim().is_empty())
+                .ok_or_else(|| {
+                    invalid_params("thread/list/byLabel requires a nonempty searchTerm")
+                })?;
+            (Some(label), None)
+        } else {
+            (None, search_term)
+        };
         let relation_filter = match (parent_thread_id, ancestor_thread_id, attached_to_thread_id) {
             (Some(_), Some(_), None) => {
                 return Err(invalid_request(
@@ -3882,37 +3882,35 @@ impl ThreadRequestProcessor {
                 saved_ids_page(ids, next_cursor, model_provider_filter_applied, false),
             )));
         }
-        let (stored_threads, next_cursor) = if let Some(label) = label.as_deref() {
-            self.list_threads_common(
-                page_size.clamp(1, ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize),
-                cursor,
-                store_sort_key,
-                sort_direction,
-                &filters,
-                |thread| {
-                    let name = thread
-                        .name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    (name.unwrap_or_else(|| thread.preview.trim()) == label).then_some(thread)
-                },
-            )
-            .await?
+        let maximum = if label.is_some() {
+            ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize
         } else {
-            self.list_threads_common(
-                page_size.clamp(1, THREAD_LIST_MAX_LIMIT),
+            THREAD_LIST_MAX_LIMIT
+        };
+        let (mut stored_threads, next_cursor) = self
+            .list_threads_common(
+                page_size.clamp(1, maximum),
                 cursor,
                 store_sort_key,
                 sort_direction,
                 &filters,
                 Some,
             )
-            .await?
-        };
+            .await?;
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
+        if let Some(label) = label.as_deref() {
+            stored_threads.retain(|thread| {
+                thread
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| thread.preview.trim())
+                    == label
+            });
+        }
         let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
             && !stored_threads.is_empty())
         .then(|| {

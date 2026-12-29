@@ -203,7 +203,8 @@ attached threads.
 
 `thread/list/byLabel` accepts the same list parameters and requires a nonempty
 `searchTerm`. It matches the displayed name exactly, or the preview for an
-unnamed thread. Follow `nextCursor` even when a page has no matches.
+unnamed thread. Both cursors refer to the underlying catalog page. Follow
+`nextCursor` even when a page has no matches.
 
 Use `thread/list/savedCount` or `thread/search/savedCount` with the same filters
 and starting cursor to receive a single `{"count": N}` response. The count includes

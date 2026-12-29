@@ -1070,6 +1070,31 @@ async fn thread_list_respects_search_term_filter() -> Result<()> {
         assert_eq!(ids, expected_ids);
     }
 
+    let list = json!({"sourceKinds": ["cli"], "sortKey": "created_at", "limit": 1});
+    let request_id = mcp
+        .send_raw_request("thread/list", Some(list.clone()))
+        .await?;
+    let first: ThreadListResponse = mcp.read_response(request_id).await?;
+    assert_eq!(first.data[0].id, newer_match);
+    let mut exact = list;
+    exact["searchTerm"] = json!("no hit here");
+    exact["includeAttachedThreads"] = json!(true);
+    for matched in [false, true] {
+        let request_id = mcp
+            .send_raw_request("thread/list/byLabel", Some(exact.clone()))
+            .await?;
+        let page: ThreadListResponse = mcp.read_response(request_id).await?;
+        if matched {
+            assert_eq!(page.data.len(), 1);
+            assert_eq!(page.data[0].id, non_match);
+        } else {
+            assert!(page.data.is_empty());
+            assert!(page.backwards_cursor.is_some());
+            assert_eq!(page.backwards_cursor, first.backwards_cursor);
+            assert_eq!(page.next_cursor, first.next_cursor);
+            exact["cursor"] = json!(page.next_cursor.context("remaining catalog")?);
+        }
+    }
     Ok(())
 }
 
