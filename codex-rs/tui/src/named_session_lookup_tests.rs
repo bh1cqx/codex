@@ -271,45 +271,33 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         ),
         ThreadParamsMode::Embedded,
     );
-    let compact = LabelVerification::ReadMetadata;
-    let by_uuid = super::read_saved(
+    let by_uuid = super::read_saved_session(
         &mut server,
         config.codex_home.as_path(),
         &preview_id.to_string(),
-        compact,
     )
     .await?;
     assert_eq!(by_uuid.id, preview_id.to_string());
     assert!(by_uuid.preview.is_empty());
-    let by_preview = super::read_saved(
-        &mut server,
-        config.codex_home.as_path(),
-        "preview text",
-        compact,
-    )
-    .await?;
+    let by_preview =
+        super::read_saved_session(&mut server, config.codex_home.as_path(), "preview text").await?;
     assert_eq!(by_preview.id, preview_id.to_string());
     assert_eq!(super::display_label(&by_preview), "preview text");
-    let by_name = super::lookup_saved_label_with(
+    let by_name = super::lookup_saved_label(
         &mut server,
         config.codex_home.as_path(),
         "saved-session",
         &[SessionCollection::Active],
         Some(vec![config.model_provider_id.clone()]),
-        compact,
     )
     .await?
     .expect("named thread");
     assert_eq!(by_name.id, named_id.to_string());
     assert!(by_name.preview.is_empty());
-    let ambiguous = super::read_saved(
-        &mut server,
-        config.codex_home.as_path(),
-        "saved-session",
-        compact,
-    )
-    .await
-    .unwrap_err();
+    let ambiguous =
+        super::read_saved_session(&mut server, config.codex_home.as_path(), "saved-session")
+            .await
+            .unwrap_err();
     assert!(
         ambiguous
             .downcast_ref::<super::AmbiguousSessionName>()
@@ -562,8 +550,8 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
                 let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected a request")
                 };
-                let ClientRequest::ThreadList { params, .. } = *rpc else {
-                    panic!("expected a listing")
+                let ClientRequest::ThreadListLabelMetadata { params, .. } = *rpc else {
+                    panic!("expected a compact label lookup")
                 };
                 assert_eq!(params.model_providers, (!queue).then(Vec::new));
                 let kinds = params.source_kinds.unwrap();
@@ -635,7 +623,10 @@ async fn named_session_rejects_nonadvancing_catalog_pages() -> color_eyre::Resul
                 let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected thread/list")
                 };
-                assert!(matches!(*rpc, ClientRequest::ThreadList { .. }));
+                assert!(matches!(
+                    *rpc,
+                    ClientRequest::ThreadListLabelMetadata { .. }
+                ));
                 command
                     .response
                     .send(Ok(Ok(json!({"data": [], "nextCursor": cursor}))))

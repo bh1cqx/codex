@@ -10,11 +10,9 @@ use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
-use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
-use crate::session_archive_commands::SessionCommand;
-use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_list_command::compact_method_unavailable;
+use crate::session_turn_command::open_saved_turns;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
@@ -33,7 +31,6 @@ use codex_app_server_protocol::ThreadSearchTextRange;
 use codex_app_server_protocol::Turn;
 use codex_protocol::ThreadId;
 use codex_thread_store::LiteralMatcher;
-use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::bail;
@@ -174,12 +171,7 @@ async fn open_search(
         filter.turn_id.is_none_or(|id| !id.trim().is_empty()),
         "Provide a non-empty turn ID."
     );
-    let home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let mut server =
-        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
-            .await?;
-    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
-    Ok((server, thread))
+    open_saved_turns(target, options).await
 }
 
 pub(super) async fn nth_occurrence(

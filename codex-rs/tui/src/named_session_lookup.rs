@@ -65,38 +65,23 @@ pub(super) fn display_label(thread: &Thread) -> &str {
         .unwrap_or_else(|| thread.preview.trim())
 }
 
+/// Read verified saved-session metadata for history commands.
 pub(super) async fn read_saved_session(
     app_server: &mut AppServerSession,
     codex_home: &Path,
     target: &str,
 ) -> Result<Thread> {
-    read_saved(
-        app_server,
-        codex_home,
-        target,
-        LabelVerification::ReadThread,
-    )
-    .await
-}
-
-pub(super) async fn read_saved(
-    app_server: &mut AppServerSession,
-    codex_home: &Path,
-    target: &str,
-    verification: LabelVerification,
-) -> Result<Thread> {
     let metadata = if let Ok(id) = ThreadId::from_string(target) {
-        read_verified(app_server, id, verification, None)
+        read_verified(app_server, id, LabelVerification::ReadMetadata, None)
             .await
             .map_err(|error| eyre!("Could not read saved session '{target}': {error:#}"))?
     } else {
-        lookup_saved_label_with(
+        lookup_saved_label(
             app_server,
             codex_home,
             target,
             &[SessionCollection::Active, SessionCollection::Archived],
             Some(Vec::new()),
-            verification,
         )
         .await?
         .ok_or_else(|| eyre!("No active or archived session found matching '{target}'."))?
@@ -116,25 +101,6 @@ pub(super) async fn lookup_saved_label(
     collections: &[SessionCollection],
     model_providers: Option<Vec<String>>,
 ) -> Result<Option<Thread>> {
-    lookup_saved_label_with(
-        app_server,
-        codex_home,
-        target,
-        collections,
-        model_providers,
-        LabelVerification::ReadThread,
-    )
-    .await
-}
-
-async fn lookup_saved_label_with(
-    app_server: &mut AppServerSession,
-    codex_home: &Path,
-    target: &str,
-    collections: &[SessionCollection],
-    model_providers: Option<Vec<String>>,
-    verification: LabelVerification,
-) -> Result<Option<Thread>> {
     let mut find = async |sources: &[Vec<ThreadSourceKind>]| {
         lookup(
             app_server,
@@ -143,7 +109,7 @@ async fn lookup_saved_label_with(
             collections,
             sources,
             model_providers.clone(),
-            verification,
+            LabelVerification::ReadMetadata,
         )
         .await
     };
