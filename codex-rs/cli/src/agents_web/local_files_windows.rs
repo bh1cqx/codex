@@ -1,18 +1,12 @@
 use super::*;
-use std::fs::OpenOptions;
+use codex_utils_path::windows_private::pin_directory_ancestors;
+use codex_utils_path::windows_private::pin_disk_path as pin;
 use std::os::windows::fs::MetadataExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Component;
 use std::path::Prefix;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
-use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
-use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK;
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-use windows_sys::Win32::Storage::FileSystem::GetFileType;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_CDROM;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_RAMDISK;
@@ -60,21 +54,6 @@ fn local_disk(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(in crate::agents_web) fn pin(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    // SAFETY: the File owns a live handle for this call.
-    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
-        || file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
-        return Err(unsupported());
-    }
-    Ok(file)
-}
-
 pub(super) fn open(path: &Path, regular_file: bool) -> io::Result<File> {
     if regular_file {
         return Err(unsupported());
@@ -93,11 +72,6 @@ fn directory_path(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     Ok((canonical, locks))
 }
 
-pub(in crate::agents_web) fn pin_directory_ancestors(path: &Path) -> io::Result<Vec<File>> {
-    let mut parents = path.ancestors().collect::<Vec<_>>();
-    parents.reverse();
-    parents.into_iter().map(pin).collect()
-}
 fn kind(m: &Metadata) -> &'static str {
     if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         "symlink"

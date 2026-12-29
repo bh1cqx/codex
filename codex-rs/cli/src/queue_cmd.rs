@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::Arg;
@@ -40,7 +41,7 @@ pub(crate) struct QueueCommand {
         long,
         value_name = "TEXT",
         value_parser = NonEmptyStringValueParser::new(),
-        required_unless_present_any = ["message_stdin", "list"],
+        required_unless_present_any = ["message_stdin", "attachments", "list"],
         conflicts_with = "message_stdin"
     )]
     message: Option<String>,
@@ -48,6 +49,10 @@ pub(crate) struct QueueCommand {
     /// Read the message as UTF-8 from standard input, preserving whitespace and line breaks.
     #[arg(long)]
     message_stdin: bool,
+
+    /// Attach a local regular file as a path on the session host. Repeat to attach several.
+    #[arg(long = "attach", value_name = "FILE", conflicts_with = "list")]
+    attachments: Vec<PathBuf>,
 
     /// List pending messages in queue order without starting or resuming the session.
     #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
@@ -78,13 +83,16 @@ pub(crate) struct QueueCommand {
     pub(crate) config_overrides: SessionArchiveConfigOverrides,
 }
 
-fn read_queue_message(stdin: impl Read) -> anyhow::Result<String> {
+fn read_queue_message(stdin: impl Read, allow_empty: bool) -> anyhow::Result<String> {
     let mut text = String::new();
     stdin
         .take((4 * MAX_USER_INPUT_TEXT_CHARS + 1) as u64)
         .read_to_string(&mut text)
         .context("Could not read the queued message from standard input as UTF-8")?;
-    anyhow::ensure!(!text.is_empty(), "Standard input contained no message.");
+    anyhow::ensure!(
+        allow_empty || !text.is_empty(),
+        "Standard input contained no message."
+    );
     anyhow::ensure!(
         text.len() <= MAX_USER_INPUT_TEXT_CHARS
             || text.chars().count() <= MAX_USER_INPUT_TEXT_CHARS,
@@ -174,7 +182,8 @@ pub(crate) async fn run_queue_command(
     let QueueCommand {
         thread,
         message,
-        message_stdin: _,
+        message_stdin,
+        attachments,
         list,
         id,
         json,
@@ -235,13 +244,16 @@ pub(crate) async fn run_queue_command(
         };
         return Ok(finish_output(result.and_then(|()| out.flush()))?);
     }
-    let message = match message {
-        Some(message) => message,
-        None => read_queue_message(std::io::stdin().lock())?,
+    let message = if message_stdin {
+        let text = read_queue_message(std::io::stdin().lock(), !attachments.is_empty())?;
+        (!text.is_empty()).then_some(text)
+    } else {
+        message
     };
-    let output = codex_tui::run_session_queue_command_with_receipt(
+    let output = codex_tui::run_session_queue_command_with_files(
         thread,
         message,
+        &attachments,
         client_message_id,
         resume,
         options,

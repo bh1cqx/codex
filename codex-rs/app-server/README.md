@@ -249,6 +249,13 @@ When graceful shutdown rejects new work, app-server returns JSON-RPC error
 `-32600` with `data: {"reason":"serverShuttingDown"}`. Clients can use the
 reason to distinguish shutdown from other invalid requests.
 
+Experimental `thread/queue/uploadFile` stores one attachment for a queueable thread.
+Pass `threadId`, a single filename in `name`, and up to 12 MiB of original bytes
+encoded in `dataBase64`. The response contains the daemon’s absolute `path`.
+Submit it through `thread/queue/add` as a text input containing `Attached file `
+followed by the JSON-quoted path. Repeating an upload with the same thread,
+name and bytes returns the same path.
+
 For pending prompts, experimental `thread/queue/listText` accepts the same
 parameters and cursors as `thread/queue/list`. Each row contains its submission
 ID and one display string per input part. Images and audio appear as `[Image]`

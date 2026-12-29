@@ -1159,6 +1159,28 @@ pub struct ThreadQueueAddResponse {
     pub queued_submission: QueuedSubmission,
 }
 
+/// Store one file on the selected thread's host before queuing its path.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadQueueUploadFileParams {
+    pub thread_id: String,
+    pub name: String,
+    pub data_base64: String,
+}
+
+impl ThreadQueueUploadFileParams {
+    pub const MAX_FILE_BYTES: usize = 12 * 1024 * 1024;
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadQueueUploadFileResponse {
+    /// Absolute path on the app-server host, using that host's path syntax.
+    pub path: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

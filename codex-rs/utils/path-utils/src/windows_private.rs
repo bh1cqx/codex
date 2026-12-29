@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsHandle;
 use std::os::windows::io::AsRawHandle;
@@ -51,7 +52,9 @@ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
+use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_DISK;
 use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+use windows_sys::Win32::Storage::FileSystem::GetFileType;
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -327,4 +330,30 @@ fn token_user(token: BorrowedHandle<'_>) -> io::Result<Vec<usize>> {
         return Err(io::Error::last_os_error());
     }
     Ok(user)
+}
+
+/// Pin an ordinary disk path against renames while inspecting it.
+pub fn pin_disk_path(path: &Path) -> io::Result<File> {
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: the File owns a live handle for this call.
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
+        || file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Choose a regular file or directory on this host.",
+        ));
+    }
+    Ok(file)
+}
+
+/// Pin every directory component while accessing a file by path.
+pub fn pin_directory_ancestors(path: &Path) -> io::Result<Vec<File>> {
+    let mut parents = path.ancestors().collect::<Vec<_>>();
+    parents.reverse();
+    parents.into_iter().map(pin_disk_path).collect()
 }

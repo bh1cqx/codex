@@ -38,7 +38,10 @@ use serde::de::IgnoredAny;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use uuid::Uuid;
+
+mod file;
 
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
@@ -91,18 +94,38 @@ pub async fn run_session_queue_command_with_receipt<T>(
     options: SessionArchiveCommandOptions,
     on_queued: impl FnOnce(String) -> T,
 ) -> Result<T> {
+    run_session_queue_command_with_files(
+        target,
+        Some(message),
+        &[],
+        client_message_id,
+        resume,
+        options,
+        on_queued,
+    )
+    .await
+}
+
+pub async fn run_session_queue_command_with_files<T>(
+    target: String,
+    message: Option<String>,
+    attachments: &[PathBuf],
+    client_message_id: Option<String>,
+    resume: bool,
+    options: SessionArchiveCommandOptions,
+    on_queued: impl FnOnce(String) -> T,
+) -> Result<T> {
     let explicit_remote = options.explicit_remote_endpoint.is_some();
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
-    let supplied_id = client_message_id.is_some();
-    let client_message_id = client_message_id.unwrap_or_else(|| Uuid::now_v7().to_string());
 
     let (thread_id, response) = match run_session_queue_action_with_app_server(
         &mut app_server,
         codex_home.as_path(),
         &target,
-        &message,
-        &client_message_id,
+        message.as_deref(),
+        attachments,
+        client_message_id.as_deref(),
     )
     .await
     {
@@ -120,17 +143,6 @@ pub async fn run_session_queue_command_with_receipt<T>(
         }
         result => result?,
     };
-    if supplied_id {
-        let receipt = &response.queued_submission;
-        ensure!(
-            receipt.client_user_message_id == client_message_id,
-            "The queue receipt for thread {thread_id} has a different client message ID."
-        );
-        ensure!(
-            matches!(receipt.input.as_slice(), [UserInput::Text { text, text_elements }] if text == &message && text_elements.is_empty()),
-            "Client message ID '{client_message_id}' is already associated with different input in thread {thread_id}."
-        );
-    }
     let receipt = on_queued(format!(
         "Queued message {} for thread {thread_id}.",
         response.queued_submission.id
@@ -426,27 +438,49 @@ pub(super) async fn run_session_queue_action_with_app_server(
     app_server: &mut AppServerSession,
     codex_home: &Path,
     target: &str,
-    message: &str,
-    client_message_id: &str,
+    message: Option<&str>,
+    attachments: &[PathBuf],
+    client_message_id: Option<&str>,
 ) -> Result<(ThreadId, ThreadQueueAddResponse)> {
     let thread_id = resolve_queue_target(app_server, codex_home, target).await?;
+    let mut input = Vec::with_capacity(attachments.len() + usize::from(message.is_some()));
+    if let Some(text) = message {
+        input.push(UserInput::Text {
+            text: text.to_owned(),
+            text_elements: Vec::new(),
+        });
+    }
+    for path in attachments {
+        input.push(file::upload(app_server, thread_id, path).await?);
+    }
+    let expected_input = client_message_id.map(|key| (key, input.clone()));
     let request_id = app_server.next_request_id();
-    let response = app_server
+    let response: ThreadQueueAddResponse = app_server
         .request_handle()
         .request_typed(ClientRequest::ThreadQueueAdd {
             request_id,
             params: ThreadQueueAddParams {
                 responsesapi_client_metadata: None,
                 thread_id: thread_id.to_string(),
-                input: vec![UserInput::Text {
-                    text: message.to_string(),
-                    text_elements: Vec::new(),
-                }],
-                client_user_message_id: client_message_id.to_string(),
+                input,
+                client_user_message_id: client_message_id
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| Uuid::now_v7().to_string()),
             },
         })
         .await
         .wrap_err("failed to queue session message")?;
+    if let Some((key, expected)) = expected_input {
+        let receipt = &response.queued_submission;
+        ensure!(
+            receipt.client_user_message_id == key,
+            "The queue receipt for thread {thread_id} has a different client message ID."
+        );
+        ensure!(
+            receipt.input == expected,
+            "Client message ID '{key}' is already associated with different input in thread {thread_id}."
+        );
+    }
     Ok((thread_id, response))
 }
 

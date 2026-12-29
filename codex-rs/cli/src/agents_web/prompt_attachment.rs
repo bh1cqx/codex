@@ -4,22 +4,13 @@ use super::BrowserTab;
 use super::DaemonRpc;
 use super::catalog_membership;
 use anyhow::Context;
-use anyhow::ensure;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::Digest;
-use sha2::Sha256;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-
-#[cfg(windows)]
-#[path = "prompt_attachment_windows.rs"]
-mod platform;
 
 const SELECT: &str = "Open a session that can receive prompts before attaching a file.";
 const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -76,21 +67,7 @@ impl Upload {
         if !selected(tab, thread_id) {
             return Err(SELECT);
         }
-        if name.trim().is_empty()
-            || name.len() > 255
-            || matches!(name.as_str(), "." | "..")
-            || name.contains(['/', '\\'])
-            || name.chars().any(char::is_control)
-        {
-            return Err("Choose a file with a single filename of up to 255 bytes.");
-        }
-        #[cfg(windows)]
-        if name.ends_with(['.', ' '])
-            || name.contains(['<', '>', ':', '"', '|', '?', '*'])
-            || codex_utils_path_uri::is_windows_device_name(&name)
-        {
-            return Err("Choose a filename supported by Windows.");
-        }
+        codex_app_server::prompt_files::validate_name(&name)?;
         let home = tab
             .home
             .clone()
@@ -126,131 +103,9 @@ impl Upload {
             let bytes = STANDARD
                 .decode(self.data_base64)
                 .context("The file data is not valid base64.")?;
-            let mut hash = Sha256::new();
-            hash.update(self.thread_id.to_string());
-            hash.update(self.name.as_bytes());
-            hash.update([0]);
-            hash.update(&bytes);
-            let id = format!("prompt-{:x}", hash.finalize());
-            let home = self
-                .home
-                .canonicalize()
-                .context("The daemon's attachment directory is unavailable.")?;
-            let path = home.join("attachments").join(&id).join(&self.name);
-            ensure!(
-                path.to_str().is_some(),
-                "The attachment path is not valid UTF-8."
-            );
-            platform::store(&home, &id, &self.name, &bytes).context(
-                "Could not save the prompt file in the daemon's private attachments directory.",
-            )?;
-            Ok(path)
+            codex_app_server::prompt_files::store(&self.home, self.thread_id, &self.name, &bytes)
         })
         .await?
-    }
-}
-
-fn verify_existing(mut file: File, bytes: &[u8]) -> anyhow::Result<()> {
-    const CHANGED: &str = "The stored attachment has changed.";
-    ensure!(file.metadata()?.len() == bytes.len() as u64, CHANGED);
-    let mut buffer = [0; 8192];
-    for chunk in bytes.chunks(buffer.len()) {
-        let data = &mut buffer[..chunk.len()];
-        file.read_exact(data)?;
-        ensure!(data == chunk, CHANGED);
-    }
-    ensure!(file.read(&mut buffer[..1])? == 0, CHANGED);
-    Ok(())
-}
-
-#[cfg(unix)]
-mod platform {
-    use super::*;
-    use rustix::fs::AtFlags;
-    use rustix::fs::FileType;
-    use rustix::fs::Mode;
-    use rustix::fs::OFlags;
-    use rustix::fs::linkat;
-    use rustix::fs::mkdirat;
-    use rustix::fs::openat;
-    use rustix::fs::statat;
-    use rustix::fs::unlinkat;
-    use rustix::io::Errno;
-    use std::io::Write;
-    use std::os::unix::fs::MetadataExt;
-    use uuid::Uuid;
-
-    pub(super) fn store(home: &Path, id: &str, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        let root = super::super::goal_objective::attachments(home, true)?;
-        let metadata = root.metadata()?;
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        ensure!(
-            metadata.uid() == uid && metadata.mode() & 0o022 == 0,
-            "Untrusted attachment directory."
-        );
-        match mkdirat(&root, id, Mode::RWXU) {
-            Ok(()) | Err(Errno::EXIST) => (),
-            Err(err) => return Err(err.into()),
-        }
-        let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        let dir: File = openat(
-            &root,
-            id,
-            OFlags::RDONLY | OFlags::DIRECTORY | flags,
-            Mode::empty(),
-        )?
-        .into();
-        let metadata = dir.metadata()?;
-        ensure!(
-            metadata.uid() == uid && metadata.mode() & 0o077 == 0,
-            "Untrusted attachment directory."
-        );
-        let existing = || -> anyhow::Result<()> {
-            let file: File = openat(
-                &dir,
-                name,
-                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | flags,
-                Mode::empty(),
-            )?
-            .into();
-            let metadata = file.metadata()?;
-            ensure!(
-                metadata.is_file() && metadata.uid() == uid && metadata.mode() & 0o177 == 0,
-                "Untrusted attachment file."
-            );
-            verify_existing(file, bytes)
-        };
-        match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile => {
-                return existing();
-            }
-            Ok(_) => anyhow::bail!("Untrusted attachment file."),
-            Err(Errno::NOENT) => (),
-            Err(err) => return Err(err.into()),
-        }
-        let staging = format!(".upload-{}", Uuid::new_v4());
-        let mut file: File = openat(
-            &root,
-            &*staging,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | flags,
-            Mode::RUSR | Mode::WUSR,
-        )?
-        .into();
-        let result = (|| {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            match linkat(&root, &*staging, &dir, name, AtFlags::empty()) {
-                Ok(()) => Ok(()),
-                Err(Errno::EXIST) => existing(),
-                Err(err) => Err(err.into()),
-            }
-        })();
-        unlinkat(&root, &*staging, AtFlags::empty())?;
-        result?;
-        dir.sync_all()?;
-        root.sync_all()?;
-        Ok(())
     }
 }
 

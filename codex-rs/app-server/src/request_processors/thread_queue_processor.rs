@@ -28,6 +28,8 @@ use codex_app_server_protocol::ThreadQueueStartParams;
 use codex_app_server_protocol::ThreadQueueStartResponse;
 use codex_app_server_protocol::ThreadQueueUpdateParams;
 use codex_app_server_protocol::ThreadQueueUpdateResponse;
+use codex_app_server_protocol::ThreadQueueUploadFileParams;
+use codex_app_server_protocol::ThreadQueueUploadFileResponse;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
@@ -97,6 +99,49 @@ impl ThreadQueueRequestProcessor {
             config_manager,
             service,
         }
+    }
+
+    pub(crate) async fn upload_file(
+        &self,
+        params: ThreadQueueUploadFileParams,
+        drain: Option<&ThreadRequestProcessor>,
+    ) -> Result<ThreadQueueUploadFileResponse, JSONRPCErrorError> {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        self.service()?;
+        let (thread_id, loaded, source, _) = self.require_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(loaded.as_deref(), &source)?;
+        if let Some(drain) = drain
+            && !drain.can_recover_queued_thread(thread_id).await
+        {
+            return Err(invalid_request(
+                "cannot queue to this saved thread during restart",
+            ));
+        }
+        crate::prompt_files::validate_name(&params.name).map_err(invalid_request)?;
+        if params.data_base64.len() > ThreadQueueUploadFileParams::MAX_FILE_BYTES.div_ceil(3) * 4 {
+            return Err(invalid_request(
+                "The attachment exceeds the 12 MiB file limit.",
+            ));
+        }
+        let home = self.config_manager.codex_home().to_owned();
+        let path = tokio::task::spawn_blocking(move || {
+            let bytes = STANDARD
+                .decode(params.data_base64)
+                .map_err(|_| invalid_request("The file data is not valid base64."))?;
+            crate::prompt_files::store(&home, thread_id, &params.name, &bytes).map_err(|error| {
+                internal_error(format!("Could not store the queued attachment: {error:#}"))
+            })
+        })
+        .await
+        .map_err(|error| internal_error(error.to_string()))??;
+        Ok(ThreadQueueUploadFileResponse {
+            path: path
+                .to_str()
+                .ok_or_else(|| internal_error("The attachment path is not valid UTF-8."))?
+                .to_owned(),
+        })
     }
 
     pub(crate) async fn add(

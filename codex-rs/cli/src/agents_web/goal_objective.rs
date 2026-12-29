@@ -114,13 +114,10 @@ pub(super) fn prepare_text(home: Option<&Path>, text: &str) -> anyhow::Result<Pr
 }
 
 #[cfg(unix)]
-pub(super) use platform::attachments;
-
-#[cfg(unix)]
 mod platform {
     use super::*;
+    use codex_app_server::prompt_files::open_attachments as attachments;
     use rustix::fs::AtFlags;
-    use rustix::fs::CWD;
     use rustix::fs::Mode;
     use rustix::fs::OFlags;
     use rustix::fs::mkdirat;
@@ -131,9 +128,7 @@ mod platform {
     use std::fs::File;
     use std::io::Read;
     use std::io::Write;
-    use std::io::{self};
     use std::os::unix::fs::MetadataExt;
-    use std::path::Component;
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -143,27 +138,6 @@ mod platform {
         .union(OFlags::NONBLOCK)
         .union(OFlags::NOCTTY)
         .union(OFlags::CLOEXEC);
-
-    pub(in super::super) fn attachments(home: &Path, create: bool) -> io::Result<File> {
-        let mut components = home.components();
-        if components.next() != Some(Component::RootDir) {
-            return Err(io::Error::other(FILE_ERROR));
-        }
-        let mut dir = openat(CWD, "/", DIRECTORY, Mode::empty())?;
-        for component in components {
-            let Component::Normal(name) = component else {
-                return Err(io::Error::other(FILE_ERROR));
-            };
-            dir = openat(&dir, name, DIRECTORY, Mode::empty())?;
-        }
-        if create {
-            match mkdirat(&dir, ATTACHMENTS, Mode::RWXU) {
-                Ok(()) | Err(Errno::EXIST) => (),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(openat(dir, ATTACHMENTS, DIRECTORY, Mode::empty())?.into())
-    }
 
     pub(super) fn read(home: &Path, id: &str) -> anyhow::Result<String> {
         let root = attachments(home, false).context(FILE_ERROR)?;

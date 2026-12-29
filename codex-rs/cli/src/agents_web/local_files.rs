@@ -59,10 +59,6 @@ mod platform;
 #[cfg(windows)]
 #[path = "local_files_windows.rs"]
 mod platform;
-#[cfg(windows)]
-pub(super) use platform::pin_directory_ancestors;
-#[cfg(windows)]
-pub(super) use platform::pin as pin_disk_path;
 
 const MAX_PATH_BYTES: usize = 8192;
 const MEDIA_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;

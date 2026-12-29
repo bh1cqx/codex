@@ -575,8 +575,9 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
                 &mut server,
                 home.path(),
                 "missing name",
-                "message",
-                "stable-message-id",
+                Some("message"),
+                &[],
+                Some("stable-message-id"),
             )
             .await
             .unwrap_err();

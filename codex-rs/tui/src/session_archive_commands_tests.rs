@@ -972,8 +972,9 @@ async fn trusts_sqlite_name_over_legacy_index_for_delete() -> color_eyre::Result
         &mut app_server,
         config.codex_home.as_path(),
         "old-session",
-        "do the thing",
-        "stable-client-message-id",
+        Some("do the thing"),
+        &[],
+        Some("stable-client-message-id"),
     )
     .await
     .expect_err("stale legacy names must not select renamed threads");
@@ -1040,8 +1041,9 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
         &mut app_server,
         config.codex_home.as_path(),
         "saved-session",
-        "do the thing",
-        "stable-client-message-id",
+        Some("do the thing"),
+        &[],
+        Some("stable-client-message-id"),
     )
     .await?;
     let queued = runtime
@@ -1056,6 +1058,33 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
         response.queued_submission.client_user_message_id,
         "stable-client-message-id"
     );
+
+    let attachment = temp_dir.path().join("notes with spaces.bin");
+    std::fs::write(&attachment, b"\0\xff\n")?;
+    let files = [attachment];
+    let queue_file = async |server: &mut AppServerSession| {
+        run_session_queue_action_with_app_server(
+            server,
+            config.codex_home.as_path(),
+            "saved-session",
+            None,
+            &files,
+            Some("queue-file"),
+        )
+        .await
+    };
+    let (_, first) = queue_file(&mut app_server).await?;
+    let (_, retry) = queue_file(&mut app_server).await?;
+    assert_eq!(first.queued_submission, retry.queued_submission);
+    let [codex_app_server_protocol::UserInput::Text { text, .. }] =
+        first.queued_submission.input.as_slice()
+    else {
+        panic!("expected a single attachment path")
+    };
+    let stored: std::path::PathBuf =
+        serde_json::from_str(text.strip_prefix("Attached file ").expect("file reference"))?;
+    assert!(stored.starts_with(config.codex_home.join("attachments")));
+    assert_eq!(std::fs::read(stored)?, b"\0\xff\n");
 
     let custom_thread_id = ThreadId::new();
     let custom_source = SessionSource::Custom("atlas".to_string());
@@ -1085,8 +1114,9 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
         &mut app_server,
         config.codex_home.as_path(),
         "atlas-session",
-        "do the thing",
-        "custom-client-message-id",
+        Some("do the thing"),
+        &[],
+        Some("custom-client-message-id"),
     )
     .await?;
     assert_eq!(resolved_custom_thread_id, custom_thread_id);
@@ -1099,8 +1129,9 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
         &mut app_server,
         config.codex_home.as_path(),
         "saved-session",
-        "do the thing",
-        "duplicate-client-message-id",
+        Some("do the thing"),
+        &[],
+        Some("duplicate-client-message-id"),
     )
     .await
     .expect_err("different sources with the same label need a thread ID");

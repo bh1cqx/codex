@@ -698,6 +698,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadQueueAddResponse,
     },
+    #[experimental("thread/queue/uploadFile")]
+    ThreadQueueUploadFile => "thread/queue/uploadFile" {
+        params: v2::ThreadQueueUploadFileParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueUploadFileResponse,
+    },
     #[experimental("thread/queue/list")]
     ThreadQueueList => "thread/queue/list" {
         params: v2::ThreadQueueListParams,

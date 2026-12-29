@@ -1,9 +1,9 @@
 use super::verify_existing;
-use crate::agents_web::local_files::pin_directory_ancestors;
-use crate::agents_web::local_files::pin_disk_path;
 use anyhow::Result;
 use codex_utils_path::windows_private::create_private_file;
 use codex_utils_path::windows_private::open_private_file;
+use codex_utils_path::windows_private::pin_directory_ancestors;
+use codex_utils_path::windows_private::pin_disk_path;
 use codex_utils_path::windows_private::prepare_private_directory;
 use std::fs;
 use std::io::ErrorKind;

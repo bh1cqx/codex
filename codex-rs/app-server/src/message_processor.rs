@@ -1176,6 +1176,7 @@ impl MessageProcessor {
 
         let (turn_admission, recheck_turn_admission) = match &codex_request {
             ClientRequest::ThreadQueueAdd { .. }
+            | ClientRequest::ThreadQueueUploadFile { .. }
             | ClientRequest::ThreadQueueUpdate { .. }
             | ClientRequest::ThreadQueueDelete { .. }
             | ClientRequest::ThreadQueueReorder { .. } => {
@@ -1689,6 +1690,16 @@ impl MessageProcessor {
             ClientRequest::ThreadQueueAdd { params, .. } => self
                 .thread_queue_processor
                 .add(
+                    params,
+                    self.turn_admission
+                        .recovering_queues()
+                        .then_some(&self.thread_processor),
+                )
+                .await
+                .map(|response| Some(response.into())),
+            ClientRequest::ThreadQueueUploadFile { params, .. } => self
+                .thread_queue_processor
+                .upload_file(
                     params,
                     self.turn_admission
                         .recovering_queues()
