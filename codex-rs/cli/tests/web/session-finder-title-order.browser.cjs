@@ -70,6 +70,9 @@ async function check(browser, phone) {
     await expect(detail(other)).toHaveText("Directory · /projects/invoice");
     await expect(detail(other).locator("mark")).toHaveText("invoice");
     await expect(detail(other)).toHaveAttribute("title", other.cwd);
+    await expect(title(other)).toHaveAttribute("title", other.name);
+    await expect(title(other)).toHaveCSS("font-size", "16px");
+    await expect(title(other)).toHaveCSS("font-weight", "700");
     await expect(finder.getByRole("button", { name: "Find matches in Quarterly budget" }))
       .toHaveAttribute("aria-description", `<cwd>${other.cwd}</cwd> <shell>zsh</shell>`);
     assert.deepEqual(calls, [["iNvoiCe", "recency_at", undefined]]);
@@ -81,6 +84,7 @@ async function check(browser, phone) {
       try {
         const action = result.locator(".find-in-result");
         await action.scrollIntoViewIfNeeded();
+        await expect(title(other)).toHaveCSS("font-size", "26px");
         await expect.poll(() => result.evaluate((row) => {
           const area = row.closest("#navigator-list").getBoundingClientRect();
           return [row.querySelector(".pill"), row.querySelector("time")].every((label) => {
@@ -167,8 +171,9 @@ async function check(browser, phone) {
     await field.fill("iNvoiCe");
     await order(exact, contains, prefix, older, other);
     const longTitle = "A long statement with repeated project details ".repeat(5) +
-      "invoice closing notes";
+      "\ninvoice closing notes";
     rename(contains, longTitle);
+    await order(exact, prefix, older, contains, other);
     await expect(title(contains)).toHaveText(longTitle);
     await expect(title(contains)).toHaveAttribute("title", longTitle);
     await expect.poll(() => title(contains).evaluate((node, text) => {

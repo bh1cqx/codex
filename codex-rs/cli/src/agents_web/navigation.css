@@ -393,6 +393,15 @@
   font-size: var(--other-font-size, 13px);
   font-weight: 590;
 }
+.navigator-option .finder-session-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: calc(var(--other-font-size, 14px) + 2px);
+  font-weight: 700;
+}
 .group-option > .group-waiting {
   pointer-events: none;
   font-size: var(--other-font-size, 12px);

@@ -1296,8 +1296,10 @@ export function installSessionFinder({
       const title = document.createElement("strong");
       title.dir = "auto";
       if (row.timeInTitle) title.className = "outline-clock";
+      const sessionTitle = mode === "sessions" || mode === "project" || archived;
+      if (sessionTitle) title.className = "finder-session-title";
+      if (sessionTitle || row.titleMatch) title.title = row.title;
       if (row.titleMatch) {
-        title.title = row.title;
         if (sessions) appendFinderMatch(title, row.titleMatch.parts);
         else appendSavedExcerpt(title, row.title, row.titleMatch);
       } else if (row.range) {
@@ -2103,7 +2105,7 @@ export function installSessionFinder({
       row.timestamp = row.sideChat ? sessionTime(row.sideChat.updatedAt) : sessionTimestamp(row.thread, sort === "created");
       row.titlePriority = 0;
       if (sort === "relevance" && term) {
-        const title = row.title.trim().split(/\r?\n/, 1)[0].toLowerCase();
+        const title = row.title.trim().toLowerCase();
         if (title === term) row.titlePriority = 3;
         else if (title.startsWith(term)) row.titlePriority = 2;
         else if (title.includes(term)) row.titlePriority = 1;
