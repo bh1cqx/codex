@@ -51,16 +51,24 @@ impl HistoryOutputOptions {
 
 // Keep stdout empty until the last page succeeds.
 #[derive(Default)]
-struct JsonRows {
+pub(super) struct JsonRows {
     bytes: Vec<u8>,
     prefix: Option<(File, u64)>,
     memory_only: bool,
 }
 
 impl JsonRows {
-    fn push(&mut self, index: usize, row: &impl Serialize) -> io::Result<()> {
-        self.bytes.push(if index == 1 { b'[' } else { b',' });
-        serde_json::to_writer(&mut self.bytes, row)?;
+    pub(super) fn push(
+        &mut self,
+        row: &(impl Serialize + ?Sized),
+        formatter: impl serde_json::ser::Formatter,
+    ) -> io::Result<()> {
+        let first = self.bytes.is_empty() && self.prefix.is_none();
+        self.bytes.push(if first { b'[' } else { b',' });
+        row.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut self.bytes,
+            formatter,
+        ))?;
         if self.memory_only || self.bytes.len() < 1024 * 1024 {
             return Ok(());
         }
@@ -87,8 +95,10 @@ impl JsonRows {
         Ok(())
     }
 
-    fn finish(mut self, mut out: impl Write, empty: bool) -> io::Result<()> {
-        self.bytes.extend_from_slice(if empty { b"[]\n" } else { b"]\n" });
+    pub(super) fn finish(mut self, mut out: impl Write) -> io::Result<()> {
+        let empty = self.bytes.is_empty() && self.prefix.is_none();
+        self.bytes
+            .extend_from_slice(if empty { b"[]\n" } else { b"]\n" });
         if let Some((mut file, _)) = self.prefix {
             file.rewind()?;
             io::copy(&mut file, &mut out)?;
@@ -122,7 +132,7 @@ impl HistoryOutput {
         let result = if self.options.count {
             Ok(())
         } else if self.options.json {
-            self.json.push(self.count, &row)?;
+            self.json.push(&row, serde_json::ser::CompactFormatter)?;
             Ok(())
         } else if self.options.jsonl {
             write_json_line(io::stdout().lock(), &row)
@@ -141,7 +151,7 @@ impl HistoryOutput {
             return write_count(self.count as u64);
         }
         let result = if self.options.json {
-            self.json.finish(io::stdout().lock(), self.count == 0)
+            self.json.finish(io::stdout().lock())
         } else if self.count == 0 && !self.options.jsonl {
             writeln!(io::stdout().lock(), "{empty_message}")
         } else {
@@ -184,12 +194,12 @@ mod tests {
     fn json_history_keeps_escaped_rows_in_order_across_spills() {
         let mut json = JsonRows::default();
         let rows = ["before", &"雪\n\"".repeat(260_000), "after"];
-        for (i, row) in rows.iter().enumerate() {
-            json.push(i + 1, row).unwrap();
+        for row in rows {
+            json.push(row, serde_json::ser::CompactFormatter).unwrap();
         }
         assert!(json.prefix.is_some());
         let mut actual = Vec::new();
-        json.finish(&mut actual, false).unwrap();
+        json.finish(&mut actual).unwrap();
         let mut expected = serde_json::to_vec(&rows).unwrap();
         expected.push(b'\n');
         assert_eq!(actual, expected);

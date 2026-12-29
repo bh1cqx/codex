@@ -3,6 +3,7 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::JsonRows;
 use crate::history_output::finish_output;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
@@ -190,10 +191,10 @@ pub(super) async fn run(
         return Ok(write_count(count)?);
     }
     if list.ids {
-        let mut array = Vec::new();
+        let mut array = JsonRows::default();
         codex_tui::visit_filtered_saved_turn_ids(target, direction, filter, limit, options, |id| {
             if list.output.json {
-                array.push(id.to_owned());
+                array.push(id, IdJsonFormatter)?;
                 return Ok(ControlFlow::Continue(()));
             }
             stream_result(write_turn_id(io::stdout().lock(), id, list.output.jsonl))
@@ -201,7 +202,7 @@ pub(super) async fn run(
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         if list.output.json {
-            finish_output(write_turn_ids_json(io::stdout().lock(), &array))?;
+            finish_output(array.finish(io::stdout().lock()))?;
         }
         return Ok(());
     }
@@ -396,9 +397,16 @@ mod tests {
             .map(serde_json::from_str)
             .collect::<Result<_, _>>()?;
         assert_eq!(decoded, ids);
-        let mut array = Vec::new();
-        write_turn_ids_json(&mut array, &ids)?;
-        assert_eq!(serde_json::from_slice::<Vec<String>>(&array)?, ids);
+        let mut array = JsonRows::default();
+        for id in ids {
+            array.push(id, IdJsonFormatter)?;
+        }
+        let mut output = Vec::new();
+        array.finish(&mut output)?;
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("[{}]\n", lines.lines().collect::<Vec<_>>().join(","))
+        );
         Ok(())
     }
 
