@@ -339,7 +339,7 @@ Choose **Open at first unread** from a session’s menu to resume at the first u
 
 Choose the magnifying glass beside the turn’s link button to **Search this turn** for visible prompts and replies. The author filter and **More matches** stay within the selected turn. In either message search, **Match case** uses the capitalization you entered and **Whole words** excludes matches inside a larger word. Older daemons can apply these options to loaded messages.
 
-When an unnamed session starts with uploaded files and no message text, its title lists the filenames in submission order. The turn outline also shows uploaded files by name. You can search for a filename or its saved path.
+When an unnamed session starts with uploaded files and no message text, both the web session list and `ccx sessions` show the filenames in order. Open a file from its path in the saved web conversation. The turn outline shows filenames and lets you search for the saved path.
 
 In **Turn outline**, choose an **Outcome** to show failed, interrupted, completed or in-progress turns. **Count outcomes** shows a snapshot of all four totals across the saved conversation. On an older daemon, while offline, or in a temporary conversation, it counts the loaded turns and labels them **Loaded turns**. Use **Refresh counts** to count again. Use **Find earlier turns** to continue through older history. You can combine the outcome with prompt text or a displayed date. Opening a result and returning to the outline restores the outcome and search text.
 
