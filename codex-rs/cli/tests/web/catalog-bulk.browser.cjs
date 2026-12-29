@@ -661,6 +661,12 @@ async function copyDirectory(browser, mobile) {
     const use = (el) => (mobile ? el.tap() : el.press("Enter"));
     if (mobile) await use(p.locator("#back"));
     await row(p, a).locator(".draft-marker").waitFor();
+    if (mobile) {
+      const name = (id) => row(p, id).locator(".row-title > bdi");
+      const short = await name(c).boundingBox();
+      const long = await name(b).boundingBox();
+      assert(Math.abs(long.height - 2 * short.height) <= 1, "Long titles use two lines on phones");
+    }
     const open = async (id) => {
       if (mobile) await entry(p, id).locator(".row-more").tap();
       else await row(p, id).click({ button: "right" });

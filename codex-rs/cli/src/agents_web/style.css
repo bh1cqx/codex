@@ -1951,6 +1951,7 @@ kbd {
 }
 .unread-dot {
   display: inline-block;
+  flex: none;
   inline-size: 7px;
   block-size: 7px;
   margin-inline-end: 6px;
@@ -5215,6 +5216,17 @@ approval-command[data-wrap] code {
   }
   #session-list .row-title {
     grid-area: 1 / 1 / 2 / -1;
+    display: flex;
+    align-items: center;
+  }
+  #session-list .row-title > bdi {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    min-width: 0;
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   #session-list .row-project {
     grid-area: 2 / 2;
@@ -5265,22 +5277,11 @@ approval-command[data-wrap] code {
     }
     & .row-title {
       order: -2;
-      display: flex;
-      align-items: center;
       gap: 4px;
       flex-basis: 100%;
       min-height: var(--row-pin-size);
       margin-inline: var(--row-pin-size);
       margin-inline-end: calc(var(--row-pin-size) + var(--row-terminal-space, 0px));
-    }
-    & .row-title > bdi {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      min-width: 0;
-      overflow: hidden;
-      white-space: normal;
-      overflow-wrap: anywhere;
     }
     & .row-checkout,
     & .row-labels > .row-project,
