@@ -381,8 +381,10 @@ async function verifyFileUploads(browser) {
     await page.getByRole("button", { name: "Attach files" }).waitFor();
     assert.equal(await picker.getAttribute("accept"), null);
     const oversized = { name: "Large archive.zip", mimeType: "application/zip", buffer: Buffer.alloc(12 * 1024 * 1024) };
-    await picker.setInputFiles([oversized, word]);
+    const almost = { ...oversized, name: 'Résumé "appendix".zip', buffer: oversized.buffer.subarray(48) };
+    await picker.setInputFiles([oversized, word, almost]);
     await page.locator("#notice").getByText(/Large archive\.zip/).waitFor();
+    assert((await page.locator("#notice").textContent()).includes(almost.name));
     await attachments.getByText(name, { exact: true }).waitFor({ timeout: 3000 });
     assert.deepEqual(await attachments.locator(".attachment-name").allTextContents(), [name]);
     await picker.setInputFiles(oversized);

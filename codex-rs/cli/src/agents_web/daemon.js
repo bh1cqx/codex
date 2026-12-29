@@ -19,7 +19,21 @@ import {
 // The managed Unix-socket WebSocket accepts 16 MiB per unfragmented request.
 export const MAX_WEB_FRAME_BYTES = 16 * 1024 * 1024;
 export const PROMPT_FILE_URL = "data:application/octet-stream;base64,";
+const promptUploadMethod = "web/promptAttachment/upload";
+const longestWebRequestId = "web-" + Number.MAX_SAFE_INTEGER;
 const attachedFilePrefix = "Attached file ";
+
+export function promptUploadFits(threadId, file) {
+  const dataBytes = 4 * Math.ceil(file.size / 3);
+  if (dataBytes >= MAX_WEB_FRAME_BYTES) return false;
+  // The request ID can grow between selection and Send.
+  const params = { threadId, name: file.name, dataBase64: "" };
+  const envelope = JSON.stringify({ id: longestWebRequestId, method: promptUploadMethod, params });
+  // Each UTF-16 code unit takes at most three UTF-8 bytes.
+  if (dataBytes + 3 * envelope.length <= MAX_WEB_FRAME_BYTES) return true;
+  return dataBytes + new TextEncoder().encode(envelope).byteLength <= MAX_WEB_FRAME_BYTES;
+}
+
 // Browser-only ordering stays out of tool payloads displayed as JSON.
 export const activityOrder = Symbol("activity order");
 export const reasoningPreview = Symbol("latest reasoning part");
@@ -3166,10 +3180,10 @@ export function createAgentClient({
         if (adoptId !== undefined) return;
         const message = JSON.stringify({ id, method, params });
         if (
-          (Array.isArray(params?.input) || method === "web/queue/edit" || method === "web/promptAttachment/upload") &&
+          (Array.isArray(params?.input) || method === "web/queue/edit" || method === promptUploadMethod) &&
           new Blob([message]).size > MAX_WEB_FRAME_BYTES
         ) {
-          throw new Error(method === "web/promptAttachment/upload"
+          throw new Error(method === promptUploadMethod
             ? `“${params.name}” exceeds the 16 MiB encoded upload limit. Choose a smaller file.`
             : "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.");
         }
@@ -13733,7 +13747,7 @@ export function createAgentClient({
       const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
       checkDelivery();
       if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
-      const { path } = await request("web/promptAttachment/upload", {
+      const { path } = await request(promptUploadMethod, {
         threadId, name: part.name, dataBase64: url.slice(PROMPT_FILE_URL.length),
       });
       checkDelivery();

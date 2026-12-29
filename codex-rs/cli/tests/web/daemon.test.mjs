@@ -10,6 +10,8 @@ import {
   continuedOutputIndex,
   catalogOperationLabel,
   createAgentClient,
+  MAX_WEB_FRAME_BYTES,
+  promptUploadFits,
   earlyStreamClose,
   exactSessionId,
   editPluginBindings,
@@ -6853,6 +6855,16 @@ test("delivers native image inputs for new turns, steering, and queued follow-up
     /16 MiB encoded message/,
   );
   assert.equal(peer.messages.length, count);
+});
+
+test("fits file uploads using the UTF-8 bytes of the JSON envelope", () => {
+  for (const name of ["note", 'Résumé "集".docx', "📄".repeat(40)]) {
+    const params = { threadId: sideParent, name, dataBase64: "" };
+    const envelope = JSON.stringify({ id: "web-" + Number.MAX_SAFE_INTEGER, method: "web/promptAttachment/upload", params });
+    const max = 3 * Math.floor((MAX_WEB_FRAME_BYTES - Buffer.byteLength(envelope)) / 4);
+    assert(promptUploadFits(sideParent, { name, size: max }));
+    assert(!promptUploadFits(sideParent, { name, size: max + 1 }));
+  }
 });
 
 test("uploads prompt files on the selected thread and delivers their paths", async t => {

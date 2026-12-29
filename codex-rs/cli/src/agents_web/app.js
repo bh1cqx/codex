@@ -5,6 +5,7 @@ import { activateOnEnterRelease, installWorkspaceTerminal } from "./terminal-pan
 import {
   activityOrder,
   PROMPT_FILE_URL,
+  promptUploadFits,
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
@@ -18441,7 +18442,7 @@ function addFiles(files, replacementId) {
     replacementId &&
     old.find((file) => file.id === replacementId && file.missingInput);
   if (replacementId && !replacement) return;
-  const oversized = files.filter((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
+  const oversized = files.filter((file) => !promptUploadFits(id, file));
   if (oversized.length) {
     const rejected = new Set(oversized);
     files = files.filter((file) => !rejected.has(file));
