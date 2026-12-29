@@ -426,13 +426,9 @@ macro_rules! client_request_definitions {
             )*
         ];
         #[cfg(test)]
-        pub(crate) const CLIENT_METHOD_PARAM_TYPES: &[&str] = &[
-            $(stringify!($params),)*
-        ];
-        #[cfg(test)]
-        pub(crate) const EXPERIMENTAL_CLIENT_METHOD_RESPONSE_TYPES: &[&str] = &[
+        pub(crate) const CLIENT_METHOD_TYPES: &[[&str; 2]] = &[
             $(
-                experimental_type_entry!($(#[experimental($reason)])? $response $(, $stable_schema)?),
+                [stringify!($params), [$(stringify!($stable_schema),)? stringify!($response)][0]],
             )*
         ];
 

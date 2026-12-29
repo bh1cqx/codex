@@ -14,8 +14,7 @@ use crate::export_server_notification_schemas;
 use crate::export_server_param_schemas;
 use crate::export_server_response_schemas;
 use crate::export_server_responses;
-use crate::protocol::common::CLIENT_METHOD_PARAM_TYPES;
-use crate::protocol::common::EXPERIMENTAL_CLIENT_METHOD_RESPONSE_TYPES;
+use crate::protocol::common::CLIENT_METHOD_TYPES;
 use crate::protocol::common::EXPERIMENTAL_CLIENT_METHODS;
 use crate::protocol::common::EXPERIMENTAL_SERVER_METHOD_PARAM_TYPES;
 use crate::protocol::common::EXPERIMENTAL_SERVER_METHOD_RESPONSE_TYPES;
@@ -55,6 +54,7 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "GuardianAssessmentOutcome",
     "GuardianRootEvidenceMessage",
     "GuardianRootEvidence",
+    "QueuedSubmissionText",
     "RemoteControlClient",
     "RemoteControlClientsListOrder",
     "SavedReplyPreview",
@@ -621,24 +621,20 @@ fn filter_experimental_json_files(out_dir: &Path) -> Result<()> {
 
 fn experimental_method_types() -> HashSet<String> {
     let mut type_names = HashSet::new();
-    let mut stable_params = HashSet::new();
-    for (method, params) in EXPERIMENTAL_CLIENT_METHODS
-        .iter()
-        .zip(CLIENT_METHOD_PARAM_TYPES)
-    {
-        // A stable method can share its parameters with an experimental projection.
+    let mut stable_types = HashSet::new();
+    for (method, types) in EXPERIMENTAL_CLIENT_METHODS.iter().zip(CLIENT_METHOD_TYPES) {
+        // Stable and experimental methods can share parameter and response types.
         let names = if method.is_empty() {
-            &mut stable_params
+            &mut stable_types
         } else {
             &mut type_names
         };
-        collect_experimental_type_names(std::slice::from_ref(params), names);
+        collect_experimental_type_names(types, names);
     }
-    collect_experimental_type_names(EXPERIMENTAL_CLIENT_METHOD_RESPONSE_TYPES, &mut type_names);
     collect_experimental_type_names(EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES, &mut type_names);
     collect_experimental_type_names(EXPERIMENTAL_SERVER_METHOD_PARAM_TYPES, &mut type_names);
     collect_experimental_type_names(EXPERIMENTAL_SERVER_METHOD_RESPONSE_TYPES, &mut type_names);
-    type_names.retain(|name| !stable_params.contains(name));
+    type_names.retain(|name| !stable_types.contains(name));
     type_names
 }
 
