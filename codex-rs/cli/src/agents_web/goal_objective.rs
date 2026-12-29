@@ -126,6 +126,7 @@ mod platform {
     use rustix::fs::unlinkat;
     use rustix::io::Errno;
     use std::fs::File;
+    use std::io;
     use std::io::Read;
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;

@@ -30,7 +30,7 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
     let size = file.metadata()?.len();
     ensure!(
         size <= limit as u64,
-        "The attachment exceeds the 12 MiB file limit."
+        "The attachment exceeds {limit} bytes."
     );
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(limit as u64 + 1)
@@ -38,7 +38,7 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
         .wrap_err_with(|| format!("Could not read attachment {}", path.display()))?;
     ensure!(
         bytes.len() <= limit,
-        "The attachment exceeds the 12 MiB file limit."
+        "The attachment exceeds {limit} bytes."
     );
     Ok(ThreadQueueUploadFileParams {
         thread_id: thread_id.to_string(),

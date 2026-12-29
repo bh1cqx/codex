@@ -1170,7 +1170,8 @@ pub struct ThreadQueueUploadFileParams {
 }
 
 impl ThreadQueueUploadFileParams {
-    pub const MAX_FILE_BYTES: usize = 12 * 1024 * 1024;
+    /// Leaves room for base64 and the request envelope in a plain 16 MiB frame.
+    pub const MAX_FILE_BYTES: usize = 12_000_000;
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

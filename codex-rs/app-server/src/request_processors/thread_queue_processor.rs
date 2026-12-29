@@ -120,16 +120,19 @@ impl ThreadQueueRequestProcessor {
             ));
         }
         crate::prompt_files::validate_name(&params.name).map_err(invalid_request)?;
-        if params.data_base64.len() > ThreadQueueUploadFileParams::MAX_FILE_BYTES.div_ceil(3) * 4 {
-            return Err(invalid_request(
-                "The attachment exceeds the 12 MiB file limit.",
-            ));
+        let limit = ThreadQueueUploadFileParams::MAX_FILE_BYTES;
+        let too_large = move || invalid_request(format!("The attachment exceeds {limit} bytes."));
+        if params.data_base64.len() > limit.div_ceil(3) * 4 {
+            return Err(too_large());
         }
         let home = self.config_manager.codex_home().to_owned();
         let path = tokio::task::spawn_blocking(move || {
             let bytes = STANDARD
                 .decode(params.data_base64)
                 .map_err(|_| invalid_request("The file data is not valid base64."))?;
+            if bytes.len() > limit {
+                return Err(too_large());
+            }
             crate::prompt_files::store(&home, thread_id, &params.name, &bytes).map_err(|error| {
                 internal_error(format!("Could not store the queued attachment: {error:#}"))
             })
