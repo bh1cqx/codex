@@ -2888,9 +2888,10 @@ fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environmen
     );
     let page = json!({"threadId":"selected","sortDirection":"desc","itemsView":"full","limit":1});
     send(&mut tab, "thread/turns/list", page.clone())?;
-    forward_daemon(
+    browser_daemon_message(
         &json!({"id":5,"result":{"data":rows}}).to_string(),
         &mut tab,
+        true,
     );
     assert!(
         matches!(send(&mut tab,"web/worktree/current",hint.clone())?, Some(BrowserRequest::Worktree(_,_,WorktreeRead::Current(Lookup::Command(path),_))) if path==Path::new("/feature"))
@@ -2902,9 +2903,10 @@ fn current_worktree_reuses_native_attachment_pages_and_invalidates_an_environmen
     let mut earlier = page;
     earlier["cursor"] = "older".into();
     send(&mut tab, "thread/turns/list", earlier)?;
-    forward_daemon(
+    browser_daemon_message(
         &json!({"id":5,"result":{"data":rows}}).to_string(),
         &mut tab,
+        true,
     );
     assert!(matches!(
         send(&mut tab, "web/worktree/current", hint)?,
