@@ -17,6 +17,12 @@ const longFile = `${folder}/monthly.txt`;
 const annualGuide = `${folder}/annual.md`;
 const fieldsGuide = `${folder}/fields.md`;
 const reportJson = `${folder}/report.json`;
+const promptName = 'Meeting "Q4" 東京 #100%.txt';
+const promptFile = `/sample/attachments/prompt-${"ab".repeat(32)}/${promptName}`;
+const promptReference = "Attached file " + JSON.stringify(promptFile);
+const windowsPrompt = String.raw`\\?\C:\writer\attachments\prompt-${"cd".repeat(32)}\bills.csv`;
+const networkPrompt = String.raw`\\network\share\attachments\prompt-${"ab".repeat(32)}\bills.csv`;
+const asInput = path => "Attached file " + JSON.stringify(path);
 const reportLines = `${folder}/report.NDJSON`;
 const firstSample = '  {"coast":-0, "coast":9.900e+12} \r\n';
 const secondSample = '\t{"note":"coast coast"}\n';
@@ -26,6 +32,7 @@ function longReport(intro, excerptEnd, remainder) {
   return intro.padEnd(131072 - excerptEnd.length, paragraph) + excerptEnd + remainder;
 }
 const texts = new Map([
+  [promptFile, "Quarterly agenda and decisions"],
   [
     guide,
     "# Report guide\n\nCoast café\n----------\n\n  ### Checklist\n\n```md\n### Not a heading\n```\n\n" +
@@ -60,6 +67,17 @@ const turn = {
   id: "report",
   status: "completed",
   items: [
+    {
+      id: "prompt-file", type: "userMessage",
+      content: [
+        {type:"text", text:"Review these notes"},
+        {type:"text", text:promptReference, text_elements:[]},
+        {type:"text", text:promptReference, text_elements:[{byteRange:{start:0,end:8}}]},
+        {type:"text", text:'Attached file "/sample/notes/guide.md"'},
+        {type:"text", text:asInput(windowsPrompt)},
+        {type:"text", text:asInput(networkPrompt)},
+      ],
+    },
     {
       id: "edit",
       type: "fileChange",
@@ -265,6 +283,22 @@ async function verify(browser, width, capture = async () => {}) {
       dialog = page.locator("#file-preview"),
       body = dialog.locator("#file-preview-content");
     const open = (node) => (mobile ? node.tap() : node.click());
+    const prompt = page.locator('[data-item-id="prompt-file"] .user-content');
+    const promptLink = prompt.getByRole("link", {name:`Open ${promptName}`, exact:true});
+    await promptLink.waitFor({timeout:3000});
+    assert.equal(await promptLink.textContent(), promptReference);
+    assert.equal(await prompt.getByRole("link").count(), 2);
+    const diskFile = prompt.getByRole("link", {name:"Open bills.csv"});
+    assert.equal(new URL(await diskFile.getAttribute("href")).searchParams.get("file"),
+      "C:/writer/attachments/prompt-" + "cd".repeat(32) + "/bills.csv");
+    const savedText = turn.items[0].content.map(part => part.text).join("\n\n");
+    assert.deepEqual(await prompt.evaluate(async root => {
+      const {messageText} = await import("/copy-markdown.js");
+      return ["plain","markdown"].map(format => messageText(root, format));
+    }), [savedText,savedText]);
+    const promptUrl = new URL(await promptLink.getAttribute("href"));
+    assert.equal(promptUrl.searchParams.get("file"), promptFile);
+    assert.equal(promptUrl.searchParams.get("thread"), id);
     const menu = page.locator("#file-preview-menu");
     const currentSize = page.viewportSize();
     async function resizeMenu(
@@ -400,6 +434,11 @@ async function verify(browser, width, capture = async () => {}) {
     assert.deepEqual(budgets, [131072, 1048576]);
     await page.goBack();
     await dialog.waitFor({ state: "hidden" });
+    await open(promptLink);
+    await body.getByText("Quarterly agenda and decisions", {exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("file"), promptFile);
+    await page.goBack();
+    await dialog.waitFor({state:"hidden"});
     budgets.length = 0;
     await open(transcript.getByRole("link", { name: "annual summary" }));
     await body.getByRole("heading", { name: "Annual summary" }).waitFor();

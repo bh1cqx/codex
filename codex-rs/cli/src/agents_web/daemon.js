@@ -778,17 +778,13 @@ export function editableQueueText(part) {
   );
 }
 
+export function promptInputFile(part) {
+  if (typeof part.text !== "string" || !part.text.startsWith(attachedFilePrefix) || !editableQueueText(part)) return null;
+  return ccxBoot.promptFileReference(part.text);
+}
+
 export function promptTextLabel(part) {
-  const text = part.text;
-  if (typeof text !== "string" || !text.startsWith(attachedFilePrefix + '"') || !text.endsWith('"') || !editableQueueText(part)) return text;
-  try {
-    const path = JSON.parse(text.slice(attachedFilePrefix.length));
-    if (typeof path === "string" && absoluteHostPath.test(path)) {
-      const file = /[/\\]attachments[/\\]prompt-[0-9a-f]{64}[/\\]([^/\\\x00-\x1f\x7f]+)$/u.exec(path);
-      if (file) return file[1];
-    }
-  } catch {}
-  return text;
+  return promptInputFile(part)?.name ?? part.text;
 }
 
 function byRecency(left, right) {

@@ -9,6 +9,7 @@ import {
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
+  promptInputFile,
   promptTextLabel,
   fullCatalogMessageText,
   editPluginBindings,
@@ -11075,6 +11076,14 @@ function userContent(inputs = [], item) {
     if (part.type === "text") {
       const paragraph = el("p", "plain", part.text);
       paragraph.dir = "auto";
+      const file = promptInputFile(part);
+      // Canonical Windows disk paths can carry a verbatim drive prefix.
+      const target = file && resolveLocalLink(file.path.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, ""), null, { literal: true });
+      if (target) {
+        const link = fileAnchor(target, part.text);
+        link.setAttribute("aria-label", `Open ${file.name}`);
+        paragraph.replaceChildren(link);
+      }
       body.append(paragraph);
       continue;
     }
