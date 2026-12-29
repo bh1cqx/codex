@@ -863,6 +863,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/byLabel")]
+    /// Match the exact displayed label in `searchTerm` after resolving catalog names.
+    ThreadListByLabel => "thread/list/byLabel" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/savedIds")]
     /// List one catalog page of saved root session IDs.
     ThreadListSavedIds => "thread/list/savedIds" {

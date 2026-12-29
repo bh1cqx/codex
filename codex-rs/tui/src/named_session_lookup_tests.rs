@@ -278,6 +278,20 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
             Some(other_id.to_string()),
         ),
     );
+    codex_rollout::append_thread_name(config.codex_home.as_path(), preview_id, "Index-only name")
+        .await?;
+    let indexed = lookup_name(
+        &config,
+        "Index-only name",
+        &[SessionCollection::Active],
+        ThreadParamsMode::Embedded,
+        Some(vec![config.model_provider_id.clone()]),
+    )
+    .await?;
+    assert_eq!(
+        indexed.map(|thread| thread.id),
+        Some(preview_id.to_string())
+    );
     Ok(())
 }
 

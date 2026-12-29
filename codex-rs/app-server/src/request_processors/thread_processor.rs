@@ -110,6 +110,7 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum ThreadListDelivery {
     Rows,
+    ByLabel,
     SavedIds,
     SavedCount,
 }
@@ -3702,6 +3703,16 @@ impl ThreadRequestProcessor {
             ancestor_thread_id,
             attached_to_thread_id,
         } = params;
+        let (label, search_term) = if matches!(delivery, ThreadListDelivery::ByLabel) {
+            let label = search_term
+                .filter(|label| !label.trim().is_empty())
+                .ok_or_else(|| {
+                    invalid_params("thread/list/byLabel requires a nonempty searchTerm")
+                })?;
+            (Some(label), None)
+        } else {
+            (None, search_term)
+        };
         let included_thread_ids = included_thread_ids
             .map(|ids| parse_thread_list_ids(ids, "included"))
             .transpose()?;
@@ -3871,8 +3882,25 @@ impl ThreadRequestProcessor {
                 saved_ids_page(ids, next_cursor, model_provider_filter_applied, false),
             )));
         }
-        let (stored_threads, next_cursor) = self
-            .list_threads_common(
+        let (stored_threads, next_cursor) = if let Some(label) = label.as_deref() {
+            self.list_threads_common(
+                page_size.clamp(1, ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize),
+                cursor,
+                store_sort_key,
+                sort_direction,
+                &filters,
+                |thread| {
+                    let name = thread
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    (name.unwrap_or_else(|| thread.preview.trim()) == label).then_some(thread)
+                },
+            )
+            .await?
+        } else {
+            self.list_threads_common(
                 page_size.clamp(1, THREAD_LIST_MAX_LIMIT),
                 cursor,
                 store_sort_key,
@@ -3880,7 +3908,8 @@ impl ThreadRequestProcessor {
                 &filters,
                 Some,
             )
-            .await?;
+            .await?
+        };
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
@@ -3917,17 +3946,19 @@ impl ThreadRequestProcessor {
         )
         .await;
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
-        Ok(Some(
-            ThreadListResponse {
-                model_provider_filter_applied,
-                data,
-                creation_times_ms,
-                read_states,
-                next_cursor,
-                backwards_cursor,
-            }
-            .into(),
-        ))
+        let response = ThreadListResponse {
+            model_provider_filter_applied,
+            data,
+            creation_times_ms,
+            read_states,
+            next_cursor,
+            backwards_cursor,
+        };
+        Ok(Some(if label.is_some() {
+            ClientResponsePayload::ThreadListByLabel(response)
+        } else {
+            response.into()
+        }))
     }
 
     pub(crate) async fn thread_search(

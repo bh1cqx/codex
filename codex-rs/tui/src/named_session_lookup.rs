@@ -4,13 +4,17 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
+use crate::session_export_command::same_history_build;
 use crate::session_list_command::SAVED_SOURCE_KINDS;
 use crate::session_list_command::rejects_interactive_source;
 use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListParams;
+use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
@@ -131,6 +135,10 @@ pub(super) async fn lookup(
         return Ok(None);
     }
     let remote = app_server.uses_remote_workspace();
+    // Local exec archive commands also consider names held only in the rename index.
+    let by_label = verification != LabelVerification::CloudStartupInventory
+        && (remote || verification != LabelVerification::ReadThreadWithNamedExec)
+        && same_history_build(app_server);
     let needs_index = |thread: &Thread| {
         verification == LabelVerification::ReadThreadWithNamedExec
             && !remote
@@ -147,37 +155,51 @@ pub(super) async fn lookup(
             let mut cursor = None;
             let mut seen_cursors = HashSet::new();
             loop {
-                let response = app_server
-                    .thread_list(ThreadListParams {
-                        updated_since: None,
-                        updated_before: None,
-                        created_since: None,
-                        created_before: None,
-                        git_branch: None,
-                        include_attached_threads: false,
-                        current_account_only: false,
-                        included_thread_ids: None,
-                        excluded_thread_ids: None,
-                        attached_to_thread_id: None,
-                        originators: None,
-                        cursor,
-                        limit: Some(100),
-                        // Activity must not move an unread thread ahead of the cursor.
-                        sort_key: Some(ThreadSortKey::CreatedAt),
-                        sort_direction: None,
-                        model_providers: model_providers.clone(),
-                        source_kinds: Some(source_kinds.clone()),
-                        archived: Some(matches!(collection, SessionCollection::Archived)),
-                        section_id: None,
-                        project_id: None,
-                        parent_thread_id: None,
-                        ancestor_thread_id: None,
-                        cwd: None,
-                        use_state_db_only: true,
-                        search_term: None,
-                    })
-                    .await
-                    .wrap_err("failed to list sessions while resolving session label")?;
+                let params = ThreadListParams {
+                    updated_since: None,
+                    updated_before: None,
+                    created_since: None,
+                    created_before: None,
+                    git_branch: None,
+                    include_attached_threads: false,
+                    current_account_only: false,
+                    included_thread_ids: None,
+                    excluded_thread_ids: None,
+                    attached_to_thread_id: None,
+                    originators: None,
+                    cursor,
+                    limit: Some(if by_label {
+                        ThreadSavedIdsResponse::MAX_LIST_LIMIT
+                    } else {
+                        100
+                    }),
+                    // Activity must not move an unread thread ahead of the cursor.
+                    sort_key: Some(ThreadSortKey::CreatedAt),
+                    sort_direction: None,
+                    model_providers: model_providers.clone(),
+                    source_kinds: Some(source_kinds.clone()),
+                    archived: Some(matches!(collection, SessionCollection::Archived)),
+                    section_id: None,
+                    project_id: None,
+                    parent_thread_id: None,
+                    ancestor_thread_id: None,
+                    cwd: None,
+                    use_state_db_only: true,
+                    search_term: by_label.then(|| name.to_owned()),
+                };
+                let response = if by_label {
+                    app_server
+                        .request_handle()
+                        .request_typed::<ThreadListResponse>(ClientRequest::ThreadListByLabel {
+                            request_id: app_server.next_request_id(),
+                            params,
+                        })
+                        .await
+                        .map_err(color_eyre::Report::from)
+                } else {
+                    app_server.thread_list(params).await
+                }
+                .wrap_err("failed to list sessions while resolving session label")?;
                 if let Some(next) = &response.next_cursor {
                     ensure!(
                         !next.is_empty() && seen_cursors.insert(next.clone()),

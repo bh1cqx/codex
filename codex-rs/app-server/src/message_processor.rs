@@ -1816,6 +1816,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::Rows)
                     .await
             }
+            ClientRequest::ThreadListByLabel { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::ByLabel)
+                    .await
+            }
             ClientRequest::ThreadListSavedIds { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::SavedIds)

@@ -201,6 +201,10 @@ Each response contains `ids` in page order and `nextCursor`. Continue while
 `nextCursor` is present, including after a page containing only subagents or
 attached threads.
 
+`thread/list/byLabel` accepts the same list parameters and requires a nonempty
+`searchTerm`. It matches the displayed name exactly, or the preview for an
+unnamed thread. Follow `nextCursor` even when a page has no matches.
+
 Use `thread/list/savedCount` or `thread/search/savedCount` with the same filters
 and starting cursor to receive a single `{"count": N}` response. The count includes
 each matching saved root session once. An explicit `limit` caps the total, including
