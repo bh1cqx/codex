@@ -460,8 +460,9 @@ async fn export_rejects_changed_history_and_uses_server_display_settings() -> co
                     panic!("expected a read request");
                 };
                 let result = match *rpc {
-                    ClientRequest::ThreadRead { params, .. } => {
-                        assert!(!params.include_turns);
+                    ClientRequest::ThreadReadMetadata { params, .. } => {
+                        assert_eq!(params.thread_id, id.to_string());
+                        assert!(params.expected_label.is_none());
                         json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
                             "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
                             "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
@@ -575,8 +576,9 @@ async fn recent_export_limits_turn_reads_only_with_review_context_proof() -> col
                     panic!("expected a read request");
                 };
                 let response = match *rpc {
-                    ClientRequest::ThreadRead { params, .. } => {
-                        assert!(!params.include_turns);
+                    ClientRequest::ThreadReadMetadata { params, .. } => {
+                        assert_eq!(params.thread_id, id.to_string());
+                        assert!(params.expected_label.is_none());
                         json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
                             "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
                             "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
@@ -690,9 +692,10 @@ async fn export_one_turn_scans_headers_and_reads_only_the_selected_body() -> col
                 panic!("expected read");
             };
             let response = match *rpc {
-                ClientRequest::ThreadRead { params, .. } => {
+                ClientRequest::ThreadReadMetadata { params, .. } => {
                     exports += 1;
-                    assert!(!params.include_turns);
+                    assert_eq!(params.thread_id, id.to_string());
+                    assert!(params.expected_label.is_none());
                     json!({"thread":{"id":id,"sessionId":id,"preview":"","ephemeral":false,
                         "modelProvider":"fixture","createdAt":1,"updatedAt":2,"status":{"type":"idle"},
                         "cwd":cwd,"cliVersion":"test","source":"cli","historyMode":"paginated","turns":[]}})
