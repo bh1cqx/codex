@@ -115,6 +115,11 @@ async function verify(browser, width) {
     await detail(row(2), "Provider", provider);
     await detail(row(0), "Provider", provider);
     assert.equal(await visible.count(), 2);
+    update(3, "Quartz", provider);
+    await detail(row(3), "Provider", provider);
+    update(3, "OrbitX777D", "Harborr2");
+    await row(3).waitFor({ state: "hidden" });
+    assert.equal(await visible.count(), 2);
     assert.deepEqual(savedCursors, []);
     if (process.env.MODEL_SEARCH_SCREENSHOTS)
       await page.screenshot({

@@ -7644,6 +7644,19 @@ function catalogGroupFolds(query = catalogQueryText().trim()) {
 }
 let previousCatalogQuery = null;
 let catalogMatch = null;
+let catalogRowMatches;
+// Replacing catalog metadata gives the row a new identity. Live fields are matched separately.
+function matchesCatalogRow(thread, match) {
+  const previous = catalogRowMatches.get(thread);
+  if (previous !== undefined) return previous;
+  const matches = [
+    threadTitle(thread), agentName(thread), thread.id, thread.cwd,
+    recordedGitBranch(thread.gitInfo), thread.model, thread.modelProvider,
+    thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage,
+  ].some(text => typeof text === "string" && match.test(text));
+  catalogRowMatches.set(thread, matches);
+  return matches;
+}
 const catalogViewKey = "codex-web-catalog-view";
 let gatewayCatalogReload, updateCatalogReload;
 window.addEventListener("codex:before-reconnect-reload", (event) => {
@@ -9224,6 +9237,7 @@ function renderCatalog(calendarChanged = false) {
   if (query !== previousCatalogQuery) {
     previousCatalogQuery = query;
     catalogMatch = link ? null : sessionSearchPattern(query);
+    catalogRowMatches = catalogMatch && new WeakMap();
   }
   const grouping = catalogGrouping;
   if (query || grouping !== "recent" || filter !== "all" || catalogColor || catalogDirectory || state.selectedId)
@@ -9532,23 +9546,10 @@ function renderCatalog(calendarChanged = false) {
     const sides = state.recentSideChats.get(thread.id);
     const matchingSides = match && !terminalScope && !exactId
       ? sides?.filter(chat => match.test(recentSideTitle(chat, sides))) : null;
-    const promptAttachment = thread.latestPromptAttachment;
     const sessionMatches = !match || Boolean(question || matchingShells?.length || savedMatch) ||
-      Array.isArray(draftPreview) ||
-      sessionSearchFields(thread, projectName, statusText, failureReason, child?.issue).some(
-        ([, text]) => typeof text === "string" && match.test(text),
-      ) ||
-      [
-        attachmentName,
-        threadTitle(thread),
-        agentName(thread),
-        thread.id,
-        thread.cwd,
-        promptAttachment || thread.latestPrompt,
-        thread.lastMessage,
-        operation,
-        lastTurnFailed && failedTurnLabel,
-      ].some((s) => s && match.test(s));
+      Array.isArray(draftPreview) || matchesCatalogRow(thread, match) ||
+      [projectName, statusText, failureReason, child?.issue, attachmentName, operation,
+        lastTurnFailed && failedTurnLabel].some(text => text && match.test(text));
     const outsideSearch = !sessionMatches && !matchingSides?.length;
     if (outsideSearch && !child) continue;
     queryMatchCount += (sessionMatches ? 1 : 0) + (matchingSides?.length ?? 0);
