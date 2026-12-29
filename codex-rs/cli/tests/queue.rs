@@ -177,6 +177,10 @@ where
             let rpc: Value = serde_json::from_str(rpc.to_text()?)?;
             assert_eq!(rpc["method"], method);
             assert_eq!(rpc["params"]["threadId"], THREAD_ID);
+            assert_eq!(
+                std::fs::read_to_string(codex_home.join("queue-receipt"))?,
+                format!("Queued message queued-submission-id for thread {THREAD_ID}.\n")
+            );
             reply["id"] = rpc["id"].clone();
             websocket
                 .send(Message::Text(reply.to_string().into()))
@@ -289,7 +293,7 @@ async fn queue_preserves_utf8_and_trailing_line_breaks_from_stdin() -> Result<()
 }
 
 #[tokio::test]
-async fn queue_succeeds_when_another_server_owns_the_thread() -> Result<()> {
+async fn queue_prints_receipt_before_another_server_rejects_resume() -> Result<()> {
     let (output, _) = run_remote_queue_command(QueueResponse::ResumeRejected, None).await?;
     assert!(
         output.status.success(),
@@ -407,6 +411,7 @@ async fn run_remote_queue_command(
     let list = matches!(response, QueueResponse::List { .. });
     let json = matches!(response, QueueResponse::List { json: true, .. });
     let server_home = codex_home.path().to_path_buf();
+    let receipt_path = codex_home.path().join("queue-receipt");
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
         respond_to_queue_request(stream, server_home.as_path(), response).await
@@ -450,7 +455,16 @@ async fn run_remote_queue_command(
     } else {
         command.args(["--message", "do the thing"]);
     }
-    let output = command.output().await?;
+    let output = if resume {
+        command
+            .stdout(std::fs::File::create(&receipt_path)?)
+            .stderr(Stdio::piped());
+        let mut output = command.spawn()?.wait_with_output().await?;
+        output.stdout = std::fs::read(receipt_path)?;
+        output
+    } else {
+        command.output().await?
+    };
     let request = tokio::time::timeout(std::time::Duration::from_secs(5), server)
         .await
         .with_context(|| String::from_utf8_lossy(&output.stderr).into_owned())???;

@@ -59,7 +59,7 @@ pub(crate) struct QueueCommand {
     #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
     client_message_id: Option<String>,
 
-    /// After queueing, try to resume the thread on the local daemon or selected --remote server.
+    /// After printing the queue receipt, try to resume the thread on the local or --remote server.
     /// A failed resume produces a warning and the command still succeeds.
     #[arg(long)]
     resume: bool,
@@ -222,19 +222,21 @@ pub(crate) async fn run_queue_command(
         Some(message) => message,
         None => read_queue_message(std::io::stdin().lock())?,
     };
-    let receipt = codex_tui::run_session_queue_command_with_client_id(
+    let output = codex_tui::run_session_queue_command_with_receipt(
         thread,
         message,
         client_message_id,
         resume,
         options,
+        |receipt| {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{receipt}")?;
+            out.flush()
+        },
     )
     .await
     .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    Ok(finish_output(writeln!(
-        std::io::stdout().lock(),
-        "{receipt}"
-    ))?)
+    Ok(finish_output(output)?)
 }
 
 #[derive(PartialEq, serde::Serialize)]

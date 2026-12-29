@@ -65,6 +65,25 @@ pub async fn run_session_queue_command_with_client_id(
     resume: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    run_session_queue_command_with_receipt(
+        target,
+        message,
+        client_message_id,
+        resume,
+        options,
+        std::convert::identity,
+    )
+    .await
+}
+
+pub async fn run_session_queue_command_with_receipt<T>(
+    target: String,
+    message: String,
+    client_message_id: Option<String>,
+    resume: bool,
+    options: SessionArchiveCommandOptions,
+    on_queued: impl FnOnce(String) -> T,
+) -> Result<T> {
     let explicit_remote = options.explicit_remote_endpoint.is_some();
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
@@ -105,6 +124,10 @@ pub async fn run_session_queue_command_with_client_id(
             "Client message ID '{client_message_id}' is already associated with different input in thread {thread_id}."
         );
     }
+    let receipt = on_queued(format!(
+        "Queued message {} for thread {thread_id}.",
+        response.queued_submission.id
+    ));
     if resume && let Err(err) = resume_if_unloaded(&mut app_server, thread_id).await {
         let _ = writeln!(
             std::io::stderr().lock(),
@@ -112,10 +135,7 @@ pub async fn run_session_queue_command_with_client_id(
         );
     }
 
-    Ok(format!(
-        "Queued message {} for thread {}.",
-        response.queued_submission.id, thread_id
-    ))
+    Ok(receipt)
 }
 
 async fn connect_queue_server(
