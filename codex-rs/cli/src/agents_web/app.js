@@ -11369,13 +11369,13 @@ function toolContent(item, turnId) {
   return body;
 }
 function disclosure(kind, label, title, content, meta = "") {
-  const details = el("details", "tool");
+  const details = document.importNode($("transcript-tool").content.firstElementChild, true);
   details.dataset.itemType = kind;
-  const summary = el("summary");
-  const titleNode = el("span", "tool-title");
+  const [glyph, kindNode, titleNode, chevron] = details.firstElementChild.children;
+  kindNode.textContent = label;
   titleNode.append(title ?? "");
   titleNode.title = titleNode.textContent;
-  const glyph = icon(
+  const symbol =
     {
       reasoning: "thought",
       commandExecution: "terminal",
@@ -11385,13 +11385,9 @@ function disclosure(kind, label, title, content, meta = "") {
       collabAgentToolCall: "side-chat-icon",
       subAgentActivity: "side-chat-icon",
       sleep: "activity",
-    }[kind] || "tool-call",
-  );
-  glyph.classList.add("tool-glyph");
-  summary.append(glyph, el("span", "tool-kind", label), titleNode);
-  if (meta) summary.append(el("span", "tool-meta", meta));
-  summary.append(icon("chevron"));
-  details.append(summary);
+    }[kind] || "tool-call";
+  glyph.firstElementChild.setAttribute("href", `#${symbol}`);
+  if (meta) chevron.before(el("span", "tool-meta", meta));
   details.ensureBody = () => {
     const created = details.children.length === 1;
     if (created) details.append(content());

@@ -128,6 +128,9 @@ async function verify(browser, width, touch) {
     assert.equal(await groups(page).count(), 1);
     await breakdown(first, "1 command, 1 reasoning update");
     assert.deepEqual(await bodyIds(first), ["one-new", "r1"]);
+    const glyphs = await first.locator(".tool > summary > svg[aria-hidden=true] use")
+      .evaluateAll(icons => icons.map(icon => icon.getAttribute("href")));
+    assert.deepEqual(glyphs, ["#terminal", "#chevron", "#thought", "#chevron"]);
     for (const single of [
       "one",
       "single",
