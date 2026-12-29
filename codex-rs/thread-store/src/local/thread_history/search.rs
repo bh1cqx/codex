@@ -1085,6 +1085,19 @@ impl LiteralMatcher {
         }
     }
 
+    /// Whether the text contains a matching literal.
+    pub fn is_match(&self, text: &str) -> bool {
+        if self.pattern.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        self.visit_window(text, 0..text.len(), |_| {
+            found = true;
+            false
+        });
+        found
+    }
+
     /// Return forward, nonoverlapping UTF-8 byte ranges in the original message.
     pub fn find_ranges(&self, text: &str, skip: usize, limit: usize) -> Vec<Range<usize>> {
         self.page_ranges(text, SortDirection::Asc, Some(skip), None, limit)

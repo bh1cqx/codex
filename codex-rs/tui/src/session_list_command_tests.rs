@@ -78,6 +78,57 @@ fn row(id: usize, updated_at: i64, source: Value) -> Value {
 }
 
 #[tokio::test]
+async fn insensitive_title_search_filters_named_previews_before_applying_the_limit()
+-> color_eyre::Result<()> {
+    let (client, mut requests, _events) = CloudClient::channel(2);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let task =
+        tokio::spawn(async move {
+            for cursor in [None, Some("older")] {
+                let request = requests.recv().await.expect("catalog page");
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected request");
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("matching needs names and previews");
+                };
+                assert_eq!(params.search_term, None);
+                assert_eq!(params.cursor.as_deref(), cursor);
+                assert_eq!(params.limit, Some(100));
+                let mut entry = row(if cursor.is_some() { 2 } else { 1 }, 2, json!("cli"));
+                if cursor.is_some() {
+                    entry["preview"] = json!("Résumé checklist %_");
+                }
+                request.response.send(Ok(Ok(json!({
+                "data":[entry], "nextCursor": if cursor.is_none() { "older" } else { "unused" }
+            })))).unwrap();
+            }
+        });
+    let query = SavedSessionQuery::TitlesIgnoringCase(codex_thread_store::LiteralMatcher::new(
+        "RÉSUMÉ checklist %_",
+    ));
+    let rows = list_sessions(
+        &mut server,
+        false,
+        &query,
+        None,
+        SessionUpdateRange::default(),
+        SortDirection::Desc,
+        Some(1),
+    )
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name.as_deref(), Some("Field notes"));
+    assert_eq!(rows[0].preview, "Résumé checklist %_");
+    task.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> color_eyre::Result<()>
 {
     for (archived, sort_direction) in [

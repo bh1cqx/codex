@@ -30,6 +30,7 @@ use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchSortKey;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
+use codex_thread_store::LiteralMatcher;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
@@ -191,6 +192,7 @@ pub async fn run_session_content_search_command_with_range(
 
 pub enum SavedSessionQuery {
     Titles(Option<String>),
+    TitlesIgnoringCase(LiteralMatcher),
     Content(String),
     ContentByRole(String, ThreadSearchRole),
 }
@@ -759,6 +761,7 @@ async fn native_saved_count(
     let wire_limit = limit.and_then(|limit| u32::try_from(limit).ok());
     let request_id = server.next_request_id();
     let request = match query {
+        SavedSessionQuery::TitlesIgnoringCase(_) => return Ok(None),
         SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedCount {
             request_id,
             params: list_params(scope, kinds, title.clone(), None, wire_limit),
@@ -820,6 +823,7 @@ async fn visit_id_pages(
     while ids.len() < maximum {
         let request_id = server.next_request_id();
         let request = match query {
+            SavedSessionQuery::TitlesIgnoringCase(_) => return Ok(false),
             SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedIds {
                 request_id,
                 params: list_params(scope, kinds, title.clone(), cursor, Some(limit)),
@@ -1068,6 +1072,7 @@ impl SourcePages {
         while self.rows.is_empty() && !self.exhausted {
             // Scanning an unscoped older server one row at a time would waste a round trip per miss.
             let limit = if self.scan_full_pages
+                || matches!(query, SavedSessionQuery::TitlesIgnoringCase(_))
                 || (self.missing_cwd_confirmation && self.cursor.is_some())
             {
                 100
@@ -1087,21 +1092,37 @@ impl SourcePages {
                 ..*scope
             };
             let (next, provider_filter_applied) = match query {
-                SavedSessionQuery::Titles(search) => {
+                SavedSessionQuery::Titles(_) | SavedSessionQuery::TitlesIgnoringCase(_) => {
+                    // The compact table omits previews of named sessions.
+                    let search = if let SavedSessionQuery::Titles(term) = query {
+                        term.clone()
+                    } else {
+                        self.table = false;
+                        None
+                    };
                     let params = list_params(
                         &request_scope,
                         &self.kinds,
-                        search.clone(),
+                        search,
                         self.cursor.clone(),
                         Some(limit),
                     );
-                    let page = match table_list_page(server, params, &mut self.table).await {
+                    let mut page = match table_list_page(server, params, &mut self.table).await {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         Err(error) if rejects_field(&error, "modelProviders") => {
                             return Err(error).wrap_err(ALL_PROVIDERS_UNSUPPORTED);
                         }
                         result => result?,
                     };
+                    if let SavedSessionQuery::TitlesIgnoringCase(matcher) = query {
+                        page.data.retain(|thread| {
+                            thread
+                                .name
+                                .as_deref()
+                                .is_some_and(|name| matcher.is_match(name))
+                                || matcher.is_match(&thread.preview)
+                        });
+                    }
                     self.missing_cwd_confirmation = self.unscoped;
                     self.creation_times_ms = page.creation_times_ms.unwrap_or_default();
                     self.rows

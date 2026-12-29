@@ -17,6 +17,7 @@ use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_thread_store::LiteralMatcher;
 use codex_tui::HistoryTimeRange;
 use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
@@ -46,6 +47,10 @@ pub(crate) struct ListOptions {
     /// Filter sessions by a substring of the title.
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
+
+    /// Ignore letter case when searching saved session names and previews.
+    #[arg(long, requires = "search")]
+    ignore_case: bool,
 
     /// Find text in saved prompts and replies and show a matching excerpt.
     #[arg(long, value_name = "TEXT", conflicts_with = "search", value_parser = message_query)]
@@ -130,7 +135,12 @@ pub(crate) async fn run(
             Some(role) => SavedSessionQuery::ContentByRole(text, role),
             None => SavedSessionQuery::Content(text),
         },
-        None => SavedSessionQuery::Titles(list.search),
+        None => match list.search {
+            Some(term) if list.ignore_case && !term.is_empty() => {
+                SavedSessionQuery::TitlesIgnoringCase(LiteralMatcher::new(&term))
+            }
+            term => SavedSessionQuery::Titles(term),
+        },
     };
     let sort_direction = if list.oldest_first {
         SortDirection::Asc
