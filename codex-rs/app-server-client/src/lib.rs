@@ -358,6 +358,7 @@ impl InProcessAppServerClient {
                                         | ClientRequest::UserVerificationDelete { .. }
                                         | ClientRequest::UserVerificationVerify { .. }
                                         | ClientRequest::ThreadSearch { .. }
+                                        | ClientRequest::ThreadSearchTable { .. }
                                         | ClientRequest::ThreadSearchSavedIds { .. }
                                         | ClientRequest::ThreadSearchSavedCount { .. }
                                         | ClientRequest::ThreadSearchStream { .. });

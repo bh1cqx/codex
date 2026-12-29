@@ -21,6 +21,7 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadListCwdFilter;
 use codex_app_server_protocol::ThreadListParams;
+use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadSavedCountResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSearchParams;
@@ -385,6 +386,23 @@ impl SavedSessionScope<'_> {
         read_saved_sessions(self, query, limit, options, &mut visit).await
     }
 
+    /// Visit table rows, retaining the full preview only when it provides the displayed title.
+    pub async fn visit_table(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+        visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
+        restart: impl FnMut(),
+    ) -> Result<()> {
+        let mut output = RestartableVisitor {
+            visit,
+            restart,
+            table: true,
+        };
+        read_saved_sessions(self, query, limit, options, &mut output).await
+    }
+
     /// Report a source fallback after output so the visitor can verify its displayed prefix.
     pub async fn visit_with_retry(
         self,
@@ -394,12 +412,20 @@ impl SavedSessionScope<'_> {
         visit: impl FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
         restart: impl FnMut(),
     ) -> Result<()> {
-        let mut output = RestartableVisitor { visit, restart };
+        let mut output = RestartableVisitor {
+            visit,
+            restart,
+            table: false,
+        };
         read_saved_sessions(self, query, limit, options, &mut output).await
     }
 }
 
 trait SessionOutput {
+    fn table_rows(&self) -> bool {
+        false
+    }
+
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>>;
 
     fn count_writer(&mut self) -> Option<&mut usize> {
@@ -499,6 +525,7 @@ impl SessionOutput for CollectedSessionIds {
 }
 
 struct RestartableVisitor<F, R> {
+    table: bool,
     visit: F,
     restart: R,
 }
@@ -508,6 +535,10 @@ where
     F: FnMut(SavedSessionRow) -> io::Result<ControlFlow<()>>,
     R: FnMut(),
 {
+    fn table_rows(&self) -> bool {
+        self.table
+    }
+
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
         (self.visit)(row)
     }
@@ -642,7 +673,7 @@ async fn read_session_pages(
         output.restart_for_retry();
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
-    let mut source = SourcePages::new(kinds, scope);
+    let mut source = SourcePages::new(kinds, scope, output.table_rows());
     let result = visit_sources(
         server,
         scope,
@@ -659,12 +690,12 @@ async fn read_session_pages(
         && (seen.is_empty() || output.restart_for_retry())
     {
         // An empty source list requests the legacy server's interactive group.
-        let mut sources = vec![SourcePages::new(Vec::new(), scope)];
+        let mut sources = vec![SourcePages::new(Vec::new(), scope, source.table)];
         source
             .kinds
             .retain(|kind| matches!(kind, ThreadSourceKind::Exec | ThreadSourceKind::AppServer));
         if !source.kinds.is_empty() {
-            sources.push(SourcePages::new(source.kinds, scope));
+            sources.push(SourcePages::new(source.kinds, scope, source.table));
         }
         seen.clear();
         return visit_sources(
@@ -966,6 +997,7 @@ const SEARCH_ROLE_UNSUPPORTED: &str = "This server cannot confirm the message au
 const ALL_PROVIDERS_UNSUPPORTED: &str = "The selected server cannot list sessions across all model providers (thread/list modelProviders).";
 
 struct SourcePages {
+    table: bool,
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
     rows: VecDeque<(Thread, Option<String>)>,
@@ -984,8 +1016,9 @@ struct SourcePages {
 }
 
 impl SourcePages {
-    fn new(kinds: Vec<ThreadSourceKind>, scope: &SavedSessionScope<'_>) -> Self {
+    fn new(kinds: Vec<ThreadSourceKind>, scope: &SavedSessionScope<'_>, table: bool) -> Self {
         Self {
+            table,
             kinds,
             cursor: None,
             rows: VecDeque::new(),
@@ -1065,7 +1098,7 @@ impl SourcePages {
                         self.cursor.clone(),
                         Some(limit),
                     );
-                    let page = match server.thread_list_exact(params).await {
+                    let page = match table_list_page(server, params, &mut self.table).await {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         Err(error) if rejects_field(&error, "modelProviders") => {
                             return Err(error).wrap_err(ALL_PROVIDERS_UNSUPPORTED);
@@ -1087,7 +1120,7 @@ impl SourcePages {
                         self.cursor.clone(),
                         Some(limit),
                     );
-                    let page = match search_page(server, params).await {
+                    let page = match search_page(server, params, &mut self.table).await {
                         Err(error) if query.role().is_some() && rejects_field(&error, "role") => {
                             return Err(error).wrap_err(SEARCH_ROLE_UNSUPPORTED);
                         }
@@ -1299,10 +1332,39 @@ async fn directory_members(
     Ok((found, inventory))
 }
 
+async fn table_list_page(
+    server: &mut AppServerSession,
+    params: ThreadListParams,
+    table: &mut bool,
+) -> Result<ThreadListResponse> {
+    if *table {
+        let request = ClientRequest::ThreadListTable {
+            request_id: server.next_request_id(),
+            params: params.clone(),
+        };
+        match server.request_handle().request_typed(request).await {
+            Err(error) if compact_method_unavailable(&error) => *table = false,
+            result => return result.wrap_err("Could not list saved sessions."),
+        }
+    }
+    server.thread_list_exact(params).await
+}
+
 async fn search_page(
     server: &mut AppServerSession,
     params: ThreadSearchParams,
+    table: &mut bool,
 ) -> Result<ThreadSearchResponse> {
+    if *table {
+        let request = ClientRequest::ThreadSearchTable {
+            request_id: server.next_request_id(),
+            params: params.clone(),
+        };
+        match server.request_handle().request_typed(request).await {
+            Err(error) if compact_method_unavailable(&error) => *table = false,
+            result => return result.wrap_err("Could not search saved conversation content."),
+        }
+    }
     let request = ClientRequest::ThreadSearch {
         request_id: server.next_request_id(),
         params,

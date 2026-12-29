@@ -111,6 +111,7 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum ThreadListDelivery {
     Rows,
+    Table,
     Compressed,
     ByLabel,
     LabelMetadata,
@@ -121,6 +122,7 @@ pub(crate) enum ThreadListDelivery {
 #[derive(Clone, Copy)]
 pub(crate) enum ThreadSearchDelivery {
     FinalOnly,
+    Table,
     Streaming,
     SavedIds,
     SavedCount,
@@ -3978,6 +3980,10 @@ impl ThreadRequestProcessor {
             for thread in &mut data {
                 omit_unneeded_preview(thread, label.as_deref());
             }
+        } else if matches!(delivery, ThreadListDelivery::Table) {
+            for thread in &mut data {
+                omit_named_preview(thread);
+            }
         }
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
         let response = ThreadListResponse {
@@ -3989,6 +3995,7 @@ impl ThreadRequestProcessor {
             backwards_cursor,
         };
         Ok(Some(match delivery {
+            ThreadListDelivery::Table => ClientResponsePayload::ThreadListTable(response),
             ThreadListDelivery::ByLabel => ClientResponsePayload::ThreadListByLabel(response),
             ThreadListDelivery::LabelMetadata => {
                 ClientResponsePayload::ThreadListLabelMetadata(response)
@@ -4215,11 +4222,16 @@ impl ThreadRequestProcessor {
                 store_sort_direction,
             )
         });
-        let data = tokio::select! {
+        let mut data = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(invalid_request("thread search cancelled")),
             data = self.thread_search_rows(search_results) => data?,
         };
+        if matches!(delivery, ThreadSearchDelivery::Table) {
+            for hit in &mut data {
+                omit_named_preview(&mut hit.thread);
+            }
+        }
         let response = ThreadSearchResponse {
             role_filter_applied: role.is_some(),
             model_provider_filter_applied,
@@ -4228,10 +4240,10 @@ impl ThreadRequestProcessor {
             next_cursor,
             backwards_cursor,
         };
-        Ok(if matches!(delivery, ThreadSearchDelivery::Streaming) {
-            ClientResponsePayload::ThreadSearchStream(response)
-        } else {
-            ClientResponsePayload::ThreadSearch(response)
+        Ok(match delivery {
+            ThreadSearchDelivery::Table => ClientResponsePayload::ThreadSearchTable(response),
+            ThreadSearchDelivery::Streaming => ClientResponsePayload::ThreadSearchStream(response),
+            _ => ClientResponsePayload::ThreadSearch(response),
         })
     }
 
@@ -8450,14 +8462,21 @@ fn thread_store_mutation_error(operation: &str, err: ThreadStoreError) -> JSONRP
     }
 }
 
-fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {
+fn omit_named_preview(thread: &mut Thread) {
     if thread
         .name
-        .as_deref()
+        .as_ref()
         .is_some_and(|name| !name.trim().is_empty())
-        || Some(thread.preview.trim()) != expected_label
     {
         thread.preview.clear();
+    }
+}
+
+fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {
+    if Some(thread.preview.trim()) != expected_label {
+        thread.preview.clear();
+    } else {
+        omit_named_preview(thread);
     }
 }
 

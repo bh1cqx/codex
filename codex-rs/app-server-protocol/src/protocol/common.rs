@@ -883,6 +883,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/table")]
+    /// Return the usual page, omitting the first-prompt preview when the row has a name.
+    ThreadListTable => "thread/list/table" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/compressed")]
     /// List the same rows and cursors, with optional lossless gzip encoding for large pages.
     ThreadListCompressed => "thread/list/compressed" {
@@ -986,6 +994,14 @@ client_request_definitions! {
     ThreadSearch => "thread/search" {
         params: v2::ThreadSearchParams,
         serialization: None,
+        response: v2::ThreadSearchResponse,
+    },
+    #[experimental("thread/search/table")]
+    /// Return the usual page, omitting the first-prompt preview when the row has a name.
+    ThreadSearchTable => "thread/search/table" {
+        params: v2::ThreadSearchParams,
+        serialization: None,
+        manual_payload_conversion: manual,
         response: v2::ThreadSearchResponse,
     },
     #[experimental("thread/search/savedIds")]

@@ -1868,6 +1868,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::Compressed)
                     .await
             }
+            ClientRequest::ThreadListTable { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::Table)
+                    .await
+            }
             ClientRequest::ThreadListByLabel { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::ByLabel)
@@ -1917,6 +1922,16 @@ impl MessageProcessor {
                     &request_context,
                     &session,
                     ThreadSearchDelivery::FinalOnly,
+                )
+                .await
+            }
+            ClientRequest::ThreadSearchTable { params, .. } => {
+                self.handle_thread_search(
+                    params,
+                    request_id.clone(),
+                    &request_context,
+                    &session,
+                    ThreadSearchDelivery::Table,
                 )
                 .await
             }

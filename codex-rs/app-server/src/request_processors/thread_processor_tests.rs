@@ -10,6 +10,30 @@ impl super::ThreadRequestProcessor {
     }
 }
 
+#[test]
+fn table_rows_keep_the_exact_unnamed_preview() {
+    let preview = "  A long title 👋🏽\ncontinued  ";
+    let mut thread: codex_app_server_protocol::Thread = serde_json::from_value(serde_json::json!({
+        "id": "t", "sessionId": "t", "preview": preview, "createdAt": 0, "updatedAt": 0,
+        "ephemeral": false, "modelProvider": "fixture", "status": {"type": "idle"},
+        "cwd": "/project", "cliVersion": "test", "source": "cli", "turns": []
+    }))
+    .expect("fixture session");
+    for name in [None, Some(" \t ".to_owned()), Some("A name 🌊".to_owned())] {
+        thread.name = name.clone();
+        super::omit_named_preview(&mut thread);
+        assert_eq!(
+            thread.preview,
+            if name.as_deref() == Some("A name 🌊") {
+                ""
+            } else {
+                preview
+            }
+        );
+        assert_eq!(thread.name, name);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn thread_cwd_rejects_invalid_utf8() {

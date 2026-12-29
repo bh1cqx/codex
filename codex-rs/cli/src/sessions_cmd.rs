@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::ops::ControlFlow;
@@ -180,7 +181,7 @@ pub(crate) async fn run(
         let mut table = SessionTable::new(list.sort);
         let requested_retry = Cell::new(false);
         scope
-            .visit_with_retry(
+            .visit_table(
                 query,
                 limit,
                 options,
@@ -210,10 +211,21 @@ pub(crate) async fn run(
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         write_json_line(std::io::stdout().lock(), &count)
     } else {
-        let rows = scope
-            .collect(query, limit, options)
-            .await
-            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let rows = if list.output.json {
+            scope.collect(query, limit, options).await
+        } else {
+            let rows = RefCell::new(Vec::new());
+            scope.visit_table(
+                query,
+                limit,
+                options,
+                |row| {
+                    rows.borrow_mut().push(row);
+                    Ok(ControlFlow::Continue(()))
+                },
+                || rows.borrow_mut().clear(),
+            ).await.map(|()| rows.into_inner())
+        }.map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
         write_rows(out, &rows, list.output.json, list.sort)
     };
