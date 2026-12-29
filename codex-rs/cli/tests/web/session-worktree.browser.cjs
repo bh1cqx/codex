@@ -9,7 +9,7 @@ const cmd = (id, cwd) => ({ id, type: "commandExecution", cwd, command: "pwd", s
 async function check(browser, phone) {
   const page = await browser.newPage({ viewport: { width: phone ? 390 : 1280, height: 800 } });
   const reads = [];
-  let wire, held, race;
+  let wire, held, race, busy, branch = null;
   const initialPage = { data: [{ id: "now", items: [cmd("saved", root + "/src")], status: "inProgress" }], nextCursor: "older" };
   const status = page.locator("#session-worktree"), message = page.locator("#message");
   const row = id => page.locator(`.session-row[data-thread-id="${id}"]`);
@@ -25,10 +25,13 @@ async function check(browser, phone) {
         reply({ data: [{ id: "old", status: "completed", items: [cmd("old-item", twin)] }], nextCursor: null });
       } else if (method === "web/worktree/current") {
         reads.push(params);
-        if (params.itemId === "hold") held = reply;
+        if (busy) {
+          busy = false;
+          peer.send(JSON.stringify({ id, error: { code: -32000, message: "Worktree lookup busy." } }));
+        } else if (params.itemId === "hold") held = reply;
         else if (params.itemId === "switch") race = reply;
         else if (params.threadId === other) reply({ worktree: null });
-        else if (params.itemId && params.itemId !== "saved") reply({ worktree: { path: linked, branch: null, source: "command" } });
+        else if (params.itemId && params.itemId !== "saved") reply({ worktree: { path: linked, branch, source: "command" } });
         else reply({ worktree: { path: root, branch: "main", source: "session" } });
       } else return false;
       return true;
@@ -62,6 +65,32 @@ async function check(browser, phone) {
     ]);
     await expect(message).toHaveValue("Keep my draft");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    branch = "new-topic";
+    notice("turn/completed", { threadId: parent, turn: { id: "now", items: [], status: "completed" } });
+    await expect(status).toHaveText("Command worktree · " + linked + " · new-topic");
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    busy = true;
+    await focus();
+    await expect(status).toBeHidden();
+    await focus();
+    await expect(status).toHaveText("Command worktree · " + linked + " · new-topic");
+    const changeScope = (cwd, environments) =>
+      notice("thread/settings/updated", { threadId: parent, threadSettings: { cwd, environments } });
+    for (const ids of [["away"], ["local", "away"]]) {
+      const count = reads.length;
+      changeScope(root + "/src", ids.map(environmentId => ({ environmentId, cwd: root + "/src" })));
+      await expect(status).toBeHidden();
+      await focus();
+      assert.equal(reads.length, count);
+      changeScope(root + "/src", [{ environmentId: "local", cwd: root + "/src" }]);
+      await expect(status).toHaveText("Worktree · " + root + " · main");
+      assert.deepEqual(reads.at(-1), { threadId: parent });
+    }
+    changeScope(root + "/tests", [{ environmentId: "local", cwd: root + "/tests" }]);
+    await expect(page.locator("#thread-location")).toHaveText(root + "/tests");
+    sendItem("item/completed", { ...cmd("hold", twin), status: "completed" });
+    await expect(status).toHaveText("Worktree · " + root + " · main");
+    assert.deepEqual(reads.at(-1), { threadId: parent });
     const prefs = { colorScheme: "system", palette: "github", activityGroups: "auto" };
     const profile = phone ? "mobileHeader" : "desktopHeader";
     notice("web/preferences/changed", { ...prefs, [profile]: { directory: false } });

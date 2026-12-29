@@ -3241,25 +3241,31 @@ function clearWorktreeLabel() {
   worktreeVisit = undefined;
   worktreeLabel.hidden = true;
 }
-function updateWorktreeLabel(thread) {
-  if (!lastHeaderProfile?.directory || !thread || thread.id !== state.selectedId ||
-      state.connection !== "connected" || state.loadingThread || state.sessionUnavailable)
-    return clearWorktreeLabel();
-  const hint = client.worktreeCommand;
-  if (worktreeVisit?.current() && worktreeVisit.cwd === thread.cwd &&
-      (worktreeVisit.hint === hint || worktreeVisit.unsupported)) return;
-  const visit = worktreeVisit = { current: client.sessionVisit(thread.id), cwd: thread.cwd, hint };
-  worktreeLabel.hidden = true;
+function updateWorktreeLabel(thread, refresh = false) {
+  const directory = client.worktreeDirectory;
+  if (!lastHeaderProfile?.directory || !thread || !directory || thread.id !== state.selectedId ||
+      state.connection !== "connected" || state.loadingThread || state.sessionUnavailable ||
+      accountResetting || draftScope.pending) return clearWorktreeLabel();
+  const hint = client.worktreeCommand, revision = client.worktreeRevision;
+  const same = worktreeVisit?.current() && worktreeVisit.directory === directory && worktreeVisit.hint === hint;
+  if (same && (worktreeVisit.unsupported ||
+      (worktreeVisit.revision === revision && (!refresh || worktreeVisit.loading)))) return;
+  const visit = worktreeVisit = { current: client.sessionVisit(thread.id), directory, hint, revision, loading: true };
+  if (!same) worktreeLabel.hidden = true;
   client.currentWorktree().then(tree => {
     if (worktreeVisit !== visit || !visit.current() || client.worktreeCommand !== hint ||
-        state.thread?.cwd !== visit.cwd || state.loadingThread || state.sessionUnavailable ||
-        accountResetting || draftScope.pending || !tree) return;
+        client.worktreeRevision !== revision || client.worktreeDirectory !== directory ||
+        state.loadingThread || state.sessionUnavailable || accountResetting || draftScope.pending) return;
+    if (!tree) { worktreeLabel.hidden = true; return; }
     const label = tree.source === "command" ? "Command worktree" : "Worktree";
     const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
     setText(worktreeLabel, text);
     setTitle(worktreeLabel, text);
     worktreeLabel.hidden = false;
-  }).catch(error => { visit.unsupported = error.code === -32601; });
+  }).catch(error => {
+    visit.unsupported = error.code === -32601;
+    if (worktreeVisit === visit) worktreeLabel.hidden = true;
+  }).finally(() => { visit.loading = false; });
 }
 const WORKTREE_DISCOVERY_INTERVAL_MS = 3000;
 function syncWorktreeOwner() {
@@ -24390,7 +24396,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
       "Open the private URL printed by the Codex CLI to view your sessions.";
   $("refresh").disabled = true;
 }
-function refreshVisibleSideChats() {
+function refreshVisibleSession() {
   if (
     document.hidden ||
     fileWindow ||
@@ -24399,12 +24405,13 @@ function refreshVisibleSideChats() {
     client.historyAvailability(state.selectedId) !== "online"
   )
     return;
+  updateWorktreeLabel(state.thread, true);
   client.checkSideAvailability({
     roster: sideChooserFor === state.mainId,
     force: true,
   });
 }
-window.addEventListener("focus", refreshVisibleSideChats);
+window.addEventListener("focus", refreshVisibleSession);
 function retryVisibleConnection() {
   if (!document.hidden && navigator.onLine !== false) client.retryConnection();
 }
@@ -24436,7 +24443,7 @@ document.addEventListener("visibilitychange", () => {
     document.visibilityState === "visible" &&
     state?.connection === "connected"
   ) {
-    refreshVisibleSideChats();
+    refreshVisibleSession();
     client.refresh(true).catch(() => {});
     client.loadPreferences().catch(() => {});
     client.refreshAccountRateLimits();

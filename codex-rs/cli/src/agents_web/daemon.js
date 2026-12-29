@@ -690,6 +690,7 @@ function sessionMetadata(result) {
     reasoningEffort: effort,
     reasoningEffortSource: effort == null ? null : "session",
     collaborationMode: result.collaborationMode,
+    ...(Object.hasOwn(result, "environments") && { environments: result.environments }),
     runtimeWorkspaceRoots: result.runtimeWorkspaceRoots,
     ...permissionSnapshot(result),
   };
@@ -1795,19 +1796,28 @@ export function createAgentClient({
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
-  let worktreeCommand;
+  let worktreeCommand, worktreeScopeChanged = false, worktreeRevision = 0;
 
-  function rememberWorktreeCommand(turns, reset = false) {
-    if (reset) worktreeCommand = undefined;
-    // Item order survives output updates and out-of-order completions.
-    for (let i = turns.length - 1; i >= 0; i--) {
+  function localWorktreeDirectory(environments, cwd) {
+    if (environments == null || (Array.isArray(environments) && !environments.length)) return cwd;
+    if (Array.isArray(environments) && environments.length === 1 && environments[0]?.environmentId === "local")
+      return environments[0].cwd || cwd;
+    return null;
+  }
+
+  function rememberWorktreeCommand(turnId, command) {
+    if (!turnId || !command?.id || typeof command.cwd !== "string" || !command.cwd) return;
+    if (worktreeCommand?.turnId !== turnId || worktreeCommand.cwd !== command.cwd)
+      worktreeCommand = { turnId, itemId: command.id, cwd: command.cwd };
+  }
+
+  function restoreWorktreeCommand(turns) {
+    worktreeCommand = undefined;
+    if (!localWorktreeDirectory(state.thread?.environments, state.thread?.cwd)) return;
+    for (let i = turns.length - 1; i >= 0 && !worktreeCommand; i--) {
       const turn = turns[i];
-      const command = turn.items?.findLast(item =>
-        item.type === "commandExecution" && item.id && typeof item.cwd === "string" && item.cwd);
-      if (!command || !turn.id) continue;
-      if (worktreeCommand?.turnId !== turn.id || worktreeCommand.cwd !== command.cwd)
-        worktreeCommand = { turnId: turn.id, itemId: command.id, cwd: command.cwd };
-      return;
+      rememberWorktreeCommand(turn.id, turn.items?.findLast(item =>
+        item.type === "commandExecution" && item.id && typeof item.cwd === "string" && item.cwd));
     }
   }
   const pending = new Map();
@@ -2586,6 +2596,14 @@ export function createAgentClient({
         const mode = settings.collaborationMode?.mode || state.thread.collaborationMode?.mode || "default";
         saved[mode] = settings.reasoningEffort;
       }
+    }
+    if ((Object.hasOwn(settings, "cwd") && settings.cwd !== state.thread.cwd) ||
+        (Object.hasOwn(settings, "environments") &&
+          localWorktreeDirectory(settings.environments, settings.cwd) !==
+          localWorktreeDirectory(state.thread.environments, state.thread.cwd))) {
+      worktreeCommand = undefined;
+      worktreeScopeChanged = true;
+      worktreeRevision++;
     }
     updateCatalogModel(state.thread.id, settings);
     if (
@@ -8903,6 +8921,7 @@ export function createAgentClient({
 
   function clearThread() {
     worktreeCommand = undefined;
+    worktreeScopeChanged = false;
     state.openingMessage = null;
     stopWriterRetry();
     legacySearchAnchors.clear();
@@ -9189,7 +9208,7 @@ export function createAgentClient({
           rememberSavedPage(page, undefined);
           const recent = page.data.toReversed().map(safeTurn);
           state.turns = thread.historyMode === "legacy" ? markLegacyAttempts(recent, legacySearchAnchors) : recent;
-          rememberWorktreeCommand(state.turns, true);
+          restoreWorktreeCommand(state.turns);
           loadedHistoryAccount = account;
           if (state.thread.canAcceptDirectInput !== false) unconfirmed.delete(id);
           state.activeTurnId = readOnlyNotice
@@ -9692,7 +9711,7 @@ export function createAgentClient({
               else snapshot[i] = mergeSavedTurn(snapshot[i], live);
             }
             state.turns = state.thread?.historyMode === "legacy" ? markLegacyAttempts(snapshot, legacySearchAnchors) : snapshot;
-            rememberWorktreeCommand(state.turns, true);
+            restoreWorktreeCommand(state.turns);
             olderCursor = page.nextCursor;
             state.hasOlderTurns = Boolean(olderCursor);
             changed();
@@ -12505,8 +12524,10 @@ export function createAgentClient({
       } else {
         state.turns = replaceById(state.turns, mergeSavedTurn(prior, turn));
       }
-      if (turn.items?.length && state.turns.at(-1)?.id === turn.id)
-        rememberWorktreeCommand([state.turns.at(-1)]);
+      if (state.turns.at(-1)?.id === turn.id && method === "turn/completed") {
+        if (!worktreeScopeChanged && turn.items?.length) restoreWorktreeCommand(state.turns);
+        worktreeRevision++;
+      }
       if (state.historyTurn?.id === turn.id) {
         const anchor = searchTurnCursor(state.historyTurn);
         if (anchor && state.historyTurn[legacyAttempt] !== anchor)
@@ -12612,9 +12633,11 @@ export function createAgentClient({
         executingToolByItems.set(items, commandOutput && latest === previous ? item : latest);
       }
       state.turns = replaceAt(state.turns, turnIndex, { ...turn, items });
-      if (item.type === "commandExecution" && (method === "item/started" || method === "item/completed") &&
-          (turnIndex === -1 || turnIndex === before.length - 1))
-        rememberWorktreeCommand([state.turns.at(-1)]);
+      // An earlier parallel command can complete after the current checkout changed.
+      if (item.type === "commandExecution" && (turnIndex === -1 || turnIndex === before.length - 1) &&
+          (method === "item/started" || (method === "item/completed" && !worktreeScopeChanged)) &&
+          item === items.findLast(entry => entry.type === "commandExecution"))
+        rememberWorktreeCommand(turn.id, item);
       if (
         typeof p.delta === "string" && p.delta && turn === before.at(-1) &&
         turn.id === state.activeTurnId && turn.status === "inProgress" &&
@@ -13793,6 +13816,10 @@ export function createAgentClient({
       return result;
     },
     get worktreeCommand() { return worktreeCommand; },
+    get worktreeRevision() { return worktreeRevision; },
+    get worktreeDirectory() {
+      return localWorktreeDirectory(state.thread?.environments, state.thread?.cwd);
+    },
     async currentWorktree() {
       const params = worktreeCommand ? { turnId: worktreeCommand.turnId, itemId: worktreeCommand.itemId } : {};
       const { worktree } = await worktreeRequest("web/worktree/current", params);
