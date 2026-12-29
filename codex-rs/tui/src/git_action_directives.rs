@@ -5,6 +5,7 @@
 use crate::assistant_directives::AssistantDirective;
 use crate::assistant_directives::QuoteEscaping;
 use crate::assistant_directives::parse_assistant_directive;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -62,18 +63,20 @@ pub(crate) fn parse_assistant_markdown(markdown: &str, cwd: &Path) -> ParsedAssi
     let mut visible_lines = Vec::new();
 
     for line in markdown.lines() {
-        let (visible_line, line_actions) =
-            rewrite_code_comment_line(line, cwd).unwrap_or_else(|| strip_line_directives(line));
+        let (mut visible_line, line_actions) = rewrite_code_comment_line(line, cwd)
+            .map(|(text, actions)| (Cow::Owned(text), actions))
+            .unwrap_or_else(|| strip_line_directives(line));
         for action in line_actions {
             if seen.insert(action.clone()) {
                 git_actions.push(action);
             }
         }
-        visible_lines.push(if visible_line == line {
-            visible_line
-        } else {
-            visible_line.trim_end().to_string()
-        });
+        if let Cow::Owned(text) = &mut visible_line
+            && text != line
+        {
+            text.truncate(text.trim_end().len());
+        }
+        visible_lines.push(visible_line);
     }
 
     while visible_lines
@@ -135,7 +138,7 @@ fn rewrite_code_comment_line(line: &str, cwd: &Path) -> Option<(String, Vec<GitA
     ))
 }
 
-pub(crate) fn strip_line_directives(line: &str) -> (String, Vec<GitActionDirective>) {
+pub(crate) fn strip_line_directives(line: &str) -> (Cow<'_, str>, Vec<GitActionDirective>) {
     let mut visible = String::new();
     let mut actions = Vec::new();
     let mut remaining = line;
@@ -153,12 +156,15 @@ pub(crate) fn strip_line_directives(line: &str) -> (String, Vec<GitActionDirecti
         {
             remaining = suffix;
         } else {
-            visible.push_str(source);
-            return (visible, actions);
+            remaining = source;
+            break;
         }
     }
+    if remaining.len() == line.len() {
+        return (Cow::Borrowed(line), actions);
+    }
     visible.push_str(remaining);
-    (visible, actions)
+    (Cow::Owned(visible), actions)
 }
 
 fn directive_integer(directive: &AssistantDirective<'_>, name: &str) -> Option<i64> {
@@ -294,6 +300,29 @@ mod tests {
         let parsed = parse_assistant_markdown(markdown, Path::new("/repo"));
 
         assert_eq!(parsed.visible_markdown, markdown);
+    }
+
+    #[test]
+    fn keeps_markdown_hard_breaks_beside_rewritten_lines() {
+        let parsed = parse_assistant_markdown(
+            concat!(
+                "\r\nUse Path::new here.  \r\n\r\n",
+                "Checked ::git-stage{cwd=/repo}  \r\n",
+                "  :code-comment{title=Note body=Keep file=src/lib.rs}\r\n",
+                "Done.  \r\n\u{2003}\r\n",
+            ),
+            Path::new("/repo"),
+        );
+        assert_eq!(
+            parsed.visible_markdown,
+            "\nUse Path::new here.  \n\nChecked\n  - Note — src/lib.rs:1\n    Keep\nDone.  "
+        );
+        assert_eq!(
+            parsed.git_actions,
+            [GitActionDirective::Stage {
+                cwd: "/repo".into()
+            }]
+        );
     }
 
     #[test]
