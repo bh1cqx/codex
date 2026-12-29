@@ -122,15 +122,13 @@ async fn resolve(
 
     let state_db_ctx = store.state_db().await;
     if let Some(state_db_ctx) = state_db_ctx.as_deref() {
-        match state_db_ctx.get_thread(thread_id).await {
-            Ok(Some(metadata)) => {
+        match state_db_ctx.thread_rollout_location(thread_id).await {
+            Ok(Some((rollout_path, history_mode))) => {
                 // Once SQLite identifies a thread as paginated, its rollout path is
                 // authoritative: after `thread/revert`, a scan could find an older immutable
                 // rollout for the same thread. Filesystem fallback remains available when SQLite
                 // has no row or identifies the thread as legacy.
-                if let Some(path) =
-                    codex_rollout::existing_rollout_path(metadata.rollout_path.as_path()).await
-                {
+                if let Some(path) = codex_rollout::existing_rollout_path(&rollout_path).await {
                     let session_meta = codex_rollout::read_session_meta_line(&path)
                         .await
                         .ok()
@@ -143,7 +141,7 @@ async fn resolve(
                             .await;
                     }
                 }
-                if metadata.history_mode == ThreadHistoryMode::Paginated {
+                if history_mode == ThreadHistoryMode::Paginated {
                     return Ok(None);
                 }
             }

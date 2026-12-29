@@ -455,6 +455,26 @@ ON CONFLICT(child_thread_id) DO NOTHING
         Ok(row.map(|(source, path)| (source, PathBuf::from(path))))
     }
 
+    /// Read the indexed rollout path and the history mode that controls filesystem fallback.
+    pub async fn thread_rollout_location(
+        &self,
+        id: ThreadId,
+    ) -> anyhow::Result<Option<(PathBuf, ThreadHistoryMode)>> {
+        let row = sqlx::query_as::<_, (String, String)>(
+            "SELECT rollout_path, history_mode FROM threads WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        row.map(|(path, mode)| {
+            Ok((
+                PathBuf::from(path),
+                mode.parse().map_err(anyhow::Error::msg)?,
+            ))
+        })
+        .transpose()
+    }
+
     /// Find a rollout path by thread id using the underlying database.
     pub async fn find_rollout_path_by_id(
         &self,
@@ -2179,6 +2199,10 @@ mod tests {
             runtime.thread_history_access(thread_id).await.unwrap(),
             None
         );
+        assert_eq!(
+            runtime.thread_rollout_location(thread_id).await.unwrap(),
+            None
+        );
         runtime
             .upsert_thread(&metadata)
             .await
@@ -2187,6 +2211,10 @@ mod tests {
         assert_eq!(
             runtime.thread_history_access(thread_id).await.unwrap(),
             Some((ThreadHistoryMode::Legacy, false))
+        );
+        assert_eq!(
+            runtime.thread_rollout_location(thread_id).await.unwrap(),
+            Some((metadata.rollout_path.clone(), ThreadHistoryMode::Legacy))
         );
         assert!(
             runtime
@@ -2212,6 +2240,13 @@ mod tests {
         assert_eq!(
             runtime.thread_history_access(thread_id).await.unwrap(),
             Some((ThreadHistoryMode::Paginated, true))
+        );
+        assert_eq!(
+            runtime.thread_rollout_location(thread_id).await.unwrap(),
+            Some((
+                stale_metadata.rollout_path.clone(),
+                ThreadHistoryMode::Paginated
+            ))
         );
         assert_eq!(
             runtime
