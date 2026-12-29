@@ -724,8 +724,8 @@ client_request_definitions! {
     },
     #[experimental("thread/queue/listText")]
     ThreadQueueListText => "thread/queue/listText" {
-        params: v2::ThreadQueueListParams,
-        serialization: thread_id(params.thread_id),
+        params: v2::ThreadQueueListTextParams,
+        serialization: thread_id(params.page.thread_id),
         response: v2::ThreadQueueListTextResponse,
     },
     #[experimental("thread/queue/update")]

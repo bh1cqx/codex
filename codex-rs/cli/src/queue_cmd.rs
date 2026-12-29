@@ -55,6 +55,7 @@ pub(crate) struct QueueCommand {
     attachments: Vec<PathBuf>,
 
     /// List pending messages in queue order without starting or resuming the session.
+    /// Uploaded files appear by name. Use --id to see their paths.
     #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     list: bool,
 

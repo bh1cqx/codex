@@ -16,6 +16,7 @@ use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueListTextParams;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
@@ -204,9 +205,20 @@ pub async fn list_session_queue_text<T: PartialEq>(
     let compact = same_history_build(&server);
     list_queue_pages(&mut server, thread_id, async |server, params| {
         let page = if compact {
-            queue_text_page(server, params).await?
+            queue_text_page(server, params, true).await?
         } else {
-            queue_full_page(server, params).await?.into()
+            let mut page = queue_full_page(server, params).await?;
+            for input in page.data.iter_mut().flat_map(|row| &mut row.input) {
+                if let UserInput::Text {
+                    text,
+                    text_elements,
+                } = input
+                    && text_elements.is_empty()
+                {
+                    *text = codex_protocol::queue_display::file_label(std::mem::take(text));
+                }
+            }
+            page.into()
         };
         Ok((
             page.data.into_iter().map(&mut project).collect(),
@@ -219,12 +231,16 @@ pub async fn list_session_queue_text<T: PartialEq>(
 async fn queue_text_page(
     server: &mut AppServerSession,
     params: ThreadQueueListParams,
+    attachment_names: bool,
 ) -> Result<ThreadQueueListTextResponse, TypedRequestError> {
     server
         .request_handle()
         .request_typed(ClientRequest::ThreadQueueListText {
             request_id: server.next_request_id(),
-            params,
+            params: ThreadQueueListTextParams {
+                page: params,
+                attachment_names,
+            },
         })
         .await
 }
@@ -315,7 +331,7 @@ pub async fn read_session_queue_item(
             ))
         } else {
             let page = if compact {
-                match queue_text_page(server, params.clone()).await {
+                match queue_text_page(server, params.clone(), false).await {
                     Err(err) if is_method_not_found(&err) => {
                         compact = false;
                         queue_full_page(server, params).await?.into()

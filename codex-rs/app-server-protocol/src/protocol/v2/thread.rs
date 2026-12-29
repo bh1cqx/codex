@@ -1263,6 +1263,17 @@ impl From<QueuedSubmission> for QueuedSubmissionText {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadQueueListTextParams {
+    #[serde(flatten)]
+    pub page: ThreadQueueListParams,
+    /// Display uploaded filenames instead of paths for plain text file references.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attachment_names: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadQueueListTextResponse {
     pub data: Vec<QueuedSubmissionText>,
     pub next_cursor: Option<String>,

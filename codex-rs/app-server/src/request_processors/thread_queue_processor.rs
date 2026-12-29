@@ -18,6 +18,7 @@ use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListPreviewResponse;
 use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueListTextParams;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
@@ -47,6 +48,7 @@ use codex_queue_extension::QueueServiceError;
 use codex_queue_extension::QueuedItem;
 use codex_queue_extension::QueuedItemService;
 use codex_queue_extension::QueuedItemText;
+use codex_queue_extension::QueuedText;
 use codex_thread_store::QueuedUserSubmissionRecord;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ThreadStore;
@@ -263,11 +265,24 @@ impl ThreadQueueRequestProcessor {
 
     pub(crate) async fn list_text(
         &self,
+        params: ThreadQueueListTextParams,
+        drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
+    ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
+        if params.attachment_names {
+            self.list_text_page::<true>(params.page, drain_reader).await
+        } else {
+            self.list_text_page::<false>(params.page, drain_reader)
+                .await
+        }
+    }
+
+    async fn list_text_page<const ATTACHMENT_NAMES: bool>(
+        &self,
         params: ThreadQueueListParams,
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
         let (items, next_cursor) = self
-            .list_page::<QueuedItemText>(params, drain_reader)
+            .list_page::<QueuedText<ATTACHMENT_NAMES>>(params, drain_reader)
             .await?;
         Ok(ThreadQueueListTextResponse {
             data: items

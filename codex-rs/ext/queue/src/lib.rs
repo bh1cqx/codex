@@ -8,6 +8,7 @@ mod display;
 mod service;
 
 pub use display::QueuedItemText;
+pub use display::QueuedText;
 pub use service::EnqueueRequest;
 pub use service::QueueServiceError;
 pub use service::QueuedItem;

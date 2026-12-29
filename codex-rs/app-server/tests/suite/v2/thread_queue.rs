@@ -385,6 +385,9 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         submission(&thread_id, "fitting queued submission"),
     )
     .await?;
+    let name = r#"Review "Q4".docx"#;
+    let path = format!("/workspace/attachments/prompt-{}/{name}", "a5".repeat(32));
+    let reference = format!("Attached file {}", serde_json::to_string(&path)?);
     let queued = queue_item(
         &mut app,
         ThreadQueueAddParams {
@@ -392,6 +395,7 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
             thread_id: thread_id.clone(),
             input: vec![
                 text(&"x".repeat(64 * 1024)),
+                text(&reference),
                 serde_json::from_value(json!({"type":"image","url":"data:image/png;base64,aQ=="}))?,
                 serde_json::from_value(json!({"type":"audio","url":"data:audio/wav;base64,YQ=="}))?,
             ],
@@ -482,6 +486,7 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
             &queued,
             vec![
                 "x".repeat(64 * 1024),
+                reference.clone(),
                 "[Image]".to_owned(),
                 "[Audio]".to_owned(),
             ],
@@ -491,11 +496,14 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         let page: codex_app_server_protocol::ThreadQueueListTextResponse = app
             .request(|request_id| ClientRequest::ThreadQueueListText {
                 request_id,
-                params: ThreadQueueListParams {
-                    thread_id: thread_id.clone(),
-                    watch_during_drain: false,
-                    cursor,
-                    limit: Some(1),
+                params: codex_app_server_protocol::ThreadQueueListTextParams {
+                    attachment_names: false,
+                    page: ThreadQueueListParams {
+                        thread_id: thread_id.clone(),
+                        watch_during_drain: false,
+                        cursor,
+                        limit: Some(1),
+                    },
                 },
             })
             .await?;
@@ -514,6 +522,21 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
             .await?;
         assert_eq!(selected.queued_submission, page.data[0]);
     }
+    let preview: codex_app_server_protocol::ThreadQueueListTextResponse = app
+        .request(|request_id| ClientRequest::ThreadQueueListText {
+            request_id,
+            params: codex_app_server_protocol::ThreadQueueListTextParams {
+                page: ThreadQueueListParams {
+                    thread_id: thread_id.clone(),
+                    watch_during_drain: false,
+                    cursor: Some("1".into()),
+                    limit: Some(1),
+                },
+                attachment_names: true,
+            },
+        })
+        .await?;
+    assert_eq!(preview.data[0].parts[1], name);
     assert_eq!(
         list_queue(&mut app, &thread_id).await?.data,
         vec![first, queued]

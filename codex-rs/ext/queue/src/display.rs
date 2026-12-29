@@ -12,7 +12,9 @@ use codex_protocol::user_input::UserInput;
 use codex_thread_store::QueuedUserSubmissionRecord;
 use serde::Deserialize;
 
-pub struct QueuedItemText {
+pub type QueuedItemText = QueuedText<false>;
+
+pub struct QueuedText<const ATTACHMENT_NAMES: bool> {
     pub id: String,
     pub parts: Vec<String>,
 }
@@ -51,13 +53,16 @@ struct BorrowedPart<'a> {
     file_id: Option<&'a str>,
     #[serde(rename = "detail")]
     _detail: Option<ImageDetail>,
-    #[serde(default, rename = "text_elements")]
-    _elements: Vec<TextElement>,
+    #[serde(default)]
+    text_elements: Vec<TextElement>,
 }
 
 impl BorrowedPart<'_> {
-    fn text(self) -> Option<String> {
+    fn text(self, attachment_names: bool) -> Option<String> {
         match self.kind {
+            "text" if attachment_names && self.text_elements.is_empty() => {
+                self.text.map(codex_protocol::queue_display::file_label)
+            }
             "text" => self.text,
             "image" if self.image_url.or(self.file_id).is_some() => Some("[Image]".into()),
             "audio" if self.audio_url.or(self.file_id).is_some() => Some("[Audio]".into()),
@@ -69,12 +74,17 @@ impl BorrowedPart<'_> {
     }
 }
 
-impl TryFrom<QueuedUserSubmissionRecord> for QueuedItemText {
+impl<const ATTACHMENT_NAMES: bool> TryFrom<QueuedUserSubmissionRecord>
+    for QueuedText<ATTACHMENT_NAMES>
+{
     type Error = QueueServiceError;
 
     fn try_from(row: QueuedUserSubmissionRecord) -> Result<Self, Self::Error> {
         if let Ok(Payload::UserInput { content, .. }) = serde_json::from_str(&row.payload)
-            && let Some(parts) = content.into_iter().map(BorrowedPart::text).collect()
+            && let Some(parts) = content
+                .into_iter()
+                .map(|input| input.text(ATTACHMENT_NAMES))
+                .collect()
         {
             return Ok(Self { id: row.id, parts });
         }
@@ -91,6 +101,12 @@ impl TryFrom<QueuedUserSubmissionRecord> for QueuedItemText {
             .into_iter()
             .map(|part| {
                 Ok(match part {
+                    UserInput::Text {
+                        text,
+                        text_elements,
+                    } if ATTACHMENT_NAMES && text_elements.is_empty() => {
+                        codex_protocol::queue_display::file_label(text)
+                    }
                     UserInput::Text { text, .. } => text,
                     UserInput::Image { .. } | UserInput::LocalImage { .. } => "[Image]".into(),
                     UserInput::Audio { .. } | UserInput::LocalAudio { .. } => "[Audio]".into(),
