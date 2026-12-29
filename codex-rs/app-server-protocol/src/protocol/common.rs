@@ -887,6 +887,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/compressed")]
+    /// List the same rows and cursors, with optional lossless gzip encoding for large pages.
+    ThreadListCompressed => "thread/list/compressed" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        response: v2::ThreadListCompressedResponse,
+    },
     #[experimental("thread/list/byLabel")]
     /// Match the exact displayed label in `searchTerm` after resolving catalog names.
     ThreadListByLabel => "thread/list/byLabel" {

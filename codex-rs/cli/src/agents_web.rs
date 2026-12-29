@@ -1059,6 +1059,9 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webModelLaunchDefaults": true,
         "webIdleRestart": true,
     });
+    if browser_protocols(headers).any(|p| p == "codex-catalog-gzip") {
+        params["webCatalogGzip"] = true.into();
+    }
     if route == "catalog" {
         params["webCatalogPages"] = true.into();
     } else {
@@ -3769,6 +3772,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|p| p["webCatalogItemPage"] == true);
+            tab.requested_catalog_gzip = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webCatalogGzip"] == true);
             tab.requested_catalog_excerpts = req
                 .params
                 .as_ref()
@@ -4529,6 +4536,7 @@ struct BrowserTab {
     requested_drain: bool,
     supports_drain: bool,
     requested_catalog_excerpts: bool,
+    requested_catalog_gzip: bool,
     requested_item_types: bool,
     requested_queue_preview: bool,
     queue_previews: HashMap<RequestId, ThreadScope>,
@@ -5247,6 +5255,9 @@ impl BrowserTab {
                     Some(json!({"roots":[directory.cwd],"query":query,"cancellationToken":token}));
             }
             _ => (),
+        }
+        if req.method == "thread/list" && self.requested_catalog_gzip && self.matching_daemon_build {
+            req.method = "thread/list/compressed".into();
         }
         if let Some(projection) = saved_output::Projection::take(req, self.matching_daemon_build)? {
             self.output_reads.insert(req.id.clone(), projection);

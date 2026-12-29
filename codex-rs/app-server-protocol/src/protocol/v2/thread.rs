@@ -2017,6 +2017,20 @@ pub struct ThreadListResponse {
     pub backwards_cursor: Option<String>,
 }
 
+/// A catalog page, optionally encoded as gzip-compressed UTF-8 JSON.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ThreadListCompressedResponse {
+    Page(ThreadListResponse),
+    Gzip {
+        #[ts(rename = "decodedBytes")]
+        decoded_bytes: u32,
+        #[ts(rename = "webCatalogGzip")]
+        web_catalog_gzip: String,
+    },
+}
+
 /// Total number of distinct saved root sessions matching the supplied filters and limit.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

@@ -108,6 +108,7 @@ codex-utils-path-uri = { workspace = true }
 codex-utils-string = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
+flate2 = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -155,7 +156,6 @@ base64 = { workspace = true }
 codex-rollout-trace = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 core_test_support = { workspace = true }
-flate2 = { workspace = true }
 hmac = { workspace = true }
 http = { workspace = true }
 insta = { workspace = true }

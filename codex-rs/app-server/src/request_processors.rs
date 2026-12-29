@@ -563,6 +563,7 @@ mod remote_control_processor;
 mod rollout;
 mod search;
 mod thread_attachments;
+mod catalog_compression;
 mod thread_enrichment;
 mod thread_fork_goal;
 mod thread_input;

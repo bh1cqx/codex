@@ -436,6 +436,66 @@ async function verify(browser, mode) {
     await page.close();
   }
 }
+async function compressedCatalogOrder(browser) {
+  const { gzipSync } = require("node:zlib");
+  const page = await browser.newPage();
+  let peer;
+  const preview = "Long catalog title 👋🏽 ".repeat(2000);
+  const packed = id => {
+    const result = JSON.stringify({ data: [{ id: ids[0], preview }], nextCursor: null });
+    return JSON.stringify({ id, result: { decodedBytes: Buffer.byteLength(result), webCatalogGzip: gzipSync(result).toString("base64") } });
+  };
+  try {
+    await fixture(ids, request => { peer = request.peer; return false; })(page);
+    await page.goto(origin);
+    await page.evaluate(() => {
+      window.catalogFixture = ccxBoot.takeSocket("fixture");
+      const peer = window.catalogFixture;
+      return new Promise(resolve => {
+        peer.addEventListener("open", () => {
+          peer.send(JSON.stringify({ id: "handshake", method: "thread/loaded/list", params: {} }));
+          resolve();
+        }, { once: true });
+      });
+    });
+    const capture = () => page.evaluate(() => {
+      const native = window.DecompressionStream;
+      const held = new Promise(resolve => { window.releaseCatalogPage = resolve; });
+      window.catalogInflating = false;
+      window.DecompressionStream = class {
+        constructor(format) {
+          const codec = new native(format);
+          return { writable: codec.writable, readable: codec.readable.pipeThrough(new TransformStream({
+            async transform(bytes, controller) { window.catalogInflating = true; await held; controller.enqueue(bytes); },
+          })) };
+        }
+      };
+      window.catalogMessages = [];
+      window.catalogFixture.addEventListener("message", ({data}) => {
+        const msg = JSON.parse(data);
+        window.catalogMessages.push([msg.id ?? msg.method, msg.result?.data?.[0]?.preview ?? null]);
+      });
+    });
+    await expect.poll(() => Boolean(peer)).toBe(true);
+    await capture();
+    peer.send(packed("page-2"));
+    await page.waitForFunction(() => window.catalogInflating);
+    peer.send(JSON.stringify({ method: "thread/deleted", params: { threadId: ids[0] } }));
+    peer.send(packed("page-1"));
+    peer.send(JSON.stringify({ method: "account/updated", params: {} }));
+    await page.evaluate(() => window.releaseCatalogPage());
+    await expect.poll(() => page.evaluate(() => window.catalogMessages)).toEqual([
+      ["page-2", preview], ["thread/deleted", null], ["page-1", preview], ["account/updated", null],
+    ]);
+    await capture();
+    peer.send(packed("disconnected"));
+    await page.waitForFunction(() => window.catalogInflating);
+    await page.evaluate(() => { window.catalogFixture.close(); window.releaseCatalogPage(); });
+    await page.waitForFunction(() => window.catalogFixture.readyState === WebSocket.CLOSED);
+    assert.deepEqual(await page.evaluate(() => window.catalogMessages), []);
+  } finally { await page.close(); }
+}
+
 async function verifyReconnectFocus(browser, moveFocus) {
   const page = await browser.newPage();
   let firstSocket, reconnect;
@@ -818,6 +878,7 @@ async function verifyStreamedCatalog(browser) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    await compressedCatalogOrder(browser);
     await verifyStreamedCatalog(browser);
     for (const boot of [true, false])
       for (const principal of [true, false]) await verifyReorderedSelection(browser, principal, boot);

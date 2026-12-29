@@ -31,11 +31,77 @@ const ccxBoot = (() => {
   }
   const url = new URL("/rpc", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const catalogGzip = typeof DecompressionStream === "function";
   const startupProtocol = "codex-web-startup-v1";
   const connect = (token, route) => new WebSocket(url, [
     "codex-web", `codex-token.${token}`,
-    ...(route ? [startupProtocol, `codex-route.${route}`] : []),
+    ...(route ? [startupProtocol, `codex-route.${route}`, ...(catalogGzip ? ["codex-catalog-gzip"] : [])] : []),
   ]);
+
+  async function inflateCatalog(result) {
+    const { decodedBytes: size, webCatalogGzip: encoded } = result;
+    if (typeof encoded !== "string" || !Number.isSafeInteger(size) || size < 1 || size >= 128 * 1024 * 1024 || encoded.length >= size)
+      throw Error("Invalid compressed catalog size.");
+    const compressed = Uint8Array.fromBase64
+      ? Uint8Array.fromBase64(encoded)
+      : Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const reader = stream.getReader(), bytes = new Uint8Array(size);
+    let offset = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (offset + value.length > size) throw Error("Invalid expanded catalog size.");
+        bytes.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      await reader.cancel();
+    }
+    if (offset !== size) throw Error("Incomplete compressed catalog.");
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  }
+
+  function orderedCatalogSocket(peer) {
+    if (!catalogGzip) return peer;
+    // Preserve socket order across asynchronous inflation and the boot-to-app handoff.
+    let tail, queuedBytes = 0;
+    const delivered = new WeakSet();
+    peer.addEventListener("message", event => {
+      if (delivered.has(event)) return;
+      const text = event.data;
+      const packed = typeof text === "string" && /"result":\{"(?:decodedBytes|webCatalogGzip)":/.test(text.slice(0, 256));
+      if (!packed && !tail) return;
+      event.stopImmediatePropagation();
+      queuedBytes += text.length;
+      if (queuedBytes > 128 * 1024 * 1024) return peer.close();
+      const deliver = async () => {
+        if (peer.readyState !== WebSocket.OPEN) return;
+        let data = text;
+        if (packed) {
+          const message = JSON.parse(text);
+          if (message.id != null && !message.method && message.result?.webCatalogGzip) {
+            const { result, ...envelope } = message;
+            const envelopeBytes = new TextEncoder().encode(JSON.stringify({ ...envelope, result: null })).length - 4;
+            if (result.decodedBytes + envelopeBytes > 128 * 1024 * 1024) throw Error("Catalog reply too large.");
+            message.result = await inflateCatalog(result);
+            data = JSON.stringify(message);
+          }
+        }
+        if (peer.readyState !== WebSocket.OPEN) return;
+        const next = new MessageEvent("message", { data, origin: event.origin });
+        delivered.add(next);
+        peer.dispatchEvent(next);
+      };
+      const pending = tail = (tail ?? Promise.resolve()).then(deliver).catch(() => peer.close());
+      pending.then(() => {
+        queuedBytes -= text.length;
+        if (tail === pending) tail = undefined;
+      });
+    });
+    return peer;
+  }
 
   function readReceipt(value) {
     const position = value?.firstUnread;
@@ -75,6 +141,7 @@ const ccxBoot = (() => {
       return method.startsWith("account/") || method.startsWith("thread/") || method.startsWith("turn/");
     },
     params: {
+      ...(catalogGzip && { webCatalogGzip: true }),
       clientInfo: { name: "codex_agents_web", version: "1" },
       capabilities: { experimentalApi: true, requiredHumanApproval: true },
       webCatalogMessageExcerpts: true,
@@ -624,7 +691,7 @@ const ccxBoot = (() => {
     try {
       const startupRoute = ordinaryCatalog ? "catalog" : direct && window.navigation &&
         `${wantsPreview ? "session" : "turn"}.${direct}`;
-      pending = connect(initialToken, startupRoute);
+      pending = orderedCatalogSocket(connect(initialToken, startupRoute));
       pending.addEventListener("open", initialize, { once: true });
       if ((startupRoute || sideRoute) && window.navigation) {
         startupVisit = new AbortController();
@@ -685,7 +752,7 @@ const ccxBoot = (() => {
       if (peer && peer.readyState < WebSocket.CLOSING && token === initialToken && sameVisit())
         return peer;
       discard({ keepRetryFocus: !peer && token === initialToken && catalogFocus?.current?.() });
-      return connect(token, route);
+      return orderedCatalogSocket(connect(token, route));
     },
   };
 })();
