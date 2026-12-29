@@ -1075,18 +1075,18 @@ export function installStatusFilters() {
     const focused = document.activeElement;
     const focusedOverflow = focused === more && more.value === active;
     const current = activeButton();
-    for (const button of buttons) button.toggleAttribute("hidden", !eligible.includes(button));
+    const candidates = phone.matches ? eligible.slice(0, 3) : eligible;
+    for (const button of buttons) button.toggleAttribute("hidden", !candidates.includes(button));
     const style = getComputedStyle(bar);
     const available =
       width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     const gap = parseFloat(style.columnGap);
-    const widths = eligible.map(
+    const widths = candidates.map(
       (button) => button.getBoundingClientRect().width + gap,
     );
     let used = widths.reduce((sum, item) => sum + item, -gap);
-    let shown = eligible.length;
-    const limit = phone.matches ? 3 : shown;
-    const overflow = used > available || shown > limit;
+    let shown = candidates.length;
+    const overflow = used > available || shown < eligible.length;
     more.toggleAttribute("hidden", !overflow);
     if (overflow) {
       // Fixed-size selects use the widest option. Content-sized selects use only the selected label.
@@ -1099,7 +1099,7 @@ export function installStatusFilters() {
       const defaultWidth = more.getBoundingClientRect().width;
       used += defaultWidth + gap;
       const trim = () => {
-        while (shown && (used > available || shown > limit))
+        while (shown && used > available)
           used -= widths[--shown];
       };
       trim();

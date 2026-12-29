@@ -578,6 +578,10 @@ async function checkBatchedLayout(browser) {
     const reads = await page.evaluate(async () => {
       const space = document.querySelector("#filters").parentElement;
       const rect = space.getBoundingClientRect.bind(space);
+      const overflowButton = document.querySelector('#filters [data-filter="saved"]');
+      const overflowRect = overflowButton.getBoundingClientRect.bind(overflowButton);
+      let overflowReads = 0;
+      overflowButton.getBoundingClientRect = () => { overflowReads++; return overflowRect(); };
       let count = 0;
       let changes = 0;
       const observer = new MutationObserver(records => { changes += records.length; });
@@ -592,9 +596,11 @@ async function checkBatchedLayout(browser) {
       changes += observer.takeRecords().length;
       observer.disconnect();
       delete space.getBoundingClientRect;
-      return { count, changes, optionSizing: CSS.supports("field-sizing", "content") };
+      delete overflowButton.getBoundingClientRect;
+      return { count, changes, overflowReads, optionSizing: CSS.supports("field-sizing", "content") };
     });
     assert.equal(reads.count, 1, "Two filter layout notifications share one measurement");
+    assert.equal(reads.overflowReads, 0, "A phone measures only buttons that can appear outside More");
     if (reads.optionSizing) assert.equal(reads.changes, 0, "Refitting the same width retains native options");
   } finally {
     await page.close();
@@ -613,10 +619,10 @@ async function checkLiveStatusCounts(browser) {
     await frame(page);
     await page.evaluate(() => {
       const bar = document.getElementById("filters");
-      const hidden = bar.querySelector('button[data-filter="idle"]');
+      const working = bar.querySelector('button[data-filter="working"]');
       window.filterWidthsRead = 0;
-      const rect = hidden.getBoundingClientRect.bind(hidden);
-      hidden.getBoundingClientRect = () => {
+      const rect = working.getBoundingClientRect.bind(working);
+      working.getBoundingClientRect = () => {
         window.filterWidthsRead++;
         return rect();
       };
