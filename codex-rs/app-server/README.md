@@ -258,6 +258,11 @@ and `[Audio]`. To read the full typed input for one queued submission, use
 `thread/queue/readText` accepts the same IDs. Its `queuedSubmission` contains
 the selected row's `id` and display `parts` as in `thread/queue/listText`.
 
+Experimental `thread/queue/listPreview` accepts the same pagination and drain-watch
+parameters as `thread/queue/list`. Its rows omit inline image and audio data URLs and
+include `webInputRevision` when a URL was omitted. The revision identifies the full
+input that `thread/queue/read` returns.
+
 # Thread read state (experimental)
 
 Local durable user threads and agent-created chats (`agent_created_thread`) expose a `readState` on the

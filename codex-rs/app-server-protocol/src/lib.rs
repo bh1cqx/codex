@@ -1,6 +1,7 @@
 mod experimental_api;
 mod precomputed_exports;
 mod protocol;
+pub mod queue_preview;
 pub mod rpc;
 mod turn_metadata_extractors;
 

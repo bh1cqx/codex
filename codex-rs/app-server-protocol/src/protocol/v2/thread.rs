@@ -1308,6 +1308,16 @@ pub struct ThreadQueueReorderResponse {}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadQueueListPreviewResponse {
+    /// Queue rows with inline image/audio URLs omitted and a full-input revision on those rows.
+    pub data: Vec<JsonValue>,
+    pub supports_expected_input: bool,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadQueueStartParams {
     pub thread_id: String,
     #[ts(optional = nullable)]

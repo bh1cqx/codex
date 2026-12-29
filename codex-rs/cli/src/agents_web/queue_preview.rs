@@ -5,16 +5,14 @@ use super::catalog_membership;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use codex_app_server_protocol::JSONRPCRequest;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::queue_preview::project_row;
+use codex_app_server_protocol::queue_preview::revision;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
-use sha2::Digest;
-use sha2::Sha256;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -52,23 +50,12 @@ pub(super) fn prepare(req: &mut JSONRPCRequest, tab: &mut BrowserTab) -> Result<
     if tab.queue_previews.contains_key(&req.id) {
         return Err("This queue request ID is already in use.");
     }
+    if tab.matching_daemon_build && !tab.thread.as_ref().is_some_and(|t| t.ephemeral) {
+        req.method = "thread/queue/listPreview".into();
+    }
     tab.queue_previews.insert(req.id.clone(), scope);
     req.id = RequestId::String(format!("{PREFIX}{}", json!(req.id)));
     Ok(())
-}
-
-fn inline(part: &Value) -> bool {
-    matches!(part["type"].as_str(), Some("image" | "audio"))
-        && part["url"].as_str().is_some_and(|url| {
-            url.get(..5)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
-        })
-}
-
-fn revision(input: &Value) -> Result<String> {
-    let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, input)?;
-    Ok(URL_SAFE_NO_PAD.encode(hash.finalize()))
 }
 
 fn project(page: &mut Value) -> Result<()> {
@@ -77,20 +64,7 @@ fn project(page: &mut Value) -> Result<()> {
         .and_then(Value::as_array_mut)
         .context("Invalid queue page.")?
     {
-        let input = row.get_mut("input").context("Invalid queued input.")?;
-        let parts = input.as_array().context("Invalid queued input.")?;
-        if parts.iter().any(inline) {
-            let rev = revision(input)?;
-            for part in input
-                .as_array_mut()
-                .into_iter()
-                .flatten()
-                .filter(|part| inline(part))
-            {
-                part.as_object_mut().expect("media part").remove("url");
-            }
-            row["webInputRevision"] = rev.into();
-        }
+        project_row(row)?;
     }
     Ok(())
 }

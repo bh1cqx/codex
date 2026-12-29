@@ -1741,6 +1741,16 @@ impl MessageProcessor {
                 .reorder(params)
                 .await
                 .map(|response| Some(response.into())),
+            ClientRequest::ThreadQueueListPreview { params, .. } => self
+                .thread_queue_processor
+                .list_preview(
+                    params,
+                    self.turn_admission
+                        .recovering_queues()
+                        .then_some((&self.thread_processor, connection_id)),
+                )
+                .await
+                .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueStart { params, .. } => self
                 .thread_queue_processor
                 .start(&request_id, params)

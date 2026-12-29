@@ -451,6 +451,30 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         .await?;
     assert_eq!(read.queued_submission, queued);
     assert_eq!(second_page.next_cursor, None);
+    for (cursor, expected) in [(None, &first), (Some("1".to_owned()), &queued)] {
+        let preview: codex_app_server_protocol::ThreadQueueListPreviewResponse = app
+            .request(|request_id| ClientRequest::ThreadQueueListPreview {
+                request_id,
+                params: ThreadQueueListParams {
+                    thread_id: thread_id.clone(),
+                    watch_during_drain: false,
+                    cursor: cursor.clone(),
+                    limit: Some(1),
+                },
+            })
+            .await?;
+        let mut row = serde_json::to_value(expected)?;
+        codex_app_server_protocol::queue_preview::project_row(&mut row)?;
+        assert_eq!(preview.data, vec![row]);
+        assert_eq!(
+            preview.next_cursor,
+            cursor.is_none().then(|| "1".to_owned())
+        );
+        assert_eq!(
+            preview.supports_expected_input,
+            second_page.supports_expected_input
+        );
+    }
     for (cursor, expected, parts) in [
         (None, &first, vec!["fitting queued submission".to_owned()]),
         (

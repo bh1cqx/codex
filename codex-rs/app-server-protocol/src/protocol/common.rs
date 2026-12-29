@@ -744,6 +744,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadQueueReorderResponse,
     },
+    #[experimental("thread/queue/listPreview")]
+    ThreadQueueListPreview => "thread/queue/listPreview" {
+        params: v2::ThreadQueueListParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueListPreviewResponse,
+    },
     #[experimental("thread/queue/start")]
     ThreadQueueStart => "thread/queue/start" {
         params: v2::ThreadQueueStartParams,

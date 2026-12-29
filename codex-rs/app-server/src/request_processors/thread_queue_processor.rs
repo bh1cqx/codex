@@ -16,6 +16,7 @@ use codex_app_server_protocol::ThreadQueueAddResponse;
 use codex_app_server_protocol::ThreadQueueDeleteParams;
 use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
+use codex_app_server_protocol::ThreadQueueListPreviewResponse;
 use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
@@ -332,6 +333,29 @@ impl ThreadQueueRequestProcessor {
             .await
             .map_err(queue_error)?;
         Ok(ThreadQueueReorderResponse {})
+    }
+
+    pub(crate) async fn list_preview(
+        &self,
+        params: ThreadQueueListParams,
+        drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
+    ) -> Result<ThreadQueueListPreviewResponse, JSONRPCErrorError> {
+        let page = self.list(params, drain_reader).await?;
+        let data = page
+            .data
+            .into_iter()
+            .map(|row| {
+                let mut row = serde_json::to_value(row)?;
+                codex_app_server_protocol::queue_preview::project_row(&mut row)?;
+                anyhow::Ok(row)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(|error| internal_error(error.to_string()))?;
+        Ok(ThreadQueueListPreviewResponse {
+            data,
+            supports_expected_input: page.supports_expected_input,
+            next_cursor: page.next_cursor,
+        })
     }
 
     pub(crate) async fn start(
