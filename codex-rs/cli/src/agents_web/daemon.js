@@ -14120,6 +14120,10 @@ export function createAgentClient({
           (hasCatalogMembership(parent) && (recentSideChecks.get(parent) ?? 0) <= Date.now())))
         return recentSideRequest.done;
     },
+    get selectedRecentSide() {
+      const chat = recentSideById.get(state.selectedId);
+      return chat?.parentId === state.mainId ? chat : undefined;
+    },
     waitingForInitialPreview(id) {
       return !details.has(id) && ((state.catalogStatus === "loading" && Boolean(listing?.initialRows)) ||
         previewQueue.has(id) || previewJobs.has(id));

@@ -543,7 +543,16 @@ async function recentSideHeader(browser, mobile) {
     const chat = { id: foreign, name: null, preview: prompt, status: { type: "active" },
       updatedAt: Math.floor(Date.now() / 1000) - 60 };
     const api = backend(true, [chat]);
-    await fixture([main, other], api.handle)(page);
+    await fixture([main, other], request => {
+      if (request.method !== "thread/resume" || request.params.threadId !== foreign)
+        return api.handle(request);
+      const turns = Array.from({ length: 8 }, (_, i) => completed("later-" + i, "Later question " + i, "Later answer " + i));
+      request.peer.send(JSON.stringify({ id: request.id, result: {
+        thread: { ...chat, cwd: "/workspace/sample", historyMode: "paginated", attachedToThreadId: main },
+        initialTurnsPage: { data: turns.toReversed(), nextCursor: "earlier" },
+      } }));
+      return true;
+    })(page);
     await page.goto(`${origin}/?thread=${main}#token=test`);
     await body(page, "Parent reference only");
     const nav = page.getByRole("navigation", { name: "Recent side chats" });
@@ -564,6 +573,8 @@ async function recentSideHeader(browser, mobile) {
     await open(working);
     await side(page, foreign);
     await nav.locator('[aria-current="page"]').getByText(prompt, { exact: true }).waitFor();
+    await expect(page.locator("#conversation-title")).toHaveText(prompt);
+    await expect(page).toHaveTitle(prompt + " · Codex");
     await input(page).fill("Release draft");
     await open(idle);
     await side(page, saved, "Saved side response");

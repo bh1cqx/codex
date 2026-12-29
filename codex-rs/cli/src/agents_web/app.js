@@ -2159,6 +2159,9 @@ function selectedSideTitle() {
   }
   const chat = selected.chat;
   if (chat?.name || chat?.preview) return sideTitle(chat);
+  const recent = client.selectedRecentSide;
+  if (recent?.name || recent?.preview) return sideTitle(recent);
+  if (state.hasOlderTurns) return "Side conversation";
   const first = state.turns[0]?.items?.find(
     (item) => item.type === "userMessage" && !isStreamRetry(item),
   );
