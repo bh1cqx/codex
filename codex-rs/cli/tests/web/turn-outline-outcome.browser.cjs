@@ -7,14 +7,18 @@ const owner = {
   id, name: "Field survey", cwd: "/workspace", source: "cli",
   historyMode: "paginated", status: { type: "idle" }, canAcceptDirectInput: true,
 };
+const uploadDirectory = "/" + "workspace/".repeat(20) + "attachments/prompt-" + "ab".repeat(32);
+const upload = name => "Attached file " + JSON.stringify(uploadDirectory + "/" + name);
+const reportName = 'Ship notes “Q4”.docx';
 const turns = Array.from({ length: 77 }, (_, i) => {
   const status = i === 76 ? "inProgress" : [46, 67].includes(i) ? "failed"
     : [0, 50, 70].includes(i) ? "interrupted" : "completed";
   const prompt = i === 46 ? "Inspect basalt specimen" : i === 67 ? "Inspect sandstone specimen" : `Sample ${i}`;
+  const texts = i === 4 ? [upload(reportName), upload("readings.bin")] : [prompt];
   return {
     id: `survey-${i}`, status, startedAt: 1704103200 - i * 86400, durationMs: 6000,
     items: [
-      { id: `user-${i}`, type: "userMessage", content: [{type: "text", text: prompt}] },
+      { id: `user-${i}`, type: "userMessage", content: texts.map(text => ({type:"text", text, text_elements:[]})) },
       { id: `reply-${i}`, type: "agentMessage", phase: "final_answer", text: `Observations for sample ${i}` },
     ],
   };
@@ -76,6 +80,15 @@ async function check(browser, touch) {
       },
     }));
     await open();
+    const fileTitle = reportName + " readings.bin";
+    await expect(results.getByText(fileTitle, {exact:true})).toBeVisible();
+    await query.fill("readings.bin");
+    await expect(results).toHaveCount(1);
+    await expect(results.locator("strong")).toHaveText(fileTitle);
+    await expect(results.locator("mark")).toHaveText("readings.bin");
+    await query.fill("attachments/prompt-");
+    await expect(results).toHaveCount(1);
+    await expect(results.locator("mark")).toHaveText("attachments/prompt-");
     await query.fill("Sample");
     await query.press("ArrowDown");
     const activeOption = await query.getAttribute("aria-activedescendant");

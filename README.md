@@ -339,6 +339,8 @@ Choose **Open at first unread** from a session’s menu to resume at the first u
 
 Choose the magnifying glass beside the turn’s link button to **Search this turn** for visible prompts and replies. The author filter and **More matches** stay within the selected turn. In either message search, **Match case** uses the capitalization you entered and **Whole words** excludes matches inside a larger word. Older daemons can apply these options to loaded messages.
 
+The turn outline shows uploaded files by name. You can search for a filename or its saved path.
+
 In **Turn outline**, choose an **Outcome** to show failed, interrupted, completed or in-progress turns. **Count outcomes** shows a snapshot of all four totals across the saved conversation. On an older daemon, while offline, or in a temporary conversation, it counts the loaded turns and labels them **Loaded turns**. Use **Refresh counts** to count again. Use **Find earlier turns** to continue through older history. You can combine the outcome with prompt text or a displayed date. Opening a result and returning to the outline restores the outcome and search text.
 
 Messages and the turn outline show the local date beside the time for any day other than today. Dates outside the current year include the year. You can search the outline by the date or time shown.

@@ -778,7 +778,7 @@ export function editableQueueText(part) {
   );
 }
 
-export function queuedTextLabel(part) {
+export function promptTextLabel(part) {
   const text = part.text;
   if (typeof text !== "string" || !text.startsWith(attachedFilePrefix + '"') || !text.endsWith('"') || !editableQueueText(part)) return text;
   try {

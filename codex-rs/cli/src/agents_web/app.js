@@ -9,7 +9,7 @@ import {
   itemLifecycle,
   canAcceptCatalogInput,
   editableQueueText,
-  queuedTextLabel,
+  promptTextLabel,
   fullCatalogMessageText,
   editPluginBindings,
   recalledPluginPrompt,
@@ -12926,12 +12926,17 @@ function* outlinePrompts(turn, questions) {
     // The transcript replaces a native reply envelope with its question card.
     const content = item.content ?? [];
     const inputs = rows ? content.filter((part) => part.type !== "text") : content;
-    const text = inputs
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join(" ")
-      .trim();
-    if (text) yield [item, text];
+    const textParts = inputs.filter((part) => part.type === "text");
+    if (textParts.length) {
+      let hasFile = false;
+      const label = textParts.map(part => {
+        const value = promptTextLabel(part);
+        if (value !== part.text) hasFile = true;
+        return value;
+      }).join(" ").trim();
+      if (label) yield [item, label];
+      if (hasFile) yield [item, textParts.map(part => part.text).join(" ").trim()];
+    }
     for (const part of inputs) {
       if (part.type === "text") continue;
       const attachment = userAttachment(part, inputs);
@@ -24009,7 +24014,7 @@ function queuedMessageLabel(input) {
   for (let i = 0; i < input.length && head.length < length; i++) {
     if (i) head += " ";
     const part = input[i];
-    const label = part.type === "text" ? queuedTextLabel(part) : part.name || part.path || readableType(part.type);
+    const label = part.type === "text" ? promptTextLabel(part) : part.name || part.path || readableType(part.type);
     head += String(label ?? "").slice(0, length - head.length);
   }
   return ccxBoot.catalogLabel(head);
