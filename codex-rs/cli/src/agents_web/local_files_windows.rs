@@ -60,7 +60,7 @@ fn local_disk(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn pin(path: &Path) -> io::Result<File> {
+pub(in crate::agents_web) fn pin(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -89,13 +89,14 @@ pub(super) fn open(path: &Path, regular_file: bool) -> io::Result<File> {
 fn directory_path(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     let canonical = std::fs::canonicalize(path)?;
     local_disk(&canonical)?;
-    let mut parents = canonical.ancestors().collect::<Vec<_>>();
-    parents.reverse();
-    let locks = parents
-        .into_iter()
-        .map(pin)
-        .collect::<io::Result<Vec<_>>>()?;
+    let locks = pin_directory_ancestors(&canonical)?;
     Ok((canonical, locks))
+}
+
+pub(in crate::agents_web) fn pin_directory_ancestors(path: &Path) -> io::Result<Vec<File>> {
+    let mut parents = path.ancestors().collect::<Vec<_>>();
+    parents.reverse();
+    parents.into_iter().map(pin).collect()
 }
 fn kind(m: &Metadata) -> &'static str {
     if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
