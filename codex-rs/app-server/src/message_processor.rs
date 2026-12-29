@@ -1696,6 +1696,11 @@ impl MessageProcessor {
                 )
                 .await
                 .map(|response| Some(response.into())),
+            ClientRequest::ThreadQueueRead { params, .. } => self
+                .thread_queue_processor
+                .read(params)
+                .await
+                .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueList { params, .. } => self
                 .thread_queue_processor
                 .list(

@@ -415,6 +415,18 @@ impl QueuedItemService {
             .await
     }
 
+    pub async fn get(
+        &self,
+        thread_id: ThreadId,
+        queued_item_id: &str,
+    ) -> Result<Option<QueuedItem>, QueueServiceError> {
+        self.queue
+            .get(thread_id, queued_item_id)
+            .await?
+            .map(QueuedItem::try_from)
+            .transpose()
+    }
+
     pub async fn list_page(
         &self,
         thread_id: ThreadId,

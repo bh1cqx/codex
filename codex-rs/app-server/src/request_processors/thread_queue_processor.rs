@@ -18,6 +18,8 @@ use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
+use codex_app_server_protocol::ThreadQueueReadParams;
+use codex_app_server_protocol::ThreadQueueReadResponse;
 use codex_app_server_protocol::ThreadQueueReorderParams;
 use codex_app_server_protocol::ThreadQueueReorderResponse;
 use codex_app_server_protocol::ThreadQueueStartParams;
@@ -151,6 +153,27 @@ impl ThreadQueueRequestProcessor {
             .map_err(queue_error)?;
         Ok(ThreadQueueAddResponse {
             queued_submission: api_queued_submission(queued_item)?,
+        })
+    }
+
+    pub(crate) async fn read(
+        &self,
+        params: ThreadQueueReadParams,
+    ) -> Result<ThreadQueueReadResponse, JSONRPCErrorError> {
+        let (thread_id, ..) = self.require_thread(&params.thread_id).await?;
+        let item = self
+            .service()?
+            .get(thread_id, &params.queued_submission_id)
+            .await
+            .map_err(queue_error)?
+            .ok_or_else(|| {
+                invalid_request(format!(
+                    "queued submission not found: {}",
+                    params.queued_submission_id
+                ))
+            })?;
+        Ok(ThreadQueueReadResponse {
+            queued_submission: api_queued_submission(item)?,
         })
     }
 
