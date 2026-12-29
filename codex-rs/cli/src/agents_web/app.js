@@ -20796,6 +20796,21 @@ function directorySeparator(path) {
 }
 // Use just enough of the path to distinguish checkouts with the same name.
 function directoryLabels(paths) {
+  const labels = new Map(), names = new Set(), repeated = new Set();
+  for (const path of paths) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    if (!name || name.includes("\\")) return directorySuffixLabels(paths);
+    if (names.has(name)) repeated.add(name);
+    else names.add(name);
+    labels.set(path, name);
+  }
+  if (repeated.size) {
+    const ambiguous = [...paths].filter(path => repeated.has(labels.get(path)));
+    for (const [path, label] of directorySuffixLabels(ambiguous)) labels.set(path, label);
+  }
+  return labels;
+}
+function directorySuffixLabels(paths) {
   const counts = new Map();
   const suffixes = new Map();
   for (const path of paths) {

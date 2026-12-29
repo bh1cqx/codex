@@ -407,6 +407,12 @@ async function check(browser, mobile) {
         .locator(":scope > bdi")
         .evaluate((n) => n.classList.contains("sr-only"))),
     );
+    records[1] = { ...records[1], cwd: east };
+    await page.locator("#refresh").click();
+    await qualifier(1).waitFor();
+    assert((await qualifier(0).textContent()).startsWith("west/"));
+    assert((await qualifier(1).textContent()).startsWith("east/"));
+    assert.equal(await qualifier(2).count(), 0);
     assert.deepEqual(pageErrors, []);
   } finally {
     await page.close();
