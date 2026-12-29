@@ -494,6 +494,32 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn drain_rejoin_accepts_history_projection_and_rejects_runtime_overrides() {
+        let params = serde_json::json!({
+            "threadId": "active", "excludeTurns": true,
+            "initialTurnsPage": {"limit": 1, "sortDirection": "desc", "itemsView": "full"},
+        });
+        let eligible = |value| {
+            ThreadRequestProcessor::is_observation_resume(
+                &serde_json::from_value(value).expect("valid resume parameters"),
+            )
+        };
+        assert!(eligible(params.clone()));
+        for (field, value) in [
+            ("path", serde_json::json!("/another/rollout")),
+            ("history", serde_json::json!([])),
+            ("cwd", serde_json::json!("/another")),
+            ("config", serde_json::json!({})),
+            ("model", serde_json::json!("different")),
+            ("serviceTier", serde_json::Value::Null),
+        ] {
+            let mut changed = params.clone();
+            changed[field] = value;
+            assert!(!eligible(changed), "{field}");
+        }
+    }
+
+    #[test]
     fn validate_dynamic_tools_rejects_unsupported_input_schema() {
         let tools = vec![dynamic_tool(
             /*namespace*/ None,

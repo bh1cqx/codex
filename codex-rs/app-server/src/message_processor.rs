@@ -1181,10 +1181,19 @@ impl MessageProcessor {
             | ClientRequest::ThreadQueueReorder { .. } => {
                 (Some(self.turn_admission.admit_queue_write()?), false)
             }
+            ClientRequest::ThreadResume { params, .. } => match self.turn_admission.admit() {
+                Ok(permit) => (Some(permit), false),
+                Err(_)
+                    if self.turn_admission.recovering_queues()
+                        && ThreadRequestProcessor::is_observation_resume(params) =>
+                {
+                    (None, false)
+                }
+                Err(error) => return Err(error),
+            },
             ClientRequest::ThreadStart { .. }
             | ClientRequest::ThreadFork { .. }
             | ClientRequest::ThreadDirectoryContinue { .. }
-            | ClientRequest::ThreadResume { .. }
             | ClientRequest::ThreadRevert { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
             | ClientRequest::ThreadEnvironmentAttach { .. }
@@ -1239,6 +1248,8 @@ impl MessageProcessor {
             }
             _ => None,
         };
+        let warm_resume_only =
+            matches!(codex_request, ClientRequest::ThreadResume { .. }) && turn_admission.is_none();
         let serialization_scope = codex_request.serialization_scope();
         let error_request_id = connection_request_id.clone();
         let rpc_gate = Arc::clone(&session.rpc_gate);
@@ -1268,6 +1279,7 @@ impl MessageProcessor {
                             session,
                             event_stream_ready,
                             search_cancel_target,
+                            warm_resume_only,
                         ),
                     ))
                     .await;
@@ -1322,6 +1334,7 @@ impl MessageProcessor {
         session: Arc<ConnectionSessionState>,
         event_stream_ready: Option<McpEventStreamReady>,
         search_cancel_target: Option<tokio_util::sync::CancellationToken>,
+        warm_resume_only: bool,
     ) -> Result<(), JSONRPCErrorError> {
         let connection_id = connection_request_id.connection_id;
         let app_server_client_name = session.app_server_client_name().map(str::to_string);
@@ -1581,7 +1594,11 @@ impl MessageProcessor {
             ClientRequest::ThreadResume { params, .. } => {
                 self.thread_processor
                     .thread_resume(
-                        ThreadResumeTarget::Client(request_id.clone()),
+                        if warm_resume_only {
+                            ThreadResumeTarget::ObserveDuringDrain(request_id.clone())
+                        } else {
+                            ThreadResumeTarget::Client(request_id.clone())
+                        },
                         params,
                         app_server_client_name.clone(),
                         client_version.clone(),

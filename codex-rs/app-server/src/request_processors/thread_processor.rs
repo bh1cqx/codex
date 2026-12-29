@@ -672,6 +672,7 @@ pub(crate) struct ThreadRequestProcessor {
 /// Whether resume attaches a client or restores a cold runtime during daemon startup.
 pub(crate) enum ThreadResumeTarget {
     Client(ConnectionRequestId),
+    ObserveDuringDrain(ConnectionRequestId),
     DaemonRecovery,
 }
 
@@ -799,6 +800,16 @@ impl ThreadRequestProcessor {
         self.thread_unsubscribe_response_inner(params, request_id.connection_id)
             .await
             .map(|response| Some(response.into()))
+    }
+
+    pub(crate) fn is_observation_resume(params: &ThreadResumeParams) -> bool {
+        *params
+            == ThreadResumeParams {
+                thread_id: params.thread_id.clone(),
+                exclude_turns: params.exclude_turns,
+                initial_turns_page: params.initial_turns_page.clone(),
+                ..Default::default()
+            }
     }
 
     pub(crate) async fn thread_resume(
@@ -5447,8 +5458,10 @@ impl ThreadRequestProcessor {
             Some(permit) => permit,
             None => ResumePermit::acquire(self, params, exclusive).await?,
         };
+        let warm_only = matches!(target, ThreadResumeTarget::ObserveDuringDrain(_));
         let stored_thread_from_running_probe = match target {
-            ThreadResumeTarget::Client(request_id) => match self
+            ThreadResumeTarget::Client(request_id)
+            | ThreadResumeTarget::ObserveDuringDrain(request_id) => match self
                 .resume_running_thread(
                     request_id,
                     params,
@@ -5456,6 +5469,7 @@ impl ThreadRequestProcessor {
                     app_server_client_name.clone(),
                     app_server_client_version.clone(),
                     /*cold_resume_history*/ None,
+                    warm_only,
                 )
                 .await?
             {
@@ -5467,6 +5481,9 @@ impl ThreadRequestProcessor {
                         .await
                         .map_err(|_| thread_closing_for_resume(&params.thread_id))?;
                     return Ok(ControlFlow::Break(()));
+                }
+                RunningThreadResumeResult::NotRunning(_) if warm_only => {
+                    return Err(crate::error_code::server_draining_error());
                 }
                 RunningThreadResumeResult::NotRunning(stored_thread) => stored_thread,
                 RunningThreadResumeResult::NeedsExclusive => {
@@ -5651,6 +5668,7 @@ impl ThreadRequestProcessor {
                     app_server_client_name,
                     app_server_client_version,
                     cold_resume_history,
+                    /*warm_only*/ false,
                 )
                 .await?
             {
@@ -5841,6 +5859,9 @@ impl ThreadRequestProcessor {
             parent_trace: match target {
                 ThreadResumeTarget::Client(request_id) => {
                     self.request_trace_context(request_id).await
+                }
+                ThreadResumeTarget::ObserveDuringDrain(_) => {
+                    return Err(crate::error_code::server_draining_error());
                 }
                 ThreadResumeTarget::DaemonRecovery => None,
             },
@@ -6154,6 +6175,7 @@ impl ThreadRequestProcessor {
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         cold_resume_history: Option<&[RolloutItem]>,
+        warm_only: bool,
     ) -> Result<RunningThreadResumeResult, JSONRPCErrorError> {
         let running_thread = if params.history.is_some() {
             if let Ok(existing_thread_id) = ThreadId::from_string(&params.thread_id)
@@ -6171,6 +6193,9 @@ impl ThreadRequestProcessor {
         } else if let Ok(existing_thread_id) = ThreadId::from_string(&params.thread_id)
             && let Ok(existing_thread) = self.thread_manager.get_thread(existing_thread_id).await
         {
+            if warm_only && !existing_thread.has_active_turn().await {
+                return Err(crate::error_code::server_draining_error());
+            }
             let source_thread = self
                 .read_stored_thread_for_resume(
                     &params.thread_id,
@@ -6179,6 +6204,8 @@ impl ThreadRequestProcessor {
                 )
                 .await?;
             Some((existing_thread_id, existing_thread, source_thread))
+        } else if warm_only {
+            return Err(crate::error_code::server_draining_error());
         } else {
             let source_thread = self
                 .read_stored_thread_for_resume(
@@ -6243,6 +6270,9 @@ impl ThreadRequestProcessor {
                 selected_service_tier.as_deref(),
             )?;
             if !mismatch_details.is_empty() {
+                if warm_only {
+                    return Err(crate::error_code::server_draining_error());
+                }
                 let has_subscribers = !self
                     .thread_state_manager
                     .subscribed_connection_ids(existing_thread_id)
@@ -6298,7 +6328,7 @@ impl ThreadRequestProcessor {
                 .check_thread_model_provider(existing_thread.config().await.as_ref())
                 .await
                 .map_err(|err| config_load_error(&err))?;
-            if self.has_saved_daemon_turn(existing_thread_id) {
+            if !warm_only && self.has_saved_daemon_turn(existing_thread_id) {
                 self.finish_daemon_turn_restore(existing_thread_id, &existing_thread)
                     .await;
             }
@@ -6362,12 +6392,14 @@ impl ThreadRequestProcessor {
                 thread_state.clone(),
             )
             .await?;
-            Self::set_app_server_client_info(
-                existing_thread.as_ref(),
-                app_server_client_name,
-                app_server_client_version,
-            )
-            .await?;
+            if !warm_only {
+                Self::set_app_server_client_info(
+                    existing_thread.as_ref(),
+                    app_server_client_name,
+                    app_server_client_version,
+                )
+                .await?;
+            }
 
             let mut thread_summary = self.stored_thread_to_api_thread(
                 source_thread,
