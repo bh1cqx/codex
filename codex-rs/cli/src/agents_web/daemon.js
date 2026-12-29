@@ -1816,13 +1816,17 @@ export function createAgentClient({
     }
   }
 
+  function lastWorktreeCommand(turn) {
+    return turn.items?.findLast(item =>
+      item.type === "commandExecution" && item.id && typeof item.cwd === "string" && item.cwd);
+  }
+
   function restoreWorktreeCommand(turns) {
     worktreeCommand = undefined;
     if (!localWorktreeDirectory(state.thread?.environments, state.thread?.cwd)) return;
     for (let i = turns.length - 1; i >= 0 && !worktreeCommand; i--) {
       const turn = turns[i];
-      rememberWorktreeCommand(turn.id, turn.items?.findLast(item =>
-        item.type === "commandExecution" && item.id && typeof item.cwd === "string" && item.cwd));
+      rememberWorktreeCommand(turn.id, lastWorktreeCommand(turn));
     }
   }
   const pending = new Map();
@@ -12560,7 +12564,11 @@ export function createAgentClient({
         state.turns = replaceById(state.turns, mergeSavedTurn(prior, turn));
       }
       if (state.turns.at(-1)?.id === turn.id && method === "turn/completed") {
-        if (!worktreeScopeChanged && turn.items?.length) restoreWorktreeCommand(state.turns);
+        if (!worktreeScopeChanged && localWorktreeDirectory(state.thread.environments, state.thread.cwd) &&
+            lastWorktreeCommand(turn)) {
+          // A partial completion can repeat an earlier parallel command.
+          rememberWorktreeCommand(turn.id, lastWorktreeCommand(state.turns.at(-1)));
+        }
         worktreeRevision++;
       }
       if (state.historyTurn?.id === turn.id) {

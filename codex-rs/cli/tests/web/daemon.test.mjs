@@ -2466,6 +2466,32 @@ test("only a matching stream-retry envelope suppresses its terminal disconnect n
   assert.equal(client.state.error, earlyStreamClose);
 });
 
+test("turn completion keeps the current worktree independent of history paging", async (t) => {
+  const command = (id, cwd) => ({ type: "commandExecution", id, cwd, command: "pwd" });
+  const older = command("before", "/older"), first = command("first", "/one"), last = command("last", "/two");
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one", 1, { cwd: "/session" }),
+        initialTurnsPage: page([turn("now", [])], "older") });
+    else if (q.method === "thread/turns/list")
+      p.respond(q, page([turn("old", [older])]));
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  await client.loadOlderTurns();
+  assert.deepEqual(client.state.turns.map(row => row.id), ["old", "now"]);
+  const complete = items => peer.notify("turn/completed", { threadId: "one", turn: turn("now", items) });
+  complete([{ type: "agentMessage", id: "answer", text: "Finished." }]);
+  assert.equal(client.worktreeCommand, undefined);
+  complete([first, last]);
+  assert.deepEqual(client.worktreeCommand, { turnId: "now", itemId: "last", cwd: "/two" });
+  complete([first]);
+  assert.equal(client.worktreeCommand.itemId, "last");
+  complete([]);
+  assert.equal(client.worktreeCommand.itemId, "last");
+});
+
 test("worktree reviews stay bound to the session that requested them", async (t) => {
   const calls = [];
   const { client, peer } = await fixture(t, (p, q) => {
