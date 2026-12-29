@@ -2193,14 +2193,16 @@ export function linkedDestinationKey({ main, side, turn, review }) {
 }
 
 function copiedMarkdownUrls(text) {
-  if (!text.startsWith("- [")) return null;
-  // Read complete bullets and ignore URLs that appear in their labels.
+  const single = text.startsWith("[");
+  if (single) text = "- " + text;
+  else if (!text.startsWith("- [")) return null;
+  // Only the link destination can identify a session.
   const item =
     /- \[(?:\\[^\r\n]|[^\[\]\\\r\n])+\]\((?:<(https?:\/\/[^<>\s\\]+)>|(https?:\/\/[^()<>\s\\]+))\)(?:\s+|$)/y;
   const urls = [];
   while (item.lastIndex < text.length) {
     const match = item.exec(text);
-    if (!match) return null;
+    if (!match || (single && item.lastIndex !== text.length)) return null;
     urls.push((match[1] ?? match[2]).replaceAll("&amp;", "&"));
   }
   return urls;

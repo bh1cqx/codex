@@ -176,9 +176,9 @@ async function check(browser, phone) {
       await mainEntry.waitFor();
       const turnLink = sideLink + "&focusTurn=saved-side";
       const row = catalog.locator(".linked-session-result");
-      async function reserve() {
+      async function reserve(link = turnLink) {
         await query.fill("");
-        await query.fill(turnLink);
+        await query.fill(link);
         await click(findSide);
         await row.waitFor();
         const checked = focusedLookups.length;
@@ -196,7 +196,8 @@ async function check(browser, phone) {
         assert(await tab.evaluate(() => window.opener === null));
         return { tab, reply };
       }
-      const opened = await reserve();
+      const markdownLink = `[Read the saved turn](${turnLink})`;
+      const opened = await reserve(markdownLink);
       assert.equal(await opened.tab.evaluate(() => sessionStorage.length), 0);
       opened.reply();
       await opened.tab
@@ -210,7 +211,7 @@ async function check(browser, phone) {
         view: "session",
       });
       assert.equal(await opened.tab.evaluate(() => document.referrer), "");
-      assert.equal(await query.inputValue(), turnLink);
+      assert.equal(await query.inputValue(), markdownLink);
       assert.equal(new URL(page.url()).search, "");
       assert(await row.evaluate((button) => button === document.activeElement));
       await opened.tab.close();
@@ -296,7 +297,7 @@ async function check(browser, phone) {
     await backToResult(sideLink, side.name);
     await query.fill("");
     await click(page.locator("#switch-session"));
-    await input.fill(sideLink);
+    await input.fill(`[Read the side chat](${sideLink})`);
     await picker
       .getByRole("option")
       .getByText(side.name, { exact: true })

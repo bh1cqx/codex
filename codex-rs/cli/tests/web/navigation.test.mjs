@@ -530,7 +530,12 @@ test("Markdown session exports use their validated destinations in copied order"
     });
   }
   assert.deepEqual(pastedSessionLink(a, page), { main: second, side: null });
+  assert.deepEqual(pastedSessionLink(a.slice(2), page), { main: second, side: null });
   const plain = new URL("https://console.example/");
+  assert.deepEqual(
+    pastedSessionLink(`[Review this turn](${plain}?thread=${first}&amp;side=${second}&amp;focusTurn=first%20draft)`, plain),
+    { main: first, side: second, turn: "first draft" },
+  );
   assert.deepEqual(
     pastedSessionLink(`- [Note](${plain}?thread=${first})`, plain),
     {
@@ -540,6 +545,9 @@ test("Markdown session exports use their validated destinations in copied order"
   );
   for (const text of [
     `${b} trailing text`,
+    `${b.slice(2)} trailing text`,
+    `${b.slice(2)} ${a}`,
+    `${b} ${a.slice(2)}`,
     `Prose ${a}`,
     `${b} ${page}?thread=${first}`,
     `${b} - [Missing delimiter](${url(second)}`,
