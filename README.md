@@ -171,6 +171,8 @@ The new session opens in the same tab with its own working directory and a copy 
 
 You can write your next reply while the daemon confirms a submission, including a prompt sent with `/plan`, `/review`, `/side`, or `/btw`. A rejected message returns to its original draft. If the connection drops before confirmation, check the conversation or queue, then open **Unconfirmed drafts** to restore or dismiss the message. After a reload, the recovery entry names any images to reattach. If the browser cannot save a recovery copy, the original prompt stays in the editor and shows **Sending…** until the request finishes.
 
+In a session shell with access to its daemon, run `ccx queue --message "Check the remaining items"` to queue a follow-up, or `ccx queue --list` to see pending prompts. Both use the session UUID in `CODEX_THREAD_ID`. Pass `--thread` with a UUID or exact name to select another session or use an ordinary shell. During a managed restart, queued prompts can run after the successor daemon restores the session.
+
 Open a queued message to see its attached images and play its recordings. Choose **Copy CLI command** in a saved queued message to read that prompt from the terminal on the same installation. The queue list loads text and attachment labels first. If an attachment fails to load, choose **Retry attachments** in the message.
 
 If the connection drops while removing a queued message, the browser checks that session’s queue when you reopen it or reconnect. A message still in the queue stays there. If it has disappeared, **Add to draft** lets you recover the captured message for editing. If the queue is unavailable, you can copy the text or retry the check.

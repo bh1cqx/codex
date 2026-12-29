@@ -24,11 +24,12 @@ use crate::SessionArchiveConfigOverrides;
 use crate::finalize_session_archive_interactive;
 use crate::history_output::finish_output;
 use crate::resolve_remote_endpoint;
+use crate::sessions_cmd::current_session_default;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::write_json_line;
 
 #[derive(Debug, Parser)]
-#[command(defer(configure_help))]
+#[command(defer(configure_help), mut_arg("thread", current_session_default))]
 pub(crate) struct QueueCommand {
     /// Session UUID or exact session name.
     #[arg(long, value_name = "THREAD")]

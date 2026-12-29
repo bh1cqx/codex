@@ -17,6 +17,8 @@ use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_protocol::ThreadId;
+use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_thread_store::LiteralMatcher;
 use codex_tui::HistoryTimeRange;
 use codex_tui::SavedSessionQuery;
@@ -28,6 +30,18 @@ use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text;
 use sha2::Digest;
 use sha2::Sha256;
+
+pub(super) fn current_session_default(arg: clap::Arg) -> clap::Arg {
+    let arg =
+        arg.help("Session UUID or exact name. Defaults to the current session inside a session shell.");
+    if std::env::var(CODEX_THREAD_ID_ENV_VAR).is_ok_and(|id| ThreadId::from_string(&id).is_ok()) {
+        arg.env(CODEX_THREAD_ID_ENV_VAR)
+            .required(false)
+            .hide_env_values(true)
+    } else {
+        arg
+    }
+}
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]

@@ -5,11 +5,10 @@ use std::io::Write;
 use crate::SessionArchiveCommand;
 use crate::agents_web::resolve_current_worktree;
 use crate::history_output::finish_output;
+use crate::sessions_cmd::current_session_default;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::write_json_line;
 use clap::Args;
-use codex_protocol::ThreadId;
-use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_tui::SessionArchiveCommandOptions;
 
 #[derive(Debug, Args)]
@@ -22,18 +21,6 @@ pub(super) struct WorktreeCommand {
     /// Print the checkout path, branch, and source as JSON, or null if no checkout was found.
     #[arg(long)]
     pub(super) json: bool,
-}
-
-fn current_session_default(arg: clap::Arg) -> clap::Arg {
-    let arg =
-        arg.help("Session UUID or name. Defaults to the current session inside a session shell.");
-    if std::env::var(CODEX_THREAD_ID_ENV_VAR).is_ok_and(|id| ThreadId::from_string(&id).is_ok()) {
-        arg.env(CODEX_THREAD_ID_ENV_VAR)
-            .required(false)
-            .hide_env_values(true)
-    } else {
-        arg
-    }
 }
 
 pub(super) async fn run(

@@ -8,6 +8,7 @@ use std::process::Stdio;
 
 use anyhow::Context;
 use anyhow::Result;
+use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use futures::SinkExt;
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
@@ -319,7 +320,7 @@ async fn queue_rejects_a_changed_multipage_listing_before_writing() -> Result<()
 }
 
 #[tokio::test]
-async fn queue_preserves_utf8_and_trailing_line_breaks_from_stdin() -> Result<()> {
+async fn queue_stdin_uses_the_session_shell_target_and_preserves_utf8() -> Result<()> {
     let message = "  Inspect λ and 日本語.\r\n\nKeep this line.\n";
     let (output, request) = run_remote_queue_command(QueueResponse::Success, Some(message)).await?;
     assert!(
@@ -327,6 +328,7 @@ async fn queue_preserves_utf8_and_trailing_line_breaks_from_stdin() -> Result<()
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(request["params"]["threadId"], THREAD_ID);
     assert_eq!(request["params"]["input"][0]["text"], message);
     Ok(())
 }
@@ -367,6 +369,23 @@ async fn queue_does_not_fallback_from_unsupported_explicit_remote() -> Result<()
         String::from_utf8(output.stderr)?
             .contains("remote app server does not support thread/queue/add")
     );
+    Ok(())
+}
+
+#[test]
+fn queue_requires_a_target_without_a_valid_session_uuid() -> Result<()> {
+    let home = TempDir::new()?;
+    let key = CODEX_THREAD_ID_ENV_VAR;
+    for value in [None, Some("session name")] {
+        let mut command = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
+        command.env("CODEX_HOME", home.path()).env_remove(key);
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+        let output = command.args(["queue", "--list"]).output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8(output.stderr)?.contains("--thread <THREAD>"));
+    }
     Ok(())
 }
 
@@ -482,8 +501,12 @@ async fn run_remote_queue_command(
         .env("CODEX_HOME", codex_home.path())
         .env("CODEX_REMOTE_TOKEN", "test-token")
         .args(remote_args)
-        .args(resume.then_some("--resume"))
-        .args(["--thread", THREAD_ID]);
+        .args(resume.then_some("--resume"));
+    if stdin.is_some() {
+        command.env(CODEX_THREAD_ID_ENV_VAR, THREAD_ID);
+    } else {
+        command.args(["--thread", THREAD_ID]);
+    }
     if explicit_id {
         command.args(["--client-message-id", "sample-retry"]);
     }
