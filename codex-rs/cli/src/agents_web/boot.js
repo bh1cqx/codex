@@ -398,7 +398,6 @@ const ccxBoot = (() => {
     button.removeAttribute("aria-haspopup");
     button.removeAttribute("aria-controls");
     button.removeAttribute("aria-expanded");
-    button.querySelector(".row-project bdi").textContent = "\u00a0";
     button.querySelector(".row-time").textContent = "\u00a0";
     const status = document.createElement("span");
     status.className = "pill";
@@ -506,6 +505,9 @@ const ccxBoot = (() => {
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
           const label = catalogLabel(row.name || preview || row.agentNickname || "Untitled session");
           if (title.textContent !== label) title.textContent = label;
+          const directory = entry.querySelector(".row-project > bdi");
+          const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
+          if (directory.textContent !== path) directory.textContent = path;
           entry.classList.toggle("no-preview", !preview);
           const snippet = entry.querySelector(".snippet-line.user bdi");
           const excerpt = preview ? catalogLabel(preview) : "";

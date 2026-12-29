@@ -690,7 +690,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
         await original.dispose();
       }
       if (press) {
-        await expect(first).toHaveText("Recent session renamed");
+        await expect(first.locator(".row-title")).toHaveText("Recent session renamed");
         if (press === "mouse") await page.mouse.up();
         else await page.keyboard.up("Space");
         await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[0]);
@@ -863,7 +863,9 @@ async function verifyStreamedCatalog(browser) {
     await sent;
     listChunk();
     const early = page.locator("#session-list[data-boot-rows] .session-row");
-    await expect(early).toHaveText("Streaming notes");
+    await expect(early.locator(".row-title")).toHaveText("Streaming notes");
+    await expect(early.locator(".row-project")).toBeVisible();
+    await expect(early.locator(".row-project > bdi")).toHaveText("/work");
     assert.equal(await page.evaluate(() => document.readyState), "loading");
     await expect(page.locator("#list-empty")).toBeAttached();
     await expect(page.locator("#list-empty")).toBeHidden();
