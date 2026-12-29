@@ -193,6 +193,9 @@ mod side_recent;
 #[path = "agents_web/statusline.rs"]
 mod statusline;
 
+#[path = "agents_web/current_worktree.rs"]
+mod current_worktree;
+
 #[path = "agents_web/worktree_diff.rs"]
 mod worktree_diff;
 
@@ -1544,10 +1547,12 @@ async fn relay(
                     }
                     Ok(Some(BrowserRequest::Worktree(id, scope, operation))) => {
                         if let Ok(slot) = Arc::clone(&state.worktree_slots).try_acquire_owned() {
+                            let socket = state.socket.clone();
                             worktree_jobs.spawn(async move {
                                 let _slot = slot;
-                                let result = operation.read(&scope.cwd).await;
-                                (id, scope, account_generation, result)
+                                let current = matches!(operation, WorktreeRead::Current(_));
+                                let result = operation.read(&scope, &socket).await;
+                                (id, scope, account_generation, current, result)
                             });
                         } else {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Git is reviewing other checkouts. Refresh to try again."}}).to_string())).await?;
@@ -2143,8 +2148,9 @@ async fn relay(
                 browser.send(BrowserMessage::text(message)).await?;
             }
             Some(reply) = worktree_jobs.join_next(), if !worktree_jobs.is_empty() => {
-                let (id, scope, account, result) = reply?;
-                let reply = if account != account_generation || !scope.matches_readable(&tab) {
+                let (id, scope, account, current, result) = reply?;
+                let reply = if account != account_generation || !scope.matches_readable(&tab)
+                    || current && !tab.owns_readable_thread(&scope.thread_id) {
                     json!({"id":id,"error":{"code":-32602,"message":"The selected session changed during Git review."}})
                 } else {
                     match result {
@@ -2522,13 +2528,16 @@ impl CatalogMark {
 }
 
 enum WorktreeRead {
+    Current(current_worktree::Lookup),
     List,
     Diff(PathBuf, worktree_diff::Mode),
 }
 
 impl WorktreeRead {
-    async fn read(self, cwd: &Path) -> anyhow::Result<serde_json::Value> {
+    async fn read(self, scope: &ThreadScope, socket: &Path) -> anyhow::Result<serde_json::Value> {
+        let cwd = &scope.cwd;
         match self {
+            Self::Current(lookup) => lookup.read(scope, socket).await,
             Self::List => Ok(json!({"worktrees":worktree_diff::list(cwd).await?})),
             Self::Diff(path, mode) => Ok(serde_json::to_value(
                 worktree_diff::read(cwd, &path, mode).await?,
@@ -3593,7 +3602,7 @@ fn client_message(
         JSONRPCMessage::Request(req)
             if matches!(
                 req.method.as_str(),
-                "web/worktree/list" | "web/worktree/diff"
+                "web/worktree/current" | "web/worktree/list" | "web/worktree/diff"
             ) =>
         {
             #[derive(Deserialize)]
@@ -3605,7 +3614,11 @@ fn client_message(
             }
             let params = req.params.take().unwrap_or_default();
             let invalid = || rpc_error(Some(&req.id), -32602, "Invalid Git worktree request.");
-            let (id, operation) = if req.method == "web/worktree/list" {
+            let (id, operation) = if req.method == "web/worktree/current" {
+                let (id, lookup) =
+                    current_worktree::Lookup::parse(params, tab).ok_or_else(invalid)?;
+                (id, WorktreeRead::Current(lookup))
+            } else if req.method == "web/worktree/list" {
                 let id = params
                     .as_object()
                     .filter(|p| p.len() == 1)
@@ -4048,6 +4061,7 @@ fn client_message(
                     .and_then(|id| tab.permission_thread(id))
             {
                 thread
+                    .environments
                     .fork_roots
                     .apply(&thread.side_settings, params)
                     .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
@@ -4417,6 +4431,7 @@ struct BrowserTab {
     daemon_release: Option<(u32, u32, u32, bool)>,
     matching_daemon_build: bool,
     confirmed_agent_parent: Option<agent_parent::Relation>,
+    worktree_command: Option<current_worktree::Command>,
     started_here: bool,
     resumed_here: bool,
     restartable_root: bool,
@@ -4551,13 +4566,38 @@ impl ForkWorkspaceRoots {
 }
 
 #[derive(Deserialize)]
+#[serde(from = "serde_json::Value")]
+struct ThreadEnvironments {
+    fork_roots: ForkWorkspaceRoots,
+    local_checkout: bool,
+}
+
+impl Default for ThreadEnvironments {
+    fn default() -> Self {
+        Self::from(serde_json::Value::Null)
+    }
+}
+
+impl From<serde_json::Value> for ThreadEnvironments {
+    fn from(value: serde_json::Value) -> Self {
+        let local_checkout = value.is_null() || value.as_array().is_some_and(|envs| {
+            envs.is_empty() || matches!(envs.as_slice(), [e] if e["environmentId"] == codex_exec_server::LOCAL_ENVIRONMENT_ID)
+        });
+        Self {
+            local_checkout,
+            fork_roots: value.into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct ThreadDirectory {
     #[serde(skip)]
     side_settings: side::ParentSettings,
     #[serde(skip)]
     collaboration_mode: Option<String>,
-    #[serde(default, rename = "environments")]
-    fork_roots: ForkWorkspaceRoots,
+    #[serde(default)]
+    environments: ThreadEnvironments,
     #[serde(rename = "historyMode")]
     history_mode: Option<String>,
     #[serde(rename = "canAcceptDirectInput")]
@@ -4831,6 +4871,7 @@ impl BrowserTab {
     }
 
     fn invalidate_selection(&mut self) {
+        self.worktree_command = None;
         self.contended_writer = None;
         self.statusline_lifetime = None;
         self.selection_generation += 1;
@@ -5265,14 +5306,25 @@ impl BrowserTab {
             let cwd_changed = settings["cwd"]
                 .as_str()
                 .is_some_and(|cwd| thread.cwd != Path::new(cwd));
-            thread.fork_roots.update(settings, cwd_changed);
+            let before = thread.environments.local_checkout;
+            if let Some(envs) = settings
+                .get("environments")
+                .filter(|value| !value.is_null())
+            {
+                thread.environments = ThreadEnvironments::from(envs.clone());
+            } else {
+                thread.environments.fork_roots.update(settings, cwd_changed);
+            }
+            if before != thread.environments.local_checkout || cwd_changed {
+                self.worktree_command = None;
+                self.selection_generation += 1;
+            }
             thread.side_settings.update(settings);
             if let Some(mode) = settings.get("collaborationMode") {
                 thread.collaboration_mode = mode["mode"].as_str().map(str::to_owned);
             }
             if let Some(cwd) = settings["cwd"].as_str() {
                 if cwd_changed {
-                    self.selection_generation += 1;
                     self.fresh_terminal = None;
                 }
                 thread.cwd = PathBuf::from(cwd);
@@ -5481,6 +5533,9 @@ fn browser_daemon_message<'a>(
         && envelope.id.is_some()
         && tab.initializing == envelope.id;
     tab.observe_directory(&envelope, text);
+    if envelope.id.is_none() && matches!(envelope.method, Some("item/started" | "item/completed")) {
+        current_worktree::observe(tab, text, envelope.method == Some("item/started"));
+    }
     if initialized
         && let Ok(mut wire) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(result) = wire

@@ -2753,6 +2753,89 @@ fn worktree_reads_use_the_daemon_selected_directory_even_in_a_read_only_session(
 }
 
 #[test]
+fn current_worktree_requires_a_selected_session_and_native_command_identity() -> anyhow::Result<()>
+{
+    let mut tab = BrowserTab::default();
+    let req = |tab: &mut BrowserTab, params: Value| {
+        client_message(
+            &json!({"id":8,"method":"web/worktree/current","params":params}).to_string(),
+            tab,
+            "/service",
+        )
+    };
+    let owner = json!({"threadId":"selected"});
+    let hint = json!({"threadId":"selected","turnId":"turn","itemId":"run"});
+    assert!(req(&mut tab, owner.clone()).is_err());
+    client_message(
+        r#"{"id":7,"method":"thread/resume","params":{"threadId":"selected"}}"#,
+        &mut tab,
+        "/service",
+    )
+    .map_err(anyhow::Error::msg)?;
+    forward_daemon(
+        r#"{"id":7,"result":{"thread":{"id":"selected","cwd":"/project","canAcceptDirectInput":false}}}"#,
+        &mut tab,
+    );
+    for invalid in [
+        json!({"threadId":"other"}),
+        json!({"threadId":"selected","cwd":"/other"}),
+        json!({"threadId":"selected","turnId":"turn"}),
+        json!({"threadId":"selected","itemId":"run"}),
+    ] {
+        assert!(req(&mut tab, invalid).is_err());
+    }
+    let Some(BrowserRequest::Worktree(
+        _,
+        scope,
+        WorktreeRead::Current(current_worktree::Lookup::Session),
+    )) = req(&mut tab, owner.clone()).map_err(anyhow::Error::msg)?
+    else {
+        bail!("missing session checkout")
+    };
+    assert!(scope.matches_readable(&tab));
+    for item in [
+        r#"{"method":"item/started","params":{"threadId":"other","turnId":"turn","item":{"id":"run","type":"commandExecution","cwd":"/foreign"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"mcpToolCall","cwd":"/unrelated"}}}"#,
+    ] {
+        forward_daemon(item, &mut tab);
+    }
+    assert!(matches!(
+        req(&mut tab, hint.clone()),
+        Ok(Some(BrowserRequest::Worktree(
+            _,
+            _,
+            WorktreeRead::Current(current_worktree::Lookup::Saved { .. })
+        )))
+    ));
+    forward_daemon(
+        r#"{"method":"item/started","params":{"threadId":"selected","turnId":"turn","item":{"id":"run","type":"commandExecution","cwd":"/linked"}}}"#,
+        &mut tab,
+    );
+    assert!(
+        matches!(req(&mut tab,hint.clone()),Ok(Some(BrowserRequest::Worktree(_,_, WorktreeRead::Current(current_worktree::Lookup::Command(path))))) if path==Path::new("/linked"))
+    );
+    forward_daemon(
+        r#"{"method":"thread/settings/updated","params":{"threadId":"selected","threadSettings":{"environments":[{"environmentId":"remote","cwd":"/project"}]}}}"#,
+        &mut tab,
+    );
+    assert!(!scope.matches_readable(&tab));
+    assert!(matches!(
+        req(&mut tab, hint.clone()),
+        Ok(Some(BrowserRequest::Worktree(
+            _,
+            _,
+            WorktreeRead::Current(current_worktree::Lookup::Unavailable)
+        )))
+    ));
+    forward_daemon(
+        r#"{"method":"thread/deleted","params":{"threadId":"selected"}}"#,
+        &mut tab,
+    );
+    assert!(req(&mut tab, hint).is_err());
+    Ok(())
+}
+
+#[test]
 fn cancellation_targets_only_pending_saved_searches_from_this_connection() -> anyhow::Result<()> {
     let mut owner = BrowserTab {
         daemon_release: Some((0, 171, 0, true)),

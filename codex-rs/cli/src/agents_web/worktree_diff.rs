@@ -574,6 +574,45 @@ fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>>
     Ok(entries)
 }
 
+pub(super) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
+    let cwd = cwd.to_owned();
+    let selected = tokio::task::spawn_blocking(move || {
+        let root = |path: &Path| {
+            let path = path.canonicalize().ok()?;
+            let id = codex_git_utils::repository_identity(&path)?;
+            path.ancestors()
+                .nth(id.relative_cwd.components().count())
+                .map(Path::to_owned)
+        };
+        let session = root(&cwd);
+        if let Some(command) = command.as_deref().filter(|p| *p != cwd)
+            && let Some(path) = root(command)
+            && Some(&path) != session.as_ref()
+        {
+            return Some((path, "command"));
+        }
+        session.map(|path| (path, "session"))
+    })
+    .await?;
+    let Some((path, source)) = selected else {
+        return Ok(serde_json::json!({"worktree":null}));
+    };
+    // symbolic-ref also returns the branch before its first commit.
+    let (status, output) = Git::new()?
+        .run(&path, &["symbolic-ref", "--quiet", "HEAD"], 4096)
+        .await?;
+    let branch = if status.success() {
+        std::str::from_utf8(&output)?
+            .trim_end_matches('\n')
+            .strip_prefix("refs/heads/")
+    } else if status.code() == Some(1) {
+        None
+    } else {
+        return Ok(serde_json::json!({"worktree":null}));
+    };
+    Ok(serde_json::json!({"worktree":{"path":path,"branch":branch,"source":source}}))
+}
+
 pub(super) async fn list(cwd: &Path) -> Result<Vec<Worktree>> {
     ensure!(cfg!(unix), "Worktree review is available on Unix hosts.");
     let git = Git::new()?;
@@ -1821,6 +1860,38 @@ mod tests {
             base,
         }
     }
+    #[tokio::test]
+    async fn current_worktree_uses_the_checkout_of_an_observed_command() -> Result<()> {
+        let f = fixture();
+        let nested = f.linked.join("nested");
+        fs::create_dir(&nested)?;
+        let root = |cwd: PathBuf, branch: Option<&str>, source: &str| serde_json::json!({"worktree":{"path":cwd.canonicalize().unwrap(),"branch":branch,"source":source}});
+        assert_eq!(
+            current(&nested, None).await?,
+            root(f.linked.clone(), Some("feature"), "session")
+        );
+        assert_eq!(
+            current(&f.linked, Some(nested.clone())).await?,
+            root(f.linked.clone(), Some("feature"), "session")
+        );
+        let outside = f._dir.path();
+        assert_eq!(
+            current(outside, Some(nested.clone())).await?,
+            root(f.linked.clone(), Some("feature"), "command")
+        );
+        git(&f.linked, &["switch", "--detach", "HEAD"]);
+        assert_eq!(
+            current(&f.main, Some(nested)).await?,
+            root(f.linked, None, "command")
+        );
+        assert_eq!(
+            current(&f.main, Some(outside.to_owned())).await?,
+            root(f.main, Some("main"), "session")
+        );
+        assert!(current(outside, Some(outside.join("missing"))).await?["worktree"].is_null());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn linked_branch_review_keeps_committed_changes_and_compares_net_working_bytes()
     -> Result<()> {
