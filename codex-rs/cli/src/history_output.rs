@@ -1,7 +1,10 @@
 use crate::sessions_cmd::write_json_line;
 use clap::Args;
 use serde::Serialize;
+use std::fs::File;
 use std::io;
+use std::io::Read;
+use std::io::Seek;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -46,22 +49,71 @@ impl HistoryOutputOptions {
     }
 }
 
-pub(super) struct HistoryOutput<T> {
+// Keep stdout empty until the last page succeeds.
+#[derive(Default)]
+struct JsonRows {
+    bytes: Vec<u8>,
+    prefix: Option<(File, u64)>,
+    memory_only: bool,
+}
+
+impl JsonRows {
+    fn push(&mut self, index: usize, row: &impl Serialize) -> io::Result<()> {
+        self.bytes.push(if index == 1 { b'[' } else { b',' });
+        serde_json::to_writer(&mut self.bytes, row)?;
+        if self.memory_only || self.bytes.len() < 1024 * 1024 {
+            return Ok(());
+        }
+        if self.prefix.is_none() {
+            self.prefix = tempfile::tempfile().ok().map(|file| (file, 0));
+        }
+        if let Some((file, written)) = &mut self.prefix {
+            if file.write_all(&self.bytes).is_ok() {
+                *written += self.bytes.len() as u64;
+                self.bytes.clear();
+                return Ok(());
+            }
+            // A short write may have copied part of the chunk. Recover only the completed prefix.
+            file.rewind()?;
+            let mut prefix = Vec::new();
+            if file.take(*written).read_to_end(&mut prefix)? as u64 != *written {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            prefix.append(&mut self.bytes);
+            self.bytes = prefix;
+            self.prefix = None;
+        }
+        self.memory_only = true;
+        Ok(())
+    }
+
+    fn finish(mut self, mut out: impl Write, empty: bool) -> io::Result<()> {
+        self.bytes.extend_from_slice(if empty { b"[]\n" } else { b"]\n" });
+        if let Some((mut file, _)) = self.prefix {
+            file.rewind()?;
+            io::copy(&mut file, &mut out)?;
+        }
+        out.write_all(&self.bytes)?;
+        out.flush()
+    }
+}
+
+pub(super) struct HistoryOutput {
     options: HistoryOutputOptions,
-    rows: Vec<T>,
+    json: JsonRows,
     count: usize,
 }
 
-impl<T: Serialize> HistoryOutput<T> {
+impl HistoryOutput {
     pub(super) fn new(options: HistoryOutputOptions) -> Self {
         Self {
             options,
-            rows: Vec::new(),
+            json: JsonRows::default(),
             count: 0,
         }
     }
 
-    pub(super) fn write(
+    pub(super) fn write<T: Serialize>(
         &mut self,
         row: T,
         table_row: impl FnOnce(&mut dyn Write, &T, usize) -> io::Result<()>,
@@ -70,7 +122,7 @@ impl<T: Serialize> HistoryOutput<T> {
         let result = if self.options.count {
             Ok(())
         } else if self.options.json {
-            self.rows.push(row);
+            self.json.push(self.count, &row)?;
             Ok(())
         } else if self.options.jsonl {
             write_json_line(io::stdout().lock(), &row)
@@ -89,7 +141,7 @@ impl<T: Serialize> HistoryOutput<T> {
             return write_count(self.count as u64);
         }
         let result = if self.options.json {
-            write_json_line(io::stdout().lock(), &self.rows)
+            self.json.finish(io::stdout().lock(), self.count == 0)
         } else if self.count == 0 && !self.options.jsonl {
             writeln!(io::stdout().lock(), "{empty_message}")
         } else {
@@ -129,6 +181,21 @@ mod tests {
     }
 
     #[test]
+    fn json_history_keeps_escaped_rows_in_order_across_spills() {
+        let mut json = JsonRows::default();
+        let rows = ["before", &"雪\n\"".repeat(260_000), "after"];
+        for (i, row) in rows.iter().enumerate() {
+            json.push(i + 1, row).unwrap();
+        }
+        assert!(json.prefix.is_some());
+        let mut actual = Vec::new();
+        json.finish(&mut actual, false).unwrap();
+        let mut expected = serde_json::to_vec(&rows).unwrap();
+        expected.push(b'\n');
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn count_defaults_to_all_matches_and_skips_row_output() {
         let options = |args: &[&str]| {
             Command::try_parse_from(std::iter::once("ccx").chain(args.iter().copied()))
@@ -148,7 +215,7 @@ mod tests {
             );
         }
         assert_eq!(output.count, 2);
-        assert!(output.rows.is_empty());
+        assert!(output.json.bytes.is_empty());
     }
 }
 
