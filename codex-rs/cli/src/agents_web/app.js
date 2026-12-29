@@ -23626,6 +23626,16 @@ function showQueuedMessage(opener, account, threadId, queueId) {
     if (text) void copyText(text, "Queued text copied", "Copy this queued text", true,
       () => reading && modal.open && queuedText() === text);
   });
+  const actions = [copy];
+  if (exactSessionId(threadId) === threadId && typeof queueId === "string" && queueId &&
+      !state.thread.ephemeral && state.sideStorage !== "temporary") {
+    const id = /^[a-zA-Z0-9_-]+$/.test(queueId) ? queueId : "'" + queueId.replaceAll("'", "'\"'\"'") + "'";
+    const command = `ccx queue --thread ${threadId} --list --id=${id}`;
+    actions.push(button("Copy CLI command", "secondary", () => {
+      if (reading && currentItem()) void copyText(command, "CLI command copied", "Copy this CLI command",
+        command.includes("\n"), () => reading && modal.open && Boolean(currentItem()));
+    }));
+  }
   const status = el("p", "queue-attachment-status");
   status.setAttribute("role", "status");
   const retry = button("Retry attachments", "secondary", () => {
@@ -23693,7 +23703,8 @@ function showQueuedMessage(opener, account, threadId, queueId) {
   if (!Array.isArray(currentInput())) return;
   opener.focus({ preventScroll: true });
   $("dialog-form").onsubmit = (event) => event.preventDefault();
-  dialog("Queued message", body, [copy, button("Close", "secondary", () => modal.close())], account);
+  actions.push(button("Close", "secondary", () => modal.close()));
+  dialog("Queued message", body, actions, account);
   refreshDialog = () => { if (!refresh()) modal.close(); };
   cancelDialogRead = () => controller?.abort();
   refresh();

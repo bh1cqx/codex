@@ -785,6 +785,41 @@ async function queueDuringRestart(browser) {
   }
 }
 
+async function copyQueueCommand(browser) {
+  const page = await browser.newPage();
+  try {
+    const host = queueHost();
+    const opaque = "review note 'two' ${name}";
+    const rows = [item("queue-42", [text("First prompt")]), item(opaque, [text("Second prompt")])];
+    host.rows.set(first, rows);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+        writeText: async command => { window.queueCommand = command; },
+      }});
+    });
+    await fixture([first], host.handle)(page);
+    await page.goto(origin + "/?thread=" + first + "#token=test");
+    await showQueue(page);
+    const reader = page.getByRole("dialog", {name:"Queued message", exact:true});
+    const copy = reader.getByRole("button", {name:"Copy CLI command"});
+    await page.locator("#queued-list .queue-preview").first().click();
+    await copy.click();
+    assert.equal(await page.evaluate(()=>window.queueCommand),
+      "ccx queue --thread " + first + " --list --id=queue-42");
+    await reader.getByRole("button", {name:"Close", exact:true}).click();
+    await page.locator("#queued-list .queue-preview").last().click();
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("Unavailable"); }; });
+    await copy.click();
+    const manual = page.getByRole("dialog", {name:"Clipboard unavailable"});
+    await expect(manual.getByRole("textbox")).toHaveValue(
+      "ccx queue --thread " + first + " --list --id='review note '\"'\"'two'\"'\"' ${name}'");
+    host.rows.set(first, []);
+    host.changed(first);
+    await expect(manual).toBeHidden();
+    assert.deepEqual([host.edits,host.deletions,host.turns],[[],[],[]]);
+  } finally { await page.close(); }
+}
+
 async function deferredQueueReader(browser) {
   const page = await browser.newPage(), host = queueHost(), reads = [];
   const revision = suffix => suffix.repeat(64);
@@ -849,6 +884,7 @@ async function deferredQueueReader(browser) {
   try {
     await longQueuePreview(browser);
     for (const owner of ["a", "b"]) await disconnectedQueueEdit(browser, owner);
+    await copyQueueCommand(browser);
     await deferredQueueReader(browser);
     await queueDuringRestart(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
