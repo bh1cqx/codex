@@ -36,6 +36,8 @@ use codex_app_server_protocol::ThreadQueueDeleteParams;
 use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
+use codex_app_server_protocol::ThreadQueueReadParams;
+use codex_app_server_protocol::ThreadQueueReadResponse;
 use codex_app_server_protocol::ThreadQueueReorderParams;
 use codex_app_server_protocol::ThreadQueueReorderResponse;
 use codex_app_server_protocol::ThreadQueueStartParams;
@@ -438,6 +440,16 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
         })
         .await?;
     assert_eq!(second_page.data, vec![queued.clone()]);
+    let read: ThreadQueueReadResponse = app
+        .request(|request_id| ClientRequest::ThreadQueueRead {
+            request_id,
+            params: ThreadQueueReadParams {
+                thread_id: thread_id.clone(),
+                queued_submission_id: queued.id.clone(),
+            },
+        })
+        .await?;
+    assert_eq!(read.queued_submission, queued);
     assert_eq!(second_page.next_cursor, None);
     for (cursor, expected, parts) in [
         (None, &first, vec!["fitting queued submission".to_owned()]),

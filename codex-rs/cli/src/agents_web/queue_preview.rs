@@ -170,6 +170,32 @@ impl Read {
             )
             .await?;
         }
+        let method = "thread/queue/read";
+        match peer
+            .call(
+                method,
+                json!({"threadId":self.thread_id,"queuedSubmissionId":self.queued_submission_id}),
+            )
+            .await
+        {
+            Ok(result) => return self.row(&result["queuedSubmission"]),
+            Err(error) if super::method_unavailable(&error, method) => {}
+            Err(error)
+                if error
+                    .downcast_ref::<super::DaemonError>()
+                    .is_some_and(|rpc| {
+                        rpc.code == -32600
+                            && rpc.message
+                                == format!(
+                                    "queued submission not found: {}",
+                                    self.queued_submission_id
+                                )
+                    }) =>
+            {
+                anyhow::bail!(CHANGED)
+            }
+            Err(error) => return Err(error),
+        }
         let mut cursor = None;
         let mut seen = HashSet::new();
         loop {

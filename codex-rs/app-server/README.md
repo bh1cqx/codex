@@ -252,7 +252,9 @@ reason to distinguish shutdown from other invalid requests.
 For pending prompts, experimental `thread/queue/listText` accepts the same
 parameters and cursors as `thread/queue/list`. Each row contains its submission
 ID and one display string per input part. Images and audio appear as `[Image]`
-and `[Audio]`. Use `thread/queue/list` to read the full typed input.
+and `[Audio]`. To read the full typed input for one queued submission, use
+`thread/queue/read` with `threadId` and `queuedSubmissionId`. Its
+`queuedSubmission` result has the same fields as a row from `thread/queue/list`.
 
 # Thread read state (experimental)
 
