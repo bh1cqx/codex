@@ -1077,6 +1077,7 @@ function syncCalendar() {
   stopCalendarTimer();
   calendarTimer = setTimeout(resumeCalendar, calendarEnd - now);
   if (changed) {
+    rowsBeforeCatalogSearch = undefined;
     resetLocalTimeFormats();
     refreshFinderDates();
     const anchor = !followingLatest && historyReadingAnchor();
@@ -6581,7 +6582,7 @@ function startsWithRenderedKeys(entries, records) {
     if (key !== entries[i++].key) return false;
   return true;
 }
-function reconcile(container, entries) {
+function reconcile(container, entries, detachedRows) {
   let structureChanged = false;
   const existing = renderedLists.get(container) || new Map();
   let remaining = existing;
@@ -6607,6 +6608,15 @@ function reconcile(container, entries) {
       fragment = null;
     }
     let record = previous;
+    if (!record && detachedRows) {
+      const saved = detachedRows.get(key);
+      const node = saved?.node;
+      if (node?.catalogSearch && !node.parentNode && !node.agentBranch &&
+          sameRowVersion(saved.version, version) &&
+          !node.matches("[data-swipe-stage], [data-pin-dragging], [data-pin-drop]") &&
+          !node.querySelector('[aria-expanded="true"], .session-row[aria-keyshortcuts]'))
+        record = saved;
+    }
     let restoreFocus, restoreOutputFocus;
     if (record && !group && record.node.classList.contains("activity-group")) {
       // If a group shrinks to one row, retain that row's native disclosure state.
@@ -7688,6 +7698,7 @@ function catalogGroupFolds(query = catalogQueryText().trim()) {
   return scope ? collapsedFilteredGroups : collapsedCatalogGroups;
 }
 let previousCatalogQuery = null;
+let rowsBeforeCatalogSearch;
 let catalogMatch = null;
 let catalogRowMatches;
 // Replacing catalog metadata gives the row a new identity. Live fields are matched separately.
@@ -9283,6 +9294,11 @@ function renderCatalog(calendarChanged = false) {
           (!link.side || savedSearch.side?.id === link.side))),
   );
   const threads = state.threads;
+  const catalogShown = catalogIsShown();
+  if (!catalogShown || catalogOwner !== state.catalogAccount)
+    rowsBeforeCatalogSearch = undefined;
+  else if (query && !previousCatalogQuery)
+    rowsBeforeCatalogSearch = new Map(renderedLists.get($("session-list")));
   if (query !== previousCatalogQuery) {
     previousCatalogQuery = query;
     catalogMatch = link ? null : sessionSearchPattern(query);
@@ -9311,7 +9327,6 @@ function renderCatalog(calendarChanged = false) {
   const selectedOperation = state.thread
     ? catalogOperation(client.catalogSessionById(state.thread.id) ?? state.thread, selectedStatus)
     : null;
-  const catalogShown = catalogIsShown();
   const agentRevision = state.thread && (catalogShown || $("navigator").open)
     ? JSON.stringify([state.thread.id, agentActivityRevision(state.turns), savedChildren?.revision])
     : null;
@@ -9858,7 +9873,8 @@ function renderCatalog(calendarChanged = false) {
   });
   const entries = catalogEntries(tree, grouping, folds, exactId, preferred);
   ccxBoot.claimCatalog?.(list, entries);
-  const structureChanged = reconcile(list, entries);
+  const structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
+  if (!query) rowsBeforeCatalogSearch = undefined;
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");
   if (bellActions?.length) catalogAgentTree.updateBellLabels(bellActions, compactSessionDirectory);
   const earliestTime = earliest === undefined ? null : list.querySelector(".decision-time[data-earliest]");

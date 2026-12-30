@@ -557,10 +557,24 @@ async function verify(browser, width) {
     await query.fill("/workspace/atlas");
     assert.equal(await label.innerText(), shortName);
     assert.equal(await label.getAttribute("title"), shortName);
+    await query.fill("");
+    const hiddenRow = await row(4).elementHandle();
     await query.fill("cedar [v2]");
     assert.equal(await label.locator("mark").innerText(), "Cedar [v2]");
     assert.equal(await label.getAttribute("title"), longName);
+    assert(!await hiddenRow.evaluate(node => node.isConnected));
+    announce("thread/name/updated", { threadId: ids[4], threadName: "Updated while filtering" });
+    announce("thread/name/updated", { threadId: ids[0], threadName: "Cedar [v2] checked" });
+    await page.waitForFunction(() => document.querySelector(".row-title")?.title === "Cedar [v2] checked");
     await query.fill("");
+    await row(4).getByText("Updated while filtering", { exact: true }).waitFor();
+    assert(await hiddenRow.evaluate(node => node.isConnected));
+    assert.equal(await row(4).getAttribute("aria-pressed"), "false");
+    assert.equal(
+      await row(4).locator("xpath=..").locator(".row-more").getAttribute("aria-label"),
+      "Actions for Updated while filtering",
+    );
+    announce("thread/name/updated", { threadId: ids[4], threadName: threads[4].name });
     announce("thread/name/updated", { threadId: ids[0], threadName: threads[0].name });
     await row(0).getByText(threads[0].name, { exact: true }).waitFor();
     assert(preview.includes("Read receipt") && preview.includes("Cedar [v2]"));
