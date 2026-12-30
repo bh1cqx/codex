@@ -445,7 +445,7 @@ Use `ccx turns "Session name" --min-duration 1m30s` to list turns with a recorde
 
 In a terminal, the first column numbers the matching turns. Run `ccx turns "Session name" --status failed --export 2 > turn.md` to save the second most recent failed turn as Markdown. Use the same filters and sort order as your list. Each saved attempt counts separately, even when several share a turn ID. Export uses the current list, so new turns or status changes can shift the numbers.
 
-Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add `--last-turns 3` to export the three most recent saved turns in chronological order. Use `--turn TURN_ID` to export one specific turn. You can use a session UUID or an exact name, including for archived sessions. Use the UUID when several sessions share a name. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
+Run `ccx export "Session name" > conversation.md` to save the same Markdown. Add `--last-turns 3` to export the three most recent saved turns in chronological order. Use `--turn TURN_ID` to export one specific turn. You can use a session UUID or an exact name, including for archived sessions. For an unnamed session started with files, you can pass the complete filename title shown by `ccx sessions`. If two sessions share that title, use the UUID from the list. Both `ccx sessions` and `ccx export` accept `--remote` to read from the selected server.
 
 Choose **Copy link to this turn** in a conversation or saved side chat, then run `ccx export --from-link 'COPIED_URL' > turn.md`. CCX reads the linked turn from your CLI daemon. Use `--remote` to select the daemon that owns the conversation.
 

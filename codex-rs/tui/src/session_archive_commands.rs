@@ -201,7 +201,7 @@ fn session_target_from_app_server_thread(thread: AppServerThread) -> Result<Reso
         .wrap_err_with(|| format!("app server returned invalid session id `{}`", thread.id))?;
     Ok(ResolvedSessionTarget {
         session_id,
-        session_name: Some(display_label(&thread).to_string()),
+        session_name: Some(display_label(&thread).into_owned()),
     })
 }
 

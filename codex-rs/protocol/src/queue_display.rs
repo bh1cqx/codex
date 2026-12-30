@@ -17,6 +17,21 @@ pub fn file_preview_label(text: &str) -> Cow<'_, str> {
     file_preview_alias(text).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
+/// Match an explicit session name, or either spelling of an unnamed prompt label.
+pub fn matches_session_label(name: Option<&str>, preview: &str, label: &str) -> bool {
+    if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+        return name == label;
+    }
+    let preview = preview.trim();
+    preview == label
+        || file_preview_alias(preview).is_some_and(|alias| {
+            // The CLI table renders Unicode line and paragraph separators as spaces.
+            alias == label
+                || (alias.contains(['\u{2028}', '\u{2029}'])
+                    && alias.replace(['\u{2028}', '\u{2029}'], " ") == label)
+        })
+}
+
 /// Alternate searchable title for a first prompt composed entirely of uploads.
 pub fn file_preview_alias(text: &str) -> Option<String> {
     let (mut label, mut remaining) = take_file_label(text)?;
@@ -81,5 +96,28 @@ mod tests {
             assert!(matches!(file_preview_label(&text), Cow::Borrowed(value) if value == text));
         }
         assert_eq!(file_label(both.clone()), both);
+    }
+
+    #[test]
+    fn exact_session_labels_preserve_raw_references_and_explicit_names() {
+        let dir = format!("/data/attachments/prompt-{}", "a1".repeat(32));
+        let raw = format!(
+            "Attached file {}Attached file {}",
+            json!(format!("{dir}/café.csv")),
+            json!(format!("{dir}/notes"))
+        );
+        assert!(matches_session_label(None, &raw, "café.csv, notes"));
+        assert!(matches_session_label(Some("  "), &raw, &raw));
+        assert!(!matches_session_label(None, &raw, "café.csv"));
+        assert!(!matches_session_label(
+            Some("Review"),
+            &raw,
+            "café.csv, notes"
+        ));
+        assert!(matches_session_label(Some(" Review "), &raw, "Review"));
+        let filename = " before\u{2028}after\u{2029} ";
+        let reference = format!("Attached file {}", json!(format!("{dir}/{filename}")));
+        assert!(matches_session_label(None, &reference, filename));
+        assert!(matches_session_label(None, &reference, " before after  "));
     }
 }

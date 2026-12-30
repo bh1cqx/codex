@@ -1,5 +1,6 @@
 //! Resolve a displayed session label through the app server before acting on its thread ID.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -21,6 +22,8 @@ use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
+use codex_protocol::queue_display::file_preview_label;
+use codex_protocol::queue_display::matches_session_label;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
@@ -56,13 +59,14 @@ pub(crate) enum AmbiguousSessionName {
     Paginated(String),
 }
 
-pub(super) fn display_label(thread: &Thread) -> &str {
+pub(super) fn display_label(thread: &Thread) -> Cow<'_, str> {
     thread
         .name
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| thread.preview.trim())
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| file_preview_label(thread.preview.trim()))
 }
 
 /// Read verified saved-session metadata for history commands.
@@ -184,7 +188,8 @@ pub(super) async fn lookup(
     };
     let mut matched: Option<Thread> = None;
     let mut unverified_pagination = false;
-    let mut compact_list = verification == LabelVerification::ReadMetadata;
+    // Older daemons filter exact labels before returning the raw upload previews.
+    let mut compact_list = verification == LabelVerification::ReadMetadata && by_label;
     for collection in collections {
         for source_kinds in source_kind_filters {
             let mut cursor = None;
@@ -277,7 +282,9 @@ pub(super) async fn lookup(
                     .await
                     .wrap_err("failed to verify exec session names")?;
                 for thread in response.data {
-                    if !needs_index(&thread) && display_label(&thread) != name {
+                    if !needs_index(&thread)
+                        && !matches_session_label(thread.name.as_deref(), &thread.preview, name)
+                    {
                         continue;
                     }
                     let thread_id = ThreadId::from_string(&thread.id).wrap_err_with(|| {
@@ -307,7 +314,17 @@ pub(super) async fn lookup(
                         LabelVerification::ReadThread
                         | LabelVerification::ReadMetadata
                         | LabelVerification::ReadThreadWithNamedExec => {
-                            read_verified(app_server, thread_id, verification, Some(name)).await
+                            let expected = if thread
+                                .name
+                                .as_deref()
+                                .is_some_and(|value| !value.trim().is_empty())
+                            {
+                                name
+                            } else {
+                                // Older readMetadata implementations verify the raw preview.
+                                thread.preview.trim()
+                            };
+                            read_verified(app_server, thread_id, verification, Some(expected)).await
                         }
                     };
                     let mut current = match verified {
@@ -354,7 +371,11 @@ pub(super) async fn lookup(
                             continue;
                         }
                         current.name = indexed;
-                    } else if display_label(&current) != name {
+                    } else if !matches_session_label(
+                        current.name.as_deref(),
+                        &current.preview,
+                        name,
+                    ) {
                         continue;
                     }
                     if let Some(previous) = matched.as_ref()

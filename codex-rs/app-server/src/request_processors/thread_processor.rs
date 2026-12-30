@@ -86,6 +86,7 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::queue_display::matches_session_label;
 use codex_thread_store::ImageHydration;
 use codex_thread_store::LocalHistoryAccount;
 use codex_thread_store::PendingDaybreakPreference;
@@ -3939,13 +3940,7 @@ impl ThreadRequestProcessor {
         });
         if let Some(label) = label.as_deref() {
             stored_threads.retain(|thread| {
-                thread
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| thread.preview.trim())
-                    == label
+                matches_session_label(thread.name.as_deref(), &thread.preview, label)
             });
         }
         let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
@@ -4004,7 +3999,9 @@ impl ThreadRequestProcessor {
             ThreadListDelivery::LabelMetadata => {
                 ClientResponsePayload::ThreadListLabelMetadata(response)
             }
-            ThreadListDelivery::Compressed => super::catalog_compression::encode(response).await?.into(),
+            ThreadListDelivery::Compressed => {
+                super::catalog_compression::encode(response).await?.into()
+            }
             _ => response.into(),
         }))
     }
@@ -8477,10 +8474,12 @@ fn omit_named_preview(thread: &mut Thread) {
 }
 
 fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {
-    if Some(thread.preview.trim()) != expected_label {
-        thread.preview.clear();
-    } else {
+    if let Some(label) = expected_label
+        && matches_session_label(thread.name.as_deref(), &thread.preview, label)
+    {
         omit_named_preview(thread);
+    } else {
+        thread.preview.clear();
     }
 }
 

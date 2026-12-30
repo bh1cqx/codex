@@ -393,6 +393,59 @@ async fn paginated_exec_names_require_agreement_with_the_index() -> color_eyre::
 }
 
 #[tokio::test]
+async fn saved_upload_filename_matches_the_raw_preview_and_rejects_a_name_collision()
+-> color_eyre::Result<()> {
+    let home = TempDir::new()?;
+    let config = build_config(&home).await?;
+    let runtime = state_runtime(&config).await?;
+    let name = r#"Field "東京".docx"#;
+    let path = format!("/data/attachments/prompt-{}/{name}", "a1".repeat(32));
+    let raw = format!("Attached file {}", json!(path));
+    let id = ThreadId::new();
+    let rollout = write_rollout(
+        &config,
+        id,
+        "2025-02-01T10:00:00Z",
+        &raw,
+        SessionSource::Cli,
+        ThreadHistoryMode::Legacy,
+    )?;
+    let mut metadata = thread_metadata(&config, id, rollout, &raw);
+    metadata.first_user_message = Some(raw.clone());
+    metadata.preview = Some(raw.clone());
+    upsert_thread(&runtime, metadata).await?;
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::InProcess(start_test_embedded_app_server(config.clone()).await?),
+        ThreadParamsMode::Embedded,
+    );
+    for term in [name, raw.as_str()] {
+        let found = super::read_saved_session(&mut server, home.path(), term).await?;
+        assert_eq!(found.id, id.to_string());
+        assert_eq!(found.preview, raw);
+    }
+    let other = ThreadId::new();
+    let rollout = write_rollout(
+        &config,
+        other,
+        "2025-02-02T10:00:00Z",
+        "preview text",
+        SessionSource::Cli,
+        ThreadHistoryMode::Legacy,
+    )?;
+    upsert_thread(&runtime, thread_metadata(&config, other, rollout, name)).await?;
+    let error = super::read_saved_session(&mut server, home.path(), name)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<super::AmbiguousSessionName>(),
+        Some(super::AmbiguousSessionName::Multiple { .. })
+    ));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let config = build_config(&temp_dir).await?;
@@ -550,9 +603,10 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
                 let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected a request")
                 };
-                let ClientRequest::ThreadListLabelMetadata { params, .. } = *rpc else {
-                    panic!("expected a compact label lookup")
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("expected a compatible full catalog page")
                 };
+                assert!(params.search_term.is_none());
                 assert_eq!(params.model_providers, (!queue).then(Vec::new));
                 let kinds = params.source_kinds.unwrap();
                 let reply = if scopes.is_empty() && legacy {
@@ -624,10 +678,7 @@ async fn named_session_rejects_nonadvancing_catalog_pages() -> color_eyre::Resul
                 let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected thread/list")
                 };
-                assert!(matches!(
-                    *rpc,
-                    ClientRequest::ThreadListLabelMetadata { .. }
-                ));
+                assert!(matches!(*rpc, ClientRequest::ThreadList { .. }));
                 command
                     .response
                     .send(Ok(Ok(json!({"data": [], "nextCursor": cursor}))))
