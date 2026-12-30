@@ -49,7 +49,7 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
         .await
         .expect_err("unreadable session metadata");
     let message = err.to_string().replace(path.to_str().unwrap(), "<rollout>");
-    insta::assert_snapshot!(message, @"thread/read failed: failed to read thread: thread-store internal error: failed to read session metadata <rollout>: rollout at <rollout> is empty (code -32603)");
+    insta::assert_snapshot!(message, @"thread/readMetadata failed: failed to read thread: thread-store internal error: failed to read session metadata <rollout>: rollout at <rollout> is empty (code -32603)");
 
     let current = ThreadId::new();
     app.bind_thread_view(Some(current));
@@ -63,7 +63,7 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
         .await?;
     assert!(matches!(control, AppRunControl::Continue));
     assert_eq!(app.active_thread_id(), Some(current));
-    assert!(next_history_message(&mut events).contains("thread/read failed"));
+    assert!(next_history_message(&mut events).contains("thread/readMetadata failed"));
     server.shutdown().await?;
     Ok(())
 }
