@@ -14230,6 +14230,10 @@ export function createAgentClient({
     get showingSavedHistory() {
       return frozenReceipt && hasLoadedHistory(state.selectedId);
     },
+    get openingSavedSide() {
+      return state.loadingThread && !state.thread && activeSideStorage === "attached" &&
+        sideOpen?.mode === "reuse" && sideOpen.childId === state.selectedId;
+    },
     get waitingForWriter() {
       return writerRetry !== null;
     },

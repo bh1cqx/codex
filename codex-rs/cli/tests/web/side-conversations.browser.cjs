@@ -1282,6 +1282,65 @@ async function readOnlySideTitle(browser) {
     await ctx.close();
   }
 }
+async function draftBeforeSideResume(browser) {
+  for (const writable of [true, false]) {
+    const page = await browser.newPage(), api = backend(writable);
+    let confirm, resume;
+    try {
+      await page.addInitScript(() => {
+        const frame = requestAnimationFrame;
+        window.requestAnimationFrame = cb => frame.call(window, time => {
+          if (!window.holdSideFrames || cb.name !== "render") cb(time);
+        });
+      });
+      await fixture([main, other], request => {
+        const { id, peer, method, params } = request;
+        const send = result => peer.send(JSON.stringify({ id, result }));
+        if (method === "initialize") send({ webSideLinkOpen: true });
+        else if (method === "web/catalog/linkedSide") {
+          confirm = () => send({ side: { id: saved, attachedToThreadId: main,
+            parentThread: { id: main, status: { type: "idle" }, canAcceptDirectInput: true } } });
+        } else if (method === "thread/resume" && params.threadId === saved) {
+          resume = () => api.handle(request);
+        } else return api.handle(request);
+        return true;
+      })(page);
+      await page.goto(`${origin}/?thread=${main}&side=${saved}#token=test`);
+      await expect.poll(() => Boolean(confirm)).toBe(true);
+      const message = input(page), attach = page.locator("#attach-image"), submit = page.locator("#send");
+      await expect(message).toBeVisible();
+      await expect(message).toBeDisabled();
+      await expect(attach).toBeDisabled();
+      await page.evaluate(() => { window.holdSideFrames = true; });
+      confirm();
+      await expect.poll(() => Boolean(resume)).toBe(true);
+      await message.click();
+      await page.keyboard.insertText("Keep this side draft");
+      await expect(attach).toBeEnabled();
+      await page.locator("#image-files").setInputFiles({
+        name: "notes.csv", mimeType: "text/csv", buffer: Buffer.from("trail,visits\nCoast,3\n"),
+      });
+      const file = page.locator("#attachments").getByText("notes.csv", { exact: true });
+      await file.waitFor();
+      await message.press("Enter");
+      await expect(submit).toBeDisabled();
+      assert(!api.rpc.some(q => ["turn/start", "thread/queue/add", "web/promptAttachment/upload"].includes(q.method)));
+      resume();
+      await body(page, "Saved side response");
+      await expect(message).toHaveValue("Keep this side draft");
+      await expect(file).toBeVisible();
+      if (writable) {
+        await expect(submit).toBeEnabled();
+        await expect(message).toBeFocused();
+      } else {
+        await expect(message).toBeDisabled();
+        await expect(submit).toBeDisabled();
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
 async function temporary(browser) {
   const ctx = await browser.newContext();
   try {
@@ -1877,6 +1936,7 @@ if (require.main === module)
       await externalSideAvailability(b);
       await newFromChooser(b);
       await openingSideLink(b);
+      await draftBeforeSideResume(b);
       await readOnlySideTitle(b);
       await temporary(b);
       await recoverQueued(b);

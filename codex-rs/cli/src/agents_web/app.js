@@ -686,6 +686,8 @@ const client = createAgentClient({
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
+    } else if (!diffWindow && client.openingSavedSide && messageBox.disabled && !draftScope.pending) {
+      composerState();
     }
     schedule();
     // A visible linked tab can wait seconds for its first animation frames.
@@ -693,7 +695,7 @@ const client = createAgentClient({
     const sidebarChanged = openingSidebar && id === openingSidebar &&
       (next.recentSideChats !== catalogRecentSideChats || (next.catalogStatus === "ready" && catalogThreads !== next.threads));
     if ((firstLinkedThread && id === firstLinkedThread || sidebarChanged) && next.thread?.id === id &&
-        !next.loadingThread && !draftScope.pending && next.connection === "connected") {
+        !next.loadingThread && !next.creatingSide && !draftScope.pending && next.connection === "connected") {
       firstLinkedThread = null;
       const visit = linkActivation;
       queueMicrotask(() => renderOpenedThread(id, visit));
@@ -18516,17 +18518,11 @@ async function readAttachment(file, replacement, threadId) {
   return { part, url, size: url.length };
 }
 function addFiles(files, replacementId) {
-  const thread = state?.thread;
-  if (
-    draftScope.pending ||
-    accountResetting ||
-    !files.length ||
-    !thread ||
-    (thread.canAcceptDirectInput === false && !client.queueDuringDrain && !canDraftWhileWaiting()) ||
-    state.loadingThread
-  )
-    return;
-  const id = thread.id;
+  const id = state?.selectedId;
+  if (!id || draftScope.pending || accountResetting || !files.length) return;
+  const canAttach = !state.loadingThread && state.thread?.id === id &&
+    (state.thread.canAcceptDirectInput !== false || client.queueDuringDrain);
+  if (!canAttach && !canDraftWhileWaiting()) return;
   if (canUndoAttachment()) removedAttachment.keyboard = false;
   const old = attachmentsFor(id);
   const replacement =
@@ -18776,9 +18772,9 @@ function canCompose(queueOnly = false) {
   );
 }
 function canDraftWhileWaiting() {
-  return client.waitingForWriter && state.thread?.id === state.selectedId &&
-    (!pendingSideRoute || pendingSideRoute === state.selectedId) &&
-    !accountResetting && !draftScope.pending && !state.creatingSide && !state.loadingThread;
+  return !accountResetting && !draftScope.pending && (!pendingSideRoute || pendingSideRoute === state.selectedId) &&
+    (client.openingSavedSide || (client.waitingForWriter && state.thread?.id === state.selectedId &&
+      !state.creatingSide && !state.loadingThread));
 }
 function terminalDraftTarget(writable = state && canCompose(true)) {
   const id = state?.selectedId;
@@ -18850,7 +18846,7 @@ function composerState() {
   const waitingDraft = canDraftWhileWaiting();
   $("message").disabled =
     (pendingSideRoute && pendingSideRoute !== state.selectedId) ||
-    (readOnly && !queueOnly && !waitingDraft) || !state.selectedId || (sideSelected() && !state.thread);
+    !state.selectedId || (!waitingDraft && ((readOnly && !queueOnly) || (sideSelected() && !state.thread)));
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
   const messageLabel = sideSelected() ? "Message side conversation" : "Message Codex";
@@ -18914,7 +18910,7 @@ function composerState() {
           ? "Shift + Enter for a new line"
           : "";
   if (queueOnly) hint = "Finishing active turns. You can queue prompts here.";
-  if (!queueOnly && waitingDraft) hint = client.waitingForWriterRelease
+  if (!queueOnly && waitingDraft && client.waitingForWriter) hint = client.waitingForWriterRelease
     ? "You can draft while CCX waits for the other writer to finish."
     : "Waiting for write access. You can draft while CCX retries.";
   if (messageBox.readOnly) hint = "Sending…";
