@@ -7685,7 +7685,9 @@ function matchesCatalogRow(thread, match) {
   const previous = catalogRowMatches.get(thread);
   if (previous !== undefined) return previous;
   const matches = [
-    threadTitle(thread), !thread.name && thread.preview, agentName(thread), thread.id, thread.cwd,
+    threadTitle(thread), thread.preview,
+    thread.name && thread.preview?.startsWith('Attached file "') && ccxBoot.promptPreviewLabel(thread.preview),
+    agentName(thread), thread.id, thread.cwd,
     recordedGitBranch(thread.gitInfo), thread.model, thread.modelProvider,
     thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage,
   ].some(text => typeof text === "string" && match.test(text));

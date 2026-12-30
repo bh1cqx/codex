@@ -333,6 +333,7 @@ export function installSessionFinder({
   const archiveCursors = new Set();
   let preferredArchiveId, archiveOnline, archivePreview;
   let searchingArchiveMessages = false;
+  let searchingSavedTitles = false;
   let projectPage;
   let groupChoiceRemoved = false;
   let scope = "",
@@ -2378,7 +2379,9 @@ export function installSessionFinder({
           metadata.status, metadata.reason, metadata.outcome);
         const matchesField = match.test(metadata.agentPath) ||
           fields.some(([, text]) => typeof text === "string" && match.test(text));
-        const text = [threadTitle(thread), thread.name ? "" : thread.preview, thread.cwd, thread.id,
+        const filePreview = thread.name && thread.preview?.startsWith('Attached file "')
+          ? ccxBoot.promptPreviewLabel?.(thread.preview) : null;
+        const text = [threadTitle(thread), thread.preview, filePreview, thread.cwd, thread.id,
           thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
@@ -2393,6 +2396,8 @@ export function installSessionFinder({
   function savedSessionEntry(search, thread, known, agentState) {
     const merged = { ...known?.thread, ...thread };
     const renamed = client.savedSearchName(thread.id);
+    if (search.titles && renamed !== undefined && thread.name?.includes(search.query) &&
+        !client.matchesSavedTitle(renamed, thread.preview, search.query)) return;
     if (renamed !== undefined) merged.name = renamed;
     // A saved search page can predate catalog metadata changes.
     const membership = catalogRow(thread.id);
@@ -2454,7 +2459,7 @@ export function installSessionFinder({
     const agentState = agentOutcomes();
     const exact = search.exactId && client.catalogSessionById(search.exactId);
     search.recentSides = client.state.recentSideChats;
-    const local = localSessionMatches(
+    const local = search.titles ? [] : localSessionMatches(
       search.query.toLowerCase(),
       search.match,
       search.exactId,
@@ -2507,9 +2512,11 @@ export function installSessionFinder({
         }
       }
       const sort = search.sort === "created" ? "created_at" : "recency_at";
-      const page = search.query
-        ? await client.searchSessions(search.query, search.cursor, sort, searchDirectory, dateRange, searchBranch, search.messageAuthor)
-        : await client.listSavedSessions(search.cursor, sort, searchDirectory, dateRange, searchBranch);
+      let page;
+      if (search.titles) page = await client.searchSavedTitles(search.query, search.cursor, sort);
+      else if (search.query) {
+        page = await client.searchSessions(search.query, search.cursor, sort, searchDirectory, dateRange, searchBranch, search.messageAuthor);
+      } else page = await client.listSavedSessions(search.cursor, sort, searchDirectory, dateRange, searchBranch);
       if (!activeSessionSearch(search)) return;
       const rows = new Map(matches.map((row) => [row.id, row]));
       const agentState = agentOutcomes();
@@ -2524,7 +2531,7 @@ export function installSessionFinder({
       search.cursor = repeated ? null : page.nextCursor;
       if (search.cursor) search.seen.add(search.cursor);
       more.hidden = !search.cursor;
-      more.textContent = search.query ? "More matches" : "Load more sessions";
+      more.textContent = search.titles ? "More title matches" : search.query ? "More matches" : "Load more sessions";
       search.finished = true;
       search.notice = repeated
         ? "Codex returned a repeated search cursor."
@@ -2705,12 +2712,27 @@ export function installSessionFinder({
     updateHeader();
     const term = input.value.trim();
     const query = term.toLowerCase();
-    archiveMessages.hidden = mode !== "archived" || !term;
     if (mode === "archived" && (!term || (author.value === "all" && client.state.connection !== "connected" && !searchDirectory && !searchBranch)))
       searchingArchiveMessages = false;
     const link = mode === "sessions" && scope !== "active" && author.value === "all" && !searchDirectory && !searchBranch && pastedSessionLink(term);
+    const allowTitleSearch = mode === "sessions" && term && !scope && !catalogLinkScope && !link &&
+      !searchDirectory && !searchBranch && !dateRange && author.value === "all" && !exactSessionId(query) &&
+      client.state.connection === "connected" && client.searchSavedTitles;
+    if (!allowTitleSearch && searchingSavedTitles) {
+      searchingSavedTitles = false;
+      if (mode === "sessions") labelFinder(mode, scope, term, { linkScope: catalogLinkScope, directory: searchDirectory });
+    }
+    archiveMessages.hidden = !allowTitleSearch && (mode !== "archived" || !term);
+    if (mode === "sessions") {
+      archiveMessages.disabled = false;
+      archiveMessages.textContent = searchingSavedTitles ? "Back to all matches" : "Search titles";
+      if (searchingSavedTitles) {
+        byId("navigator-title").textContent = "Search saved titles";
+        input.placeholder = "Case-sensitive title or preview";
+      }
+    }
     const catalogAuthors = term && (mode === "archived" ? searchingArchiveMessages :
-      mode === "sessions" && !scope && !catalogLinkScope && !link && (author.value !== "all" || !exactSessionId(query)));
+      mode === "sessions" && !searchingSavedTitles && !scope && !catalogLinkScope && !link && (author.value !== "all" || !exactSessionId(query)));
     byId("navigator-message-options").hidden = mode !== "messages" && !catalogAuthors;
     if (!hasVisitOrder()) {
       recentlyOpenedFirst = false;
@@ -2986,6 +3008,7 @@ export function installSessionFinder({
       generation: current,
       query: term,
       match,
+      titles: searchingSavedTitles,
       messageAuthor,
       snippetPattern: sessionSearchPattern(
         term.replace(/\p{White_Space}+/gu, " "),
@@ -3003,7 +3026,7 @@ export function installSessionFinder({
       seen: new Set(),
       account: client.state.catalogAccount,
     });
-    const local = localSessionMatches(query, match, exactId, confirmed);
+    const local = searchingSavedTitles ? [] : localSessionMatches(query, match, exactId, confirmed);
     if (exactId && local.some(row => row.id === exactId && row.sideChat)) search.checkedId = true;
     draw(
       orderSessionMatches(local, searchSort, query),
@@ -3260,6 +3283,7 @@ export function installSessionFinder({
     if (mode === "archived") client.closeArchived();
     dialog.removeAttribute("aria-busy");
     mode = next;
+    searchingSavedTitles = false;
     messageTurn = saved?.turn ?? (turn ? { id: turn.id, viewId: turnViewId(turn), opened: turn, cursor: client.searchTurnCursor(turn) } : null);
     retry.hidden = true;
     retry.textContent = mode === "messages" ? "Search again" : retrySessionsLabel;
@@ -3472,6 +3496,13 @@ export function installSessionFinder({
     input.focus();
   };
   archiveMessages.onclick = () => {
+    if (mode === "sessions" && !archiveMessages.hidden && current(generation)) {
+      searchingSavedTitles = !searchingSavedTitles;
+      if (!searchingSavedTitles) labelFinder(mode, scope, input.value, {});
+      update();
+      input.focus({ preventScroll: true });
+      return;
+    }
     if (
       mode !== "archived" ||
       !input.value.trim() ||

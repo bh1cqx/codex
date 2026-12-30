@@ -293,7 +293,9 @@ Paste a link from **Copy session link** into the list and choose **Find linked s
 
 **Search titles** finds older sessions across working directories by saved title or preview. Select a directory to narrow the search. Use the same capitalization as the saved text. Choose **More title matches** above the results or **Load more title matches** below them to load the next page and focus its first new match. Press **Enter** to open it. If the host finds no saved titles or does not support title search, **Load more sessions** checks the next ordinary page against the same query. Typing searches locally. With no visible matches, **Enter** opens full-text search from the default list or searches titles in the selected directory. In **Drafts**, only the search button sends your query to the daemon.
 
-In **Find a session**, choose **You** or **Codex** under **Author** to search saved messages from that author. The choice also applies to archived message searches and **Find matches**. Choose **Everyone** to search both authors.
+In **Find a session**, choose **Search titles** to find an older session by its name or first prompt, including the filenames displayed for uploads. Use the capitalization shown in the title. **Back to all matches** returns to your original search in the picker.
+
+Choose **You** or **Codex** under **Author** to search saved messages from that author. The choice also applies to archived message searches and **Find matches**. Choose **Everyone** to search both authors.
 
 With a directory selected, choose **Search messages** to find text in its saved prompts and replies. The dialog shows the directory and an excerpt from each matching conversation. Choose a result to open it, or **Find matches** to jump to the text in that conversation.
 

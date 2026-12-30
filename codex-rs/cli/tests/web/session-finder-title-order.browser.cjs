@@ -17,6 +17,11 @@ async function check(browser, phone) {
   const exact = record(5, "INVOICE", 10), saved = record(6, "Invoice", 15);
   const raw = "A literal <cwd>/invoice</cwd> in a saved message.";
   const transcript = record(7, "Letters", 95), loaded = [other, contains, prefix, older, exact];
+  const names = ['Cost "東京".csv', "Q2, review.docx"], filenameTitle = names.join(", ");
+  const uploaded = record(8, null, 101);
+  uploaded.preview = names.map(n => "Attached file " + JSON.stringify("/work/attachments/prompt-" + "f".repeat(64) + "/" + n)).join("");
+  contains.preview = uploaded.preview;
+  const titleQueries = [];
   const active = { type: "active", activeFlags: [] };
   for (const r of loaded) r.status = active;
   const calls = [], opens = []; let socket, release;
@@ -26,7 +31,10 @@ async function check(browser, phone) {
       socket = peer;
       const send = (data, nextCursor = null) => peer.send(JSON.stringify({ id, result: { data, nextCursor } }));
       if (method === "initialize") peer.send(JSON.stringify({ id, result: { webCatalogOccurrenceSearch: true, userAgent: "codex/0.176.0" } }));
-      else if (method === "thread/list")
+      else if (method === "thread/list" && params.searchTerm) {
+        titleQueries.push(params.searchTerm);
+        send(params.searchTerm === filenameTitle ? [uploaded, contains] : params.searchTerm === saved.name ? [saved] : []);
+      } else if (method === "thread/list")
         send(params.sectionId || params.sourceKinds?.length || params.archived ? [] : loaded);
       else if (method === "thread/search") {
         calls.push([params.searchTerm, params.sortKey, params.cursor]);
@@ -35,7 +43,8 @@ async function check(browser, phone) {
           snippet: thread === other ? `<cwd>${other.cwd}</cwd> <shell>zsh</shell>` :
             thread === transcript ? raw : "Recorded invoice note",
         }));
-        if (params.cursor) {
+        if (params.searchTerm === filenameTitle || params.searchTerm === saved.name || params.role) send([]);
+        else if (params.cursor) {
           const page = hits([saved, transcript, contains]);
           release = () => send(page);
         } else send(hits([contains, other]), "older");
@@ -186,6 +195,25 @@ async function check(browser, phone) {
     }, longTitle)).toBe(true);
     rename(contains, "Invoice detail revised");
     await order(exact, contains, prefix, older, other);
+    await field.fill(filenameTitle);
+    await order(contains);
+    const savedTitles = finder.getByRole("button", { name: "Search titles", exact: true });
+    await activate(savedTitles);
+    await expect(field).toBeFocused();
+    await expect.poll(titles).toEqual([filenameTitle, contains.name]);
+    await expect(title(uploaded)).toHaveText(filenameTitle);
+    await expect(title(contains)).toHaveText(contains.name);
+    assert.deepEqual(titleQueries, [filenameTitle]);
+    await field.fill(saved.name);
+    await expect(options.locator("strong")).toHaveText(saved.name);
+    rename(saved, "Renamed ledger");
+    await expect(options).toHaveCount(0);
+    await activate(finder.getByRole("button", { name: "Back to all matches" }));
+    await expect(field).toBeFocused();
+    await field.fill("only in the catalog");
+    await finder.locator("#navigator-author select").selectOption("agentMessage");
+    await expect(savedTitles).toBeHidden();
+    assert.deepEqual(titleQueries, [filenameTitle, "Invoice"]);
     await finder.locator("#close-navigator").click();
     await page.locator("#query").fill("");
     await expect.poll(() => page.locator("#session-list .row-title bdi").allTextContents()).toEqual(original.map((n) => n === "Retail invoice review" ? contains.name : n));

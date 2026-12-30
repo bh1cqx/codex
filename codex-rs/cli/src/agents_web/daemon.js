@@ -787,6 +787,11 @@ export function promptTextLabel(part) {
   return promptInputFile(part)?.name ?? part.text;
 }
 
+function matchesSavedTitle(name, preview, query) {
+  return name?.includes(query) || preview?.includes(query) ||
+    (preview?.startsWith(attachedFilePrefix) && ccxBoot.promptPreviewLabel(preview).includes(query));
+}
+
 function byRecency(left, right) {
   return (
     (recency(right) ?? -Infinity) - (recency(left) ?? -Infinity) ||
@@ -4527,6 +4532,15 @@ export function createAgentClient({
     });
   }
 
+  async function confirmsTitleFilter(kinds, scope, signal) {
+    const control = await catalogPage(
+      kinds, 1, null, { ...scope, archived: false, searchTerm: crypto.randomUUID() },
+      (method, params) => request(method, params, null, signal),
+    );
+    signal?.throwIfAborted();
+    return Array.isArray(control?.data) && control.data.length === 0 && control.nextCursor === null;
+  }
+
   function unsupportedProjectScope() {
     return Object.assign(
       new Error("This daemon does not support this project filter."),
@@ -4642,25 +4656,13 @@ export function createAgentClient({
       !id &&
       project.query &&
       !project.verified.has(source) &&
-      visible.some(
-        (row) =>
-          !row.name?.includes(project.query) &&
-          !row.preview?.includes(project.query),
-      )
+      visible.some(row => !matchesSavedTitle(row.name, row.preview, project.query))
     ) {
       // An indexed native title may match even when neither display field contains the query.
-      const control = await catalogPage(SOURCES[source], 1, null, {
-        ...scope,
-        searchTerm: crypto.randomUUID(),
-      });
+      const supported = await confirmsTitleFilter(SOURCES[source], scope);
       if (!projectCurrent(project))
         throw new Error("The session project or account changed.");
-      if (
-        !Array.isArray(control?.data) ||
-        control.data.length ||
-        control.nextCursor !== null
-      )
-        throw unsupportedProjectScope();
+      if (!supported) throw unsupportedProjectScope();
       project.verified.add(source);
     }
     const members = id
@@ -4976,7 +4978,8 @@ export function createAgentClient({
       let page;
       try {
         page = listing ? await catalogPage(
-          source.kinds, THREAD_PAGE, source.cursor, { ...wire, archived: false },
+          source.kinds, THREAD_PAGE, source.cursor,
+          { ...wire, archived: false, ...(search.titleQuery && { searchTerm: search.titleQuery }) },
           (method, params) => request(method, params, null, signal),
         ) : await savedSearchPage({
           ...wire, searchTerm, role: search.role, sourceKinds: source.kinds, cursor: source.cursor,
@@ -4996,6 +4999,12 @@ export function createAgentClient({
         throw new Error("Codex returned an invalid session search page.");
       if (nextCursor && source.seen.has(nextCursor))
         throw new Error("Codex returned a repeated session search cursor.");
+      if (search.titleQuery && !source.verifiedTitle &&
+          data.some(row => !matchesSavedTitle(row?.name, row?.preview, search.titleQuery))) {
+        if (!await confirmsTitleFilter(source.kinds, wire, signal))
+          throw new Error("This server cannot verify saved title matches.");
+        source.verifiedTitle = true;
+      }
       if (cwd && !source.checkedSpelling) {
         if (listing || page.cwdFilterApplied === true) {
           const first = data.find(row => typeof row?.cwd === "string");
@@ -5055,7 +5064,7 @@ export function createAgentClient({
     return { data: page, nextCursor: search.cursor };
   }
 
-  async function readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch, role) {
+  async function readSavedFinder({ searchTerm, titleQuery, cursor, sortKey, directory, range, gitBranch, role }) {
     if (singleThreadId || filePreviewOnly) throw new Error(fixedWindow);
     if (typeof directory !== "string") throw new Error("Choose a session directory.");
     checkFinderBranch(gitBranch);
@@ -5065,12 +5074,13 @@ export function createAgentClient({
       savedFinder?.controller.abort();
       const kinds = directory || gitBranch || searchTerm === undefined ? CATALOG_SOURCES : NAMED_SOURCES;
       savedFinder = {
-        directory, gitBranch, role, searchTerm, sortKey, range, cursor, controller: new AbortController(),
+        directory, gitBranch, role, titleQuery, searchTerm, sortKey, range, cursor, controller: new AbortController(),
         sources: [savedFinderSource(kinds)], ids: new Set(),
       };
     }
     const search = savedFinder;
-    if (!search || directory !== search.directory || gitBranch !== search.gitBranch || role !== search.role || searchTerm !== search.searchTerm ||
+    if (!search || directory !== search.directory || gitBranch !== search.gitBranch || role !== search.role ||
+        titleQuery !== search.titleQuery || searchTerm !== search.searchTerm ||
         sortKey !== search.sortKey || !sameSessionDateRange(range, search.range) || cursor !== search.cursor)
       throw new Error("Refresh the saved session search.");
     if (emptySessionDateRange(range)) return { data: [], nextCursor: null };
@@ -7069,25 +7079,10 @@ export function createAgentClient({
         // The stored title can match even when both public display fields differ.
         if (
           !page.verified.has(sourceKinds) &&
-          visible.some(
-            (row) =>
-              !row.name?.includes(page.query) &&
-              !row.preview?.includes(page.query),
-          )
+          visible.some(row => !matchesSavedTitle(row.name, row.preview, page.query))
         ) {
-          const control = await catalogPage(sourceKinds, 1, null, {
-            ...sort,
-            ...(directory && { cwd: directory }),
-            archived: false,
-            searchTerm: crypto.randomUUID(),
-          });
-          if (
-            !current() ||
-            !Array.isArray(control?.data) ||
-            control.data.length ||
-            control.nextCursor !== null
-          )
-            return false;
+          const supported = await confirmsTitleFilter(sourceKinds, { ...sort, ...(directory && { cwd: directory }) });
+          if (!current() || !supported) return false;
           page.verified.add(sourceKinds);
         }
       }
@@ -7394,8 +7389,7 @@ export function createAgentClient({
       Object.hasOwn(fields, "name") &&
       search.removed.get(row.id) !== null &&
       row.name?.includes(search.query) &&
-      !fields.name?.includes(search.query) &&
-      !row.preview?.includes(search.query)
+      !matchesSavedTitle(fields.name, row.preview, search.query)
     ) {
       search.removed.set(row.id, { name: fields.name ?? null });
       if (search.ids.delete(row.id)) state.catalogMetadataRevision++;
@@ -13947,7 +13941,8 @@ export function createAgentClient({
       savedSearchRenames ??= new Map();
       const range = checkedSessionDateRange(bounds);
       const role = savedMessageRole(author);
-      if (directory || range || gitBranch != null) return readSavedFinder(searchTerm, cursor, sortKey, directory, range, gitBranch, role);
+      if (directory || range || gitBranch != null)
+        return readSavedFinder({ searchTerm, cursor, sortKey, directory, range, gitBranch, role });
       if (cursor !== null && savedFinder?.gitBranch) throw new Error("Refresh the saved session search.");
       if (cursor === null && savedFinder?.gitBranch) {
         savedFinder.controller.abort();
@@ -13957,8 +13952,14 @@ export function createAgentClient({
     },
     async listSavedSessions(cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch) {
       savedSearchRenames ??= new Map();
-      return readSavedFinder(undefined, cursor, sortKey, directory, checkedSessionDateRange(bounds), gitBranch);
+      return readSavedFinder({ cursor, sortKey, directory, range: checkedSessionDateRange(bounds), gitBranch });
     },
+    async searchSavedTitles(query, cursor, sortKey) {
+      if (typeof query !== "string" || !query.trim()) throw new Error("Enter a saved title.");
+      savedSearchRenames ??= new Map();
+      return readSavedFinder({ titleQuery: query, cursor, sortKey, directory: "" });
+    },
+    matchesSavedTitle,
     async listTmuxSessions() {
       const { sessions } = await request("web/tmux/list", {});
       return sessions;
