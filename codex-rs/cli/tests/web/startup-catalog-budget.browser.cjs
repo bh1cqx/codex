@@ -29,7 +29,7 @@ async function check(browser, mode, early = true) {
         initializations++;
         assert.equal(params.webCatalogPages, true);
         if (early) assert.equal(params.webBoundedCatalogPages, true);
-        send(id, { userAgent: "codex/0.181.0", webCatalogBoot: true, webCatalogPages: true });
+        send(id, { userAgent: "codex/0.181.0", webCatalogBoot: true, webCatalogPages: true, webBoundedCatalogPages: true });
         send("web-boot-catalog-0", pageOf([later, mode === "cumulative" ? { ...ordinary, preview: "x".repeat(600000) } : ordinary]));
       } else if (method === "thread/list" && !params.includedThreadIds && !params.ancestorThreadId) {
         if (params.sectionId) {
@@ -76,10 +76,45 @@ async function check(browser, mode, early = true) {
     await expect(list.filter({ hasText: ordinary.name })).toBeFocused();
   } finally { releaseApp(); await page.close(); }
 }
+async function checkRecentTies(browser, early) {
+  const page = await browser.newPage();
+  const recent = rows.map(({ id, name, cwd, historyMode, source, status }, i) => ({
+    id, name, cwd, historyMode, source, status, updatedAt: 1, recencyAt: i < 2 ? 10 : 9,
+  }));
+  const expected = [recent[1], recent[0], recent[3], recent[2]].map(row => row.id);
+  let releaseApp, continueRecent;
+  const gated = new Promise(resolve => { releaseApp = resolve; });
+  try {
+    await fixture(recent.map(row => row.id), ({ id, method, params, peer }) => {
+      const send = (request, result) => peer.send(JSON.stringify({ id: request, result }));
+      if (method === "initialize") {
+        send(id, { userAgent: "codex/0.181.0", webCatalogBoot: true, webCatalogPages: true, webBoundedCatalogPages: true });
+        send("web-boot-catalog-1", pageOf([]));
+        send("web-boot-catalog-0", pageOf(recent.slice(0, 3), "boundary"));
+      } else if (method === "thread/list" && params.cursor === "boundary") {
+        continueRecent = () => send(id, pageOf(recent.slice(3)));
+      } else return false;
+      return true;
+    })(page);
+    if (early) await page.route("**/app.js", async route => { await gated; await route.fallback(); });
+    await page.goto(origin + "/#token=fixture", { waitUntil: early ? "commit" : "load" });
+    const list = page.locator("#session-list .session-row");
+    const order = () => list.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
+    await expect.poll(order).toEqual(expected.slice(0, 2));
+    await list.first().focus();
+    releaseApp();
+    await expect.poll(() => Boolean(continueRecent)).toBe(true);
+    await expect.poll(order).toEqual(expected.slice(0, 2));
+    continueRecent();
+    await expect.poll(order).toEqual(expected);
+    await expect(list.first()).toBeFocused();
+  } finally { releaseApp(); await page.close(); }
+}
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     for (const early of [true, false]) {
+      await checkRecentTies(browser, early);
       await check(browser, "partial", early);
       await check(browser, "deferred", early);
     }

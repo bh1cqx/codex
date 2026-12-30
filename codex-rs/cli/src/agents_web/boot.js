@@ -164,7 +164,7 @@ const ccxBoot = (() => {
     clearCatalog,
     takeFrames(peer) {
       if (peer !== pending) return;
-      const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, resume, locating, turnCursor, sideLink };
+      const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, boundedCatalog, resume, locating, turnCursor, sideLink };
       if (catalog && openingCatalogRows?.size && sameVisit()) {
         catalogPeer = peer;
         syncOpeningSelection?.();
@@ -274,7 +274,7 @@ const ccxBoot = (() => {
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
   let recentRows, pinnedRows, pinOrderComplete = false, catalogFocus, titleGraphemes, catalogFrame;
-  let pendingCatalogPages;
+  let pendingCatalogPages, boundedCatalog = false;
   let rowPress, openCatalogRow, syncOpeningSelection;
   function clearRowPress() {
     rowPress?.abort();
@@ -492,6 +492,18 @@ const ccxBoot = (() => {
     };
     return entry;
   }
+  function initialRecentRows(page) {
+    const recency = row => {
+      const seconds = row?.recencyAt ?? row?.updatedAt;
+      return Number.isSafeInteger(seconds) && Math.abs(seconds) <= 8_640_000_000_000 ? seconds : -Infinity;
+    };
+    // Another page can add a higher UUID within the last whole second.
+    const boundary = page.nextCursor == null ? null : recency(page.data.at(-1));
+    if (boundary === -Infinity) return [];
+    return page.data
+      .filter(row => typeof row?.id === "string" && (boundary === null || recency(row) > boundary))
+      .sort((a, b) => recency(b) - recency(a) || b.id.localeCompare(a.id));
+  }
   function watchCatalog() {
     if (!window.navigation) return;
     const type = performance.getEntriesByType("navigation")[0]?.type;
@@ -639,7 +651,7 @@ const ccxBoot = (() => {
           if (pins) {
             pinnedRows = page.data;
             pinOrderComplete = page.nextCursor == null;
-          } else recentRows = page.data.slice(0, 25);
+          } else recentRows = initialRecentRows(page);
           // Show the first rows as soon as their markup exists. Batch later page updates.
           if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
             (refreshCatalog ?? watchCatalog)();
@@ -669,6 +681,7 @@ const ccxBoot = (() => {
           const combined = canOpenAndResume && Boolean(window.navigation);
           openSavedSession(combined, combined && msg.result.webInitialOpening === direct);
         } else if (ordinaryCatalog && msg.result?.webCatalogBoot === true) {
+          boundedCatalog = msg.result.webBoundedCatalogPages === true;
           const pages = catalogPages();
           pendingCatalogPages = new Map(pages.map(q => [q.id, q]));
           catalog = [...pages, ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
@@ -743,7 +756,7 @@ const ccxBoot = (() => {
     openingRow = undefined;
     if (!catalogPeer) hideCatalog(true);
     recentRows = pinnedRows = pendingCatalogPages = undefined;
-    pinOrderComplete = false;
+    pinOrderComplete = boundedCatalog = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
         try { if (invalidatesOpening(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }

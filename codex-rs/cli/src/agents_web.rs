@@ -5824,6 +5824,11 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webArchiveOccurrences");
         }
+        if tab.supports_catalog_boot() && tab.bounded_catalog_pages && tab.matching_daemon_build {
+            result.insert("webBoundedCatalogPages".into(), true.into());
+        } else {
+            result.remove("webBoundedCatalogPages");
+        }
         if tab.supports_catalog_boot() {
             result.insert("webCatalogBoot".into(), true.into());
             if tab.requested_catalog_pages {

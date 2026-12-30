@@ -120,8 +120,10 @@ async function verify(browser, mode) {
         if (receipts && id === "web-boot-catalog-0")
           peer.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[1], readState: unread } }));
         result = { ...empty, data, readStates: receipts ? { [ids[0]]: unread, [ids[1]]: read } : {} };
-        if (delayed && String(id).startsWith("web-boot-catalog-"))
+        if (delayed && String(id).startsWith("web-boot-catalog-")) {
+          if (key === "recent") result.data = [...data, row(1, true)];
           result.nextCursor = key === "pins" ? "next-pins" : "next-recent";
+        }
       } else if (method === "thread/loaded/list") result = empty;
       else if (method === "web/scheduledWakes") result = { wakes: {} };
       else return false;
@@ -729,10 +731,14 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
 
 async function verifyReorderedSelection(browser, principal, boot) {
   const page = await browser.newPage();
-  const rows = ids.map(id => ({ id, name: id, cwd: "/work", source: "cli", updatedAt: 100,
-    recencyAt: 100, historyMode: "paginated", status: { type: "idle" } }));
+  const rows = ids.map((id, i) => ({ id, name: id, cwd: "/work", source: "cli", updatedAt: 100,
+    recencyAt: 102 - i, historyMode: "paginated", status: { type: "idle" } }));
   const later = { ...rows[0], id: "00000000-0000-4000-8000-000000000003", name: "Later page" };
+  const boundary = { ...later, id: "00000000-0000-4000-8000-000000000004", recencyAt: 99 };
+  later.recencyAt = 99;
   const pendingLoaded = [];
+  let finishPins, pinsReady = false;
+  const pinned = [later, rows[1]].map(row => ({ ...row, section: { id: section } }));
   let releaseApp, finishPage, finishOwner;
   const held = new Promise(resolve => { releaseApp = resolve; });
   try {
@@ -740,8 +746,12 @@ async function verifyReorderedSelection(browser, principal, boot) {
       const reply = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: boot });
       else if (method === "thread/list" && params.currentAccountOnly && params.sourceKinds?.includes("interactive")) {
-        if (params.cursor) finishPage = () => reply({ ...empty, data: [later] });
-        else reply(params.sectionId ? empty : { data: rows, nextCursor: "next", readStates: {} });
+        if (params.sectionId) {
+          // A pin-order update can move selected rows after the recent reply has painted.
+          if (pinsReady) reply({ ...empty, data: pinned });
+          else finishPins = () => { pinsReady = true; reply({ ...empty, data: pinned }); };
+        } else if (params.cursor) finishPage = () => reply({ ...empty, data: [later] });
+        else reply({ data: [...rows, boundary], nextCursor: "next", readStates: {} });
       } else if (method === "thread/loaded/list") pendingLoaded.push(() => reply(empty));
       else if (method === "web/scheduledWakes") reply({ wakes: {} });
       else if (method === "web/catalogViews/owner")
@@ -754,12 +764,12 @@ async function verifyReorderedSelection(browser, principal, boot) {
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     if (boot) await expect.poll(() => early.evaluateAll(nodes => nodes.map(node => node.dataset.threadId))).toEqual(ids);
     releaseApp();
-    await expect.poll(() => Boolean(finishPage)).toBe(true);
-    if (!boot) finishPage();
+    await expect.poll(() => Boolean(finishPage && finishPins)).toBe(true);
+    if (!boot) { finishPage(); finishPins(); }
     for (const id of ids) await page.locator(`.session-row[data-thread-id="${id}"]`).click({ modifiers: ["Control"] });
     const actions = page.locator("#selection-actions");
     await expect(actions).toHaveAttribute("aria-disabled", "true");
-    if (boot) finishPage();
+    if (boot) { finishPage(); finishPins(); }
     const checked = page.locator('#session-list:not([data-boot-rows]) .session-row[aria-pressed="true"]');
     const checkedIds = () => checked.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
     const reordered = [...ids].reverse();

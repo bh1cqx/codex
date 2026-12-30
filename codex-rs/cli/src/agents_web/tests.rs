@@ -826,10 +826,11 @@ fn initial_catalog_reads_require_a_request_and_supported_daemon() -> anyhow::Res
             panic!("expected an initialize request");
         };
         assert!(!message.contains("webCatalogPages"));
-        let reply = json!({"id":1,"result":{"userAgent":version,"webCatalogPages":[{"method":"unexpected"}]}}).to_string();
+        let reply = json!({"id":1,"result":{"userAgent":version,"webCatalogPages":[{"method":"unexpected"}],"webBoundedCatalogPages":true}}).to_string();
         let result: Value = serde_json::from_str(
             &browser_daemon_message(&reply, &mut tab, true).context("initialize reply")?,
         )?;
+        assert!(result["result"].get("webBoundedCatalogPages").is_none());
         assert_eq!(
             tab.requested_catalog_pages && tab.supports_catalog_boot(),
             expect

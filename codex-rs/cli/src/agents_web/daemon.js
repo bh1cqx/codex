@@ -3165,15 +3165,19 @@ export function createAgentClient({
   }
 
   let bootCatalog;
+  const boundedCatalogPrefixes = new WeakSet();
   function request(method, params, applyResult, signal, adoptId) {
     if (bootCatalog && !applyResult && !signal && adoptId === undefined) {
       const match = bootCatalog.pages.findIndex(q => q.method === method && sameCatalogData(q.params, params));
       if (match !== -1) {
-        const page = bootCatalog.pages.splice(match, 1)[0].promise;
-        if (method !== "thread/list") return page;
+        const { promise, bounded } = bootCatalog.pages.splice(match, 1)[0];
+        if (method !== "thread/list") return promise;
         const peer = socket, account = catalogAccount;
-        return page.then(result => {
-          if (result?.webCatalogDeferred !== true) return result;
+        return promise.then(result => {
+          if (result?.webCatalogDeferred !== true) {
+            if (bounded && result?.nextCursor) boundedCatalogPrefixes.add(result);
+            return result;
+          }
           if (socket !== peer || catalogAccount !== account) throw new Error("The session catalog changed.");
           return request(method, params);
         });
@@ -5537,10 +5541,13 @@ export function createAgentClient({
           }),
           readState: readReceipt(page.readStates?.[row.id]),
         });
-      if (onPrefix && !cursor && page.nextCursor && page.data.length && rows.length < readLimit) {
-        // Later pages can still reorder recent rows tied at the cursor.
-        const end = orderTime(page.data.at(-1));
-        onPrefix(pinned ? checkedPinRows(rows) : rows.filter(row => orderTime(row) !== end), pinned, false);
+      if (onPrefix && !cursor && boundedCatalogPrefixes.has(page) && page.data.length && rows.length < readLimit) {
+        if (pinned) onPrefix(checkedPinRows(rows), true, false);
+        else if (sort.sortKey === "recency_at") {
+          // Later pages can still reorder recent rows tied at the cursor.
+          const boundary = recency(page.data.at(-1));
+          if (boundary !== null) onPrefix(rows.filter(row => (recency(row) ?? -Infinity) > boundary), false, false);
+        }
       }
       // Reuse older pages for one minute while the newest page has the same members and boundary.
       if (
@@ -13170,18 +13177,18 @@ export function createAgentClient({
         }
       }
     }
-    const adoptCatalog = pages => pages && ({
+    const adoptCatalog = (pages, bounded) => pages && ({
       patches: new Map(),
       pages: pages.filter(q => !q.deferred).map(q => {
         const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
         promise.catch(() => {});
-        return { ...q, promise };
+        return { ...q, promise, bounded };
       }),
     });
     // A buffered membership change can follow the lookup reply before the application takes over.
     const sideLink = adopted?.sideLink && !buffered.some(frame => frame.method && (handshake.catalogNotice(frame) ||
       frame.method === "web/sideConversation/changed" || frame.method === "web/daemon/drainState")) && adopted.sideLink;
-    bootCatalog = adoptCatalog(sideLink ? [sideLink] : adopted?.catalog);
+    bootCatalog = adoptCatalog(sideLink ? [sideLink] : adopted?.catalog, adopted?.boundedCatalog);
     bootOpening = null;
     const expectOpening = (threadId, promise) => {
       const checked = promise.then(result => checkedOpeningMessage(threadId, result));
@@ -13221,7 +13228,7 @@ export function createAgentClient({
           }
           daemonDrainSupported = result?.webDaemonDrain === true;
           if ((started || requestPages) && adopted?.catalog === undefined && result?.webCatalogPages === true)
-            bootCatalog = adoptCatalog(handshake.catalogPages());
+            bootCatalog = adoptCatalog(handshake.catalogPages(), result.webBoundedCatalogPages === true);
         }, undefined, started ? handshake.id : undefined);
         if (peer !== socket) return;
         if (!daemonDrainSupported && drainingPeer !== socket) state.daemonDrain = null;
