@@ -281,15 +281,21 @@ fn thread_page_from_state(
     let items = page
         .items
         .into_iter()
-        .filter_map(|row| {
+        .filter_map(|mut row| {
             let name =
                 listed_thread_name(row.history_mode, &row, indexed_names.get(&row.id).cloned());
+            let source = row
+                .attached_thread_parent_id
+                .and_then(|_| row.thread_source.take());
             let position = row.section_position;
             let entered_at = row.section_entered_at;
             let parent = page.parent_thread_ids.get(&row.id).copied();
             let item = codex_rollout::thread_item_from_state_metadata(row, parent);
             let mut thread =
                 stored_thread_from_rollout_item(item, archived, default_model_provider_id)?;
+            if let Some(source) = source {
+                thread.thread_source = Some(source);
+            }
             if let Some(name) = name {
                 set_thread_name(&mut thread, name);
             }

@@ -17,6 +17,38 @@ use pretty_assertions::assert_eq;
 use super::thread_page_from_state;
 
 #[test]
+fn only_attached_rows_gain_their_saved_feature_source() {
+    let parent = ThreadId::new();
+    let source = codex_protocol::protocol::ThreadSource::Feature("tui_side_chat".to_owned());
+    let mut main = ThreadMetadataBuilder::new(
+        parent,
+        "main.jsonl".into(),
+        DateTime::UNIX_EPOCH,
+        SessionSource::Cli,
+    )
+    .with_thread_source(Some(source.clone()))
+    .build("provider");
+    main.title = "Main title".into();
+    let mut side = main.clone();
+    side.id = ThreadId::new();
+    side.attached_thread_parent_id = Some(parent);
+    let page = thread_page_from_state(
+        ThreadsPage {
+            items: vec![main, side],
+            parent_thread_ids: HashMap::new(),
+            next_anchor: None,
+            num_scanned_rows: 2,
+        },
+        &HashMap::new(),
+        false,
+        "provider",
+    );
+    assert_eq!(page.items[0].thread_source, None);
+    assert_eq!(page.items[1].thread_source, Some(source));
+    assert_eq!(page.items[1].attached_to_thread_id, Some(parent));
+}
+
+#[test]
 fn duplicate_legacy_rows_keep_the_indexed_name() {
     let id = ThreadId::new();
     let first_update = DateTime::UNIX_EPOCH;
