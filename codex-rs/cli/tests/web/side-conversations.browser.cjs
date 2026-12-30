@@ -583,6 +583,7 @@ async function recentSideHeader(browser, mobile) {
     await parentName.evaluate(node => getSelection().selectAllChildren(node));
     api.status(main, { type: "active", activeFlags: [] });
     await expect(parentStatus).toHaveText("Working");
+    await expect(goMain(page)).toHaveAccessibleDescription("Parent example Working");
     assert.equal(await page.evaluate(() => getSelection().toString()), "Parent example");
     await parentStatus.evaluate(node => getSelection().selectAllChildren(node));
     api.renameChat(main, "Renamed parent");
@@ -590,7 +591,13 @@ async function recentSideHeader(browser, mobile) {
     await expect(parentName).toHaveAttribute("title", "Renamed parent");
     assert.equal(await page.evaluate(() => getSelection().toString()), "Working");
     api.status(main, { type: "idle" });
+    await expect(parentStatus).toHaveText("Idle");
+    await expect(parentStatus).toBeVisible();
+    await expect(goMain(page)).toHaveAccessibleDescription("Renamed parent Idle");
+    api.status(main, { type: "notLoaded" });
     await expect(parentStatus).toBeHidden();
+    await expect(goMain(page)).toHaveAccessibleDescription("Renamed parent");
+    api.status(main, { type: "idle" });
     await input(page).fill("Second draft");
     await open(working);
     await side(page, foreign);

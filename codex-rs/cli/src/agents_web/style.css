@@ -87,7 +87,7 @@
 #terminal-screens {
   --mono: var(--font-mono);
 }
-#conversation-title, #session-full-title, .side-chat-title, #recent-side-chats button > bdi {
+#conversation-title, #session-full-title, #side-main-name, .side-chat-title, #recent-side-chats button > bdi {
   font-family: var(--title-font-family, var(--session-font-family, inherit));
 }
 #catalog-preview-title, #archive-preview-name, .finder-session-title, .menu-session-title,
@@ -2795,16 +2795,6 @@ kbd {
 }
 #side-main-status {
   flex: none;
-  color: var(--working);
-}
-#side-main-status[data-status="approval"] {
-  color: var(--attention);
-}
-#side-main-status[data-status="input"] {
-  color: var(--input);
-}
-#side-main-status[data-status="error"] {
-  color: var(--error);
 }
 #side-chooser {
   flex: none;

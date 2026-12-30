@@ -2469,7 +2469,7 @@ function renderSideNavigation(checkAvailability = true) {
     setTitle(parentName, name);
     const [kind, label] = status(parent);
     const marker = $("side-main-status");
-    const text = ["working", "approval", "input", "error"].includes(kind) ? label : "";
+    const text = online && ["working", "idle", "approval", "input", "error"].includes(kind) ? label : "";
     setText(marker, text);
     if (marker.dataset.status !== kind) marker.dataset.status = kind;
     marker.toggleAttribute("hidden", !text);
