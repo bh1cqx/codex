@@ -2170,7 +2170,6 @@ function recentSideTitle(chat, siblings) {
 }
 const selectedSideRows = new WeakMap();
 function selectedSideTitle() {
-  if (state.thread?.name) return state.thread.name;
   const { sideChats, selectedId } = state;
   let selected = selectedSideRows.get(sideChats);
   if (!selected || selected.id !== selectedId) {
@@ -2178,9 +2177,12 @@ function selectedSideTitle() {
     selectedSideRows.set(sideChats, selected);
   }
   const chat = selected.chat;
-  if (chat?.name || chat?.preview) return sideTitle(chat);
   const recent = client.selectedRecentSide;
-  if (recent?.name || recent?.preview) return sideTitle(recent);
+  // A fork can inherit its parent's name before the child's own history starts.
+  const name = chat?.name || recent?.name;
+  if (name) return name;
+  if (state.thread?.name && state.thread.name !== state.mainThread?.name) return state.thread.name;
+  if (chat?.preview || recent?.preview) return sideTitle(chat?.preview ? chat : recent);
   if (state.hasOlderTurns) return "Side conversation";
   const first = state.turns[0]?.items?.find(
     (item) => item.type === "userMessage" && !isStreamRetry(item),

@@ -15794,7 +15794,13 @@ test("a temporary side shortcut follows its connection and vanishes on close dur
 });
 
 test("the first confirmed prompt labels a side immediately and survives older reads", async t => {
-  for (const storage of ["temporary", "attached"]) {
+  const fileName = 'Field notes, "東京".docx';
+  const path = `/${"workspace/".repeat(26)}attachments/prompt-${"01".repeat(32)}/${fileName}`;
+  for (const [storage, item, preview] of [
+    ["temporary", user("first", "Editor context\n## My request for Codex:\n Ask about timing\r\nDetails"), "Ask about timing"],
+    ["attached", { id: "first", type: "userMessage", content: [{ type: "image", url: "data:image/png;base64,AA==" }] }, "[Image]"],
+    ["attached", user("first", `Attached file ${JSON.stringify(path)}`), fileName],
+  ]) {
     const recent = [], lists = [], fallback = sideResponses({ storage });
     const { client, peer } = await fixture(t, (p, q) => {
       if (q.method === "web/sideConversation/recent") recent.push(q);
@@ -15811,9 +15817,6 @@ test("the first confirmed prompt labels a side immediately and survives older re
     const shortcut = () => client.state.recentSideChats.get(sideParent)?.[0];
     assert.equal(shortcut().preview, "");
     assert.equal(lists.length, 0);
-    const item = storage === "temporary" ? user("first", "Editor context\n## My request for Codex:\n Ask about timing\r\nDetails")
-      : { id: "first", type: "userMessage", content: [{ type: "image", url: "data:image/png;base64,AA==" }] };
-    const preview = storage === "temporary" ? "Ask about timing" : "[Image]";
     const scope = { threadId: sideChild, turnId: "new-side-turn" };
     peer.notify("turn/started", { ...scope, turn: turn(scope.turnId, [], "inProgress") });
     peer.notify("item/started", { ...scope, item: user("first", "Pending") });

@@ -117,6 +117,11 @@ pub(crate) fn side_chat_prompt_preview(content: &[UserInput]) -> Option<Cow<'_, 
                 .next()
                 .map(str::trim)
         }
+        if text_elements.is_empty()
+            && let Cow::Owned(name) = codex_protocol::queue_display::file_preview_label(text)
+        {
+            return Some(Cow::Owned(name));
+        }
         let line = first_line(text)?;
         if line.contains("plugin://") {
             let (decoded, _) = crate::task_mentions::decode_mention_links(
@@ -428,6 +433,17 @@ mod tests {
     use codex_app_server_protocol::ThreadItemsListCursor;
     use pretty_assertions::assert_eq;
     use serde_json::json;
+
+    #[test]
+    fn side_chat_prompt_shows_the_first_uploaded_filename() {
+        let name = r#"Field notes, "東京".docx"#;
+        let path = format!("/workspace/attachments/prompt-{}/{name}", "01".repeat(32));
+        let parts = [UserInput::Text {
+            text: format!("Attached file {}", json!(path)),
+            text_elements: vec![],
+        }];
+        assert_eq!(side_chat_prompt_preview(&parts).as_deref(), Some(name));
+    }
 
     #[tokio::test]
     async fn side_chat_prompt_continues_past_non_user_items_in_both_directions() -> Result<()> {

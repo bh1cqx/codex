@@ -548,7 +548,7 @@ async function recentSideHeader(browser, mobile) {
         return api.handle(request);
       const turns = Array.from({ length: 8 }, (_, i) => completed("later-" + i, "Later question " + i, "Later answer " + i));
       request.peer.send(JSON.stringify({ id: request.id, result: {
-        thread: { ...chat, cwd: "/workspace/sample", historyMode: "paginated", attachedToThreadId: main },
+        thread: { ...chat, name: "Parent example", cwd: "/workspace/sample", historyMode: "paginated", attachedToThreadId: main },
         initialTurnsPage: { data: turns.toReversed(), nextCursor: "earlier" },
       } }));
       return true;

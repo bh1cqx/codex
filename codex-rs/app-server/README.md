@@ -358,8 +358,9 @@ with a recorded absolute working directory. A session with no such command retur
 With `experimentalApi`, `thread/firstPrompt` accepts a `threadId` and returns
 a `message` from the first 16 visible saved items in history order. It returns
 the first nonempty user prompt's first line, up to 240 Unicode scalar values.
-An image or audio part can supply the label. The field is null when none of
-the first 16 items contains a usable prompt.
+A stored file reference supplies its filename. An image or audio part can
+supply the label. The field is null when the first 16 items contain no usable
+prompt.
 
 With `experimentalApi`, `thread/latestReply` accepts a `threadId` and returns
 the newest nonempty saved assistant message, including when later turns have

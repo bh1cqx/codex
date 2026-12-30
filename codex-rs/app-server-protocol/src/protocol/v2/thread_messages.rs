@@ -10,6 +10,7 @@ use crate::TS;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
+use std::borrow::Cow;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -105,10 +106,12 @@ pub struct ThreadFirstPromptResponse {
 
 impl ThreadFirstPromptResponse {
     pub fn text_preview(text: &str) -> Option<String> {
-        let line = codex_protocol::protocol::strip_user_message_prefix(text)
-            .lines()
-            .next()?;
-        Some(line.chars().take(240).collect())
+        let label = codex_protocol::queue_display::file_preview_label(text);
+        let text = match &label {
+            Cow::Owned(name) => name.as_str(),
+            Cow::Borrowed(raw) => codex_protocol::protocol::strip_user_message_prefix(raw),
+        };
+        Some(text.lines().next()?.chars().take(240).collect())
     }
 
     pub fn from_item(item: &ThreadItemPayload) -> Option<String> {
@@ -411,6 +414,17 @@ mod tests {
         assert_eq!(
             ThreadFirstPromptResponse::text_preview(&text),
             Some("🧵".repeat(240))
+        );
+        let name = r#"Field notes, "東京".docx"#;
+        let path = format!(
+            "/{}/attachments/prompt-{}/{name}",
+            "a".repeat(200),
+            "01".repeat(32)
+        );
+        let file = format!("Attached file {}", json!(path));
+        assert_eq!(
+            ThreadFirstPromptResponse::text_preview(&file).as_deref(),
+            Some(name)
         );
     }
 

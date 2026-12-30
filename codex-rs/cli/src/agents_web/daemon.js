@@ -1081,7 +1081,7 @@ function sidePromptPreview(item) {
     if (part?.type === "image" || part?.type === "localImage") return "[Image]";
     if (part?.type === "audio" || part?.type === "localAudio") return "[Audio]";
     if (part?.type !== "text" || typeof part.text !== "string") continue;
-    const text = savedUserTextPart(part.text).text;
+    const text = promptInputFile(part)?.name ?? savedUserTextPart(part.text).text;
     if (text) return text.split(/\r?\n/, 1)[0].match(/^.{1,240}/su)[0];
   }
   return "";
