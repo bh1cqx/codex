@@ -119,6 +119,36 @@ async function check(browser, touch) {
       "Each catalog page attaches its rows in a single batch",
     );
     assert.equal(insertions.reduce((total, count) => total + count, 0), rows.length);
+    if (touch) {
+      const query = page.locator("#query");
+      const laidOutOldPage = await query.evaluate((field, title) => {
+        const pane = document.getElementById("catalog");
+        const list = document.getElementById("session-list");
+        const count = list.childElementCount;
+        const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+        let expanded = false;
+        Object.defineProperty(pane, "scrollTop", {
+          configurable: true,
+          get() {
+            expanded ||= list.childElementCount === count && !list.hasAttribute("data-default-page");
+            return scroll.get.call(this);
+          },
+          set(value) { scroll.set.call(this, value); },
+        });
+        try {
+          field.value = title;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        } finally {
+          delete pane.scrollTop;
+        }
+        return expanded;
+      }, rows.at(-1).name);
+      assert.equal(laidOutOldPage, false, "Narrowing a search must not lay out the full loaded catalog");
+      assert.equal(await page.locator("#session-list .session-row").count(), 1);
+      assert(!await page.locator("#session-list").evaluate(list => list.hasAttribute("data-default-page")));
+      await query.fill("");
+      assert(await page.locator("#session-list").evaluate(list => list.hasAttribute("data-default-page")));
+    }
     if (await page.evaluate(() => CSS.supports("content-visibility", "auto"))) {
       // The last row stays mounted and contributes height while its contents skip layout.
       await page.waitForFunction(

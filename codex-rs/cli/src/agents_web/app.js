@@ -9310,8 +9310,8 @@ function renderCatalog(calendarChanged = false) {
   if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading") {
     for (const id of ccxBoot.openingCatalogRows.keys()) if (!client.catalogRow(id)) return;
   }
-  $("session-list").toggleAttribute("data-default-page", grouping === "recent" && filter === "all" &&
-    !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE);
+  const defaultPage = grouping === "recent" && filter === "all" &&
+    !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE;
   const byCreation = creationOrder(grouping) !== null;
   const timeLabel = byCreation ? "Created" : "Last active";
   const timeHeading = $("session-time-heading");
@@ -9332,6 +9332,7 @@ function renderCatalog(calendarChanged = false) {
     : null;
   const options = JSON.stringify([
     catalogShown,
+    defaultPage,
     document.hidden,
     query,
     grouping,
@@ -9874,6 +9875,7 @@ function renderCatalog(calendarChanged = false) {
   const entries = catalogEntries(tree, grouping, folds, exactId, preferred);
   ccxBoot.claimCatalog?.(list, entries);
   const structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
+  list.toggleAttribute("data-default-page", defaultPage);
   if (!query) rowsBeforeCatalogSearch = undefined;
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");
   if (bellActions?.length) catalogAgentTree.updateBellLabels(bellActions, compactSessionDirectory);
