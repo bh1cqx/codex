@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::TurnPageQuery;
-use crate::named_session_lookup::read_saved_session;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -230,15 +230,15 @@ pub async fn visit_saved_turns_with_errors(
     .await
 }
 
-pub(super) async fn open_saved_turns(
-    target: &str,
+pub(super) async fn open_saved_turns<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(AppServerSession, Thread)> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let thread = target.into().read(&mut server, home.as_path()).await?;
     Ok((server, thread))
 }
 

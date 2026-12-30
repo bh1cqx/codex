@@ -10,6 +10,7 @@ use crate::app::transcript_export::render_saved_transcript_range;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_history_pagination_unsupported;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::read_saved_session;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
@@ -114,21 +115,9 @@ pub async fn export_linked_session(
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
     let (home, mut server) = export_server(options).await?;
-    let parent = read_saved_session(&mut server, &home, &main.to_string()).await?;
-    ensure!(
-        parent.attached_to_thread_id.is_none(),
-        "The linked session is attached to another session."
-    );
-    let owner = if let Some(side) = side {
-        let child = read_saved_session(&mut server, &home, &side.to_string()).await?;
-        ensure!(
-            child.attached_to_thread_id.as_deref() == Some(parent.id.as_str()),
-            "The link points to a different side-chat parent."
-        );
-        child
-    } else {
-        parent
-    };
+    let owner = SavedSessionTarget::Linked { main, side }
+        .read(&mut server, &home)
+        .await?;
     export_read_session(&mut server, &owner, selection).await
 }
 

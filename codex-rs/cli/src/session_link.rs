@@ -11,18 +11,31 @@ pub(super) struct SessionLink {
 }
 
 impl SessionLink {
+    pub(super) fn selected_turn<'a>(
+        &'a self,
+        turn: Option<&'a str>,
+    ) -> Result<Option<&'a str>, clap::Error> {
+        if self.turn.is_some() && turn.is_some() {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "The copied link already selects a turn. Omit --turn.",
+            ));
+        }
+        Ok(self.turn.as_deref().or(turn))
+    }
+
     pub(super) fn selection<'a>(
         &'a self,
         last_turns: Option<NonZeroUsize>,
         turn: Option<&'a str>,
     ) -> Result<SavedTranscriptSelection<'a>, clap::Error> {
-        if self.turn.is_some() && (last_turns.is_some() || turn.is_some()) {
+        if self.turn.is_some() && last_turns.is_some() {
             return Err(clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
-                "The copied link already selects a turn. Omit --last-turns and --turn.",
+                "The copied link already selects a turn. Omit --last-turns.",
             ));
         }
-        SavedTranscriptSelection::new(last_turns, self.turn.as_deref().or(turn))
+        SavedTranscriptSelection::new(last_turns, self.selected_turn(turn)?)
             .map_err(|message| clap::Error::raw(clap::error::ErrorKind::InvalidValue, message))
     }
 }
@@ -32,7 +45,11 @@ fn session_id(value: &str) -> Option<ThreadId> {
     id.to_string().eq_ignore_ascii_case(value).then_some(id)
 }
 
-pub(super) fn parse(text: &str) -> Option<SessionLink> {
+pub(super) fn from_url(text: &str) -> anyhow::Result<SessionLink> {
+    parse(text).ok_or_else(|| anyhow::anyhow!("Expected a copied CCX session or turn link."))
+}
+
+fn parse(text: &str) -> Option<SessionLink> {
     let (scheme, _) = text.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || text.contains(['#', '\\'])

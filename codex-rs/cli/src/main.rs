@@ -1842,8 +1842,7 @@ async fn dispatch_cli(
         Some(Subcommand::Export(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
             let markdown = if let Some(url) = cmd.from_link {
-                let link = session_link::parse(&url)
-                    .ok_or_else(|| anyhow::anyhow!("Expected a copied CCX session or turn link."))?;
+                let link = session_link::from_url(&url)?;
                 let selection = link
                     .selection(cmd.last_turns, cmd.turn_id.as_deref())
                     .unwrap_or_else(|error| error.exit());

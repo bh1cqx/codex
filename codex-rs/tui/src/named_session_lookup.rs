@@ -69,6 +69,43 @@ pub(super) fn display_label(thread: &Thread) -> Cow<'_, str> {
         .unwrap_or_else(|| file_preview_label(thread.preview.trim()))
 }
 
+/// A saved conversation addressed by a CLI argument or a web link.
+#[derive(Clone, Copy)]
+pub enum SavedSessionTarget<'a> {
+    NameOrId(&'a str),
+    Linked {
+        main: ThreadId,
+        side: Option<ThreadId>,
+    },
+}
+
+impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for SavedSessionTarget<'a> {
+    fn from(target: &'a T) -> Self {
+        Self::NameOrId(target.as_ref())
+    }
+}
+
+impl SavedSessionTarget<'_> {
+    pub(super) async fn read(self, server: &mut AppServerSession, home: &Path) -> Result<Thread> {
+        let (main, side) = match self {
+            Self::NameOrId(target) => return read_saved_session(server, home, target).await,
+            Self::Linked { main, side } => (main, side),
+        };
+        let parent = read_saved_session(server, home, &main.to_string()).await?;
+        ensure!(
+            parent.attached_to_thread_id.is_none(),
+            "The linked session is attached to another session."
+        );
+        let Some(side) = side else { return Ok(parent) };
+        let child = read_saved_session(server, home, &side.to_string()).await?;
+        ensure!(
+            child.attached_to_thread_id.as_deref() == Some(parent.id.as_str()),
+            "The link points to a different side-chat parent."
+        );
+        Ok(child)
+    }
+}
+
 /// Read verified saved-session metadata for history commands.
 pub(super) async fn read_saved_session(
     app_server: &mut AppServerSession,

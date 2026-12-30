@@ -10,6 +10,7 @@ use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_list_command::compact_method_unavailable;
 use crate::session_turn_command::open_saved_turns;
@@ -90,7 +91,7 @@ impl From<Option<ThreadSearchRole>> for SavedOccurrenceFilter<'_> {
 
 /// Visit visible message occurrences in the requested order. The limit counts matching authors.
 pub async fn visit_saved_occurrences<'a>(
-    target: &str,
+    target: impl Into<SavedSessionTarget<'a>>,
     search_term: &str,
     filter: impl Into<SavedOccurrenceFilter<'a>>,
     direction: SortDirection,
@@ -99,7 +100,7 @@ pub async fn visit_saved_occurrences<'a>(
     visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<()> {
     let filter = filter.into();
-    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
+    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
     ordered_pages(
         &mut server,
         &thread.id,
@@ -116,14 +117,14 @@ pub async fn visit_saved_occurrences<'a>(
 
 /// Count visible message occurrences without requesting their excerpts on supporting servers.
 pub async fn count_saved_occurrences<'a>(
-    target: &str,
+    target: impl Into<SavedSessionTarget<'a>>,
     search_term: &str,
     filter: impl Into<SavedOccurrenceFilter<'a>>,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<usize> {
     let filter = filter.into();
-    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
+    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
     count_pages(
         &mut server,
         &thread.id,
@@ -137,7 +138,7 @@ pub async fn count_saved_occurrences<'a>(
 
 /// Export the turn containing the one-based occurrence in the same order as the search listing.
 pub async fn export_saved_occurrence<'a>(
-    target: &str,
+    target: impl Into<SavedSessionTarget<'a>>,
     search_term: &str,
     filter: impl Into<SavedOccurrenceFilter<'a>>,
     direction: SortDirection,
@@ -145,7 +146,7 @@ pub async fn export_saved_occurrence<'a>(
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
     let filter = filter.into();
-    let (mut server, thread) = open_search(target, search_term, filter, options).await?;
+    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
     crate::session_export_command::export_occurrence(
         &mut server,
         &thread,
@@ -158,7 +159,7 @@ pub async fn export_saved_occurrence<'a>(
 }
 
 async fn open_search(
-    target: &str,
+    target: SavedSessionTarget<'_>,
     search_term: &str,
     filter: SavedOccurrenceFilter<'_>,
     options: SessionArchiveCommandOptions,

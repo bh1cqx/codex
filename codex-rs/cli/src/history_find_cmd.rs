@@ -4,6 +4,7 @@ use crate::history_output::HistoryOutputOptions;
 use crate::history_output::stdout_supports_highlighting;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
+use crate::session_link;
 use crate::sessions_cmd::flatten_line;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::role_parser;
@@ -13,6 +14,7 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchOccurrence;
 use codex_app_server_protocol::ThreadSearchRole;
 use codex_tui::SavedOccurrenceFilter;
+use codex_tui::SavedSessionTarget;
 use codex_tui::SessionArchiveCommandOptions;
 use codex_utils_cli::sanitize_terminal_text_with_range;
 use owo_colors::OwoColorize;
@@ -24,6 +26,9 @@ use std::num::NonZeroUsize;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
+#[command(mut_arg("target", |arg| arg.index(1).value_name("SESSION|TEXT").help(
+    "Session UUID or exact name, or the search text when using --from-link."
+)))]
 pub(super) struct FindCommand {
     #[command(flatten)]
     pub(super) session: SessionArchiveCommand,
@@ -34,8 +39,12 @@ pub(super) struct FindCommand {
 #[derive(Debug, Args)]
 pub(super) struct SearchOptions {
     /// Case-insensitive literal text to find in saved prompts and replies.
-    #[arg(value_name = "TEXT", value_parser = message_query)]
-    text: String,
+    #[arg(index = 2, value_name = "TEXT", value_parser = message_query, required_unless_present = "from_link", conflicts_with = "from_link")]
+    text: Option<String>,
+
+    /// Search a copied CCX session, saved side-chat or turn link on the selected daemon.
+    #[arg(long, value_name = "URL")]
+    from_link: Option<String>,
 
     /// Search only messages from this author.
     #[arg(long, value_parser = role_parser())]
@@ -66,13 +75,42 @@ pub(super) struct SearchOptions {
 }
 
 pub(super) async fn run(
-    target: &str,
+    session_or_text: &str,
     search: SearchOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let link = search
+        .from_link
+        .as_deref()
+        .map(session_link::from_url)
+        .transpose()?;
+    let (target, text, turn_id) = if let Some(link) = &link {
+        let text = message_query(session_or_text).unwrap_or_else(|err| {
+            clap::Error::raw(clap::error::ErrorKind::InvalidValue, err).exit()
+        });
+        let turn = link
+            .selected_turn(search.turn_id.as_deref())
+            .unwrap_or_else(|err| err.exit());
+        (
+            SavedSessionTarget::Linked {
+                main: link.main,
+                side: link.side,
+            },
+            text,
+            turn,
+        )
+    } else {
+        (
+            SavedSessionTarget::NameOrId(session_or_text),
+            search
+                .text
+                .expect("clap requires search text after a session"),
+            search.turn_id.as_deref(),
+        )
+    };
     let filter = SavedOccurrenceFilter {
         role: search.role,
-        turn_id: search.turn_id.as_deref(),
+        turn_id,
         case_sensitive: search.match_case,
         whole_word: search.whole_words,
     };
@@ -82,42 +120,27 @@ pub(super) async fn run(
         SortDirection::Asc
     };
     if let Some(number) = search.export {
-        let markdown = codex_tui::export_saved_occurrence(
-            target,
-            &search.text,
-            filter,
-            direction,
-            number,
-            options,
-        )
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let markdown =
+            codex_tui::export_saved_occurrence(target, &text, filter, direction, number, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
     let limit = search.output.limit();
     if search.output.count {
-        let count =
-            codex_tui::count_saved_occurrences(target, &search.text, filter, limit, options)
-                .await
-                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let count = codex_tui::count_saved_occurrences(target, &text, filter, limit, options)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_count(count as u64)?);
     }
     let numbered = io::stdout().is_terminal();
     let highlight = numbered && stdout_supports_highlighting();
     let mut output = HistoryOutput::new(search.output);
-    codex_tui::visit_saved_occurrences(
-        target,
-        &search.text,
-        filter,
-        direction,
-        limit,
-        options,
-        |row| {
-            output.write(row, |out, row, number| {
-                write_table_row(out, row, number, numbered, highlight)
-            })
-        },
-    )
+    codex_tui::visit_saved_occurrences(target, &text, filter, direction, limit, options, |row| {
+        output.write(row, |out, row, number| {
+            write_table_row(out, row, number, numbered, highlight)
+        })
+    })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     Ok(output.finish("No matching messages.")?)
@@ -206,7 +229,7 @@ mod tests {
             panic!("expected find")
         };
         assert_eq!(cmd.session.target, "Field notes");
-        assert_eq!(cmd.search.text, " two words ");
+        assert_eq!(cmd.search.text.as_deref(), Some(" two words "));
         assert_eq!(cmd.search.turn_id.as_deref(), Some(" attempt:2 "));
         assert!(cmd.search.match_case && cmd.search.whole_words);
         assert_eq!(cmd.search.role, Some(ThreadSearchRole::Assistant));
@@ -228,6 +251,33 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn find_accepts_a_link_and_one_query_or_a_literal_session_and_one_query() {
+        let url = "https://ccx.example/?thread=00000000-0000-4000-8000-000000000001";
+        let parse = |args: &[&str]| {
+            MultitoolCli::try_parse_from(["ccx", "find"].into_iter().chain(args.iter().copied()))
+        };
+        for args in [
+            &["--from-link", url, " two words ", "--count"][..],
+            &[" two words ", "--count", "--from-link", url],
+        ] {
+            let Some(Subcommand::Find(cmd)) = parse(args).unwrap().subcommand else {
+                panic!("expected find")
+            };
+            assert_eq!(cmd.session.target, " two words ");
+            assert_eq!(cmd.search.from_link.as_deref(), Some(url));
+            assert!(cmd.search.text.is_none());
+        }
+        let Some(Subcommand::Find(cmd)) = parse(&[url, "--count", "needle"]).unwrap().subcommand
+        else {
+            panic!("expected find")
+        };
+        assert_eq!(cmd.session.target, url);
+        assert!(cmd.search.from_link.is_none());
+        assert!(parse(&["--from-link", url]).is_err());
+        assert!(parse(&["--from-link", url, "name", "needle"]).is_err());
     }
 
     #[test]
