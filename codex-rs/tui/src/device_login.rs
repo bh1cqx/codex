@@ -77,7 +77,7 @@ pub(crate) async fn start_if_needed(
     let mut selected_provider = server.explicit_model_provider(config);
     if let SessionSelection::Resume(target) = selection {
         let thread = server
-            .thread_read(target.thread_id, /*include_turns*/ false)
+            .read_target_metadata(target.thread_id)
             .await
             .map_err(io::Error::other)?;
         // Resuming a thread still in memory reattaches to it with its current provider.

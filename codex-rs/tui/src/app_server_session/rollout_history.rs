@@ -389,7 +389,7 @@ impl AppServerSession {
         };
         // Capture the receipt before the resume-time history boundary. Later results are delivered live.
         self.unread_revisions.remove(&thread_id);
-        let metadata = Box::pin(self.thread_read(thread_id, /*include_turns*/ false))
+        let metadata = Box::pin(self.read_target_metadata(thread_id))
             .await
             .ok();
         // Launch search is absent from the saved thread. Restore it on cold

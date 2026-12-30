@@ -231,9 +231,7 @@ pub(super) async fn prepare(
             )
             .await?
             .ok_or_else(|| color_eyre::eyre::eyre!("Session not found: {id_or_name}"))?;
-            lookup
-                .thread_read(target.thread_id, /*include_turns*/ false)
-                .await
+            lookup.read_target_metadata(target.thread_id).await
         }
         .await;
         let shutdown = lookup.shutdown().await;

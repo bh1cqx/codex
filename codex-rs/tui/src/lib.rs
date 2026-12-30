@@ -860,10 +860,7 @@ async fn lookup_session_target_with_app_server(
     id_or_name: &str,
 ) -> color_eyre::Result<Option<resume_picker::SessionTarget>> {
     if let Ok(thread_id) = ThreadId::from_string(id_or_name) {
-        let thread = match app_server
-            .thread_read(thread_id, /*include_turns*/ false)
-            .await
-        {
+        let thread = match app_server.read_target_metadata(thread_id).await {
             Ok(thread) => thread,
             Err(err) => {
                 // Startup displays only the outer error. Expose the RPC failure without raw data.
@@ -896,6 +893,7 @@ async fn lookup_session_target_with_app_server(
             .await?
             .map(|provider| vec![provider]),
     };
+    let verification = named_session_lookup::LabelVerification::for_session_target(app_server);
     Ok(named_session_lookup::lookup(
         app_server,
         config.codex_home.as_path(),
@@ -903,7 +901,7 @@ async fn lookup_session_target_with_app_server(
         &[named_session_lookup::SessionCollection::Active],
         &[resume_source_kinds(/*include_non_interactive*/ false)],
         model_providers,
-        named_session_lookup::LabelVerification::ReadThread,
+        verification,
     )
     .await?
     .and_then(|thread| session_target_from_app_server_thread(app_server.backend_id(), thread)))

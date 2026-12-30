@@ -55,17 +55,10 @@ pub(crate) async fn validate_resume_target(
     thread_id: ThreadId,
     require_metadata: bool,
 ) -> color_eyre::Result<Option<Thread>> {
-    let thread = match app_server
-        .thread_read(thread_id, /*include_turns*/ false)
-        .await
-    {
+    let thread = match app_server.read_target_metadata(thread_id).await {
         Ok(thread) => thread,
         // Local daemon trust needs metadata even if the optional eligibility read failed.
-        Err(_) if require_metadata => {
-            app_server
-                .thread_read(thread_id, /*include_turns*/ false)
-                .await?
-        }
+        Err(_) if require_metadata => app_server.read_target_metadata(thread_id).await?,
         Err(_) => return Ok(None),
     };
     if codex_state::is_guardian_review_source(&thread.source.clone().into()) {
@@ -84,10 +77,7 @@ pub(crate) async fn read_session_cwd(
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
 ) -> Option<PathBuf> {
-    match app_server
-        .thread_read(thread_id, /*include_turns*/ false)
-        .await
-    {
+    match app_server.read_target_metadata(thread_id).await {
         Ok(thread) => Some(thread.cwd.to_path_buf()),
         Err(err) => {
             tracing::warn!(%thread_id, %err, "Failed to read session cwd from app server");

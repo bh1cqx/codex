@@ -1966,10 +1966,7 @@ impl AppServerSession {
             .check_namespace(&self.request_handle, &config.cwd)
             .await?;
         let fork_parent = match presentation {
-            ForkPresentation::Regular => self
-                .thread_read(thread_id, /*include_turns*/ false)
-                .await
-                .ok(),
+            ForkPresentation::Regular => self.read_target_metadata(thread_id).await.ok(),
             ForkPresentation::SideConversation(_) => None,
         };
         let exclude_turns = self.history_support == ThreadHistorySupport::Paginated

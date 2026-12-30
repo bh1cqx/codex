@@ -69,6 +69,7 @@ async fn lookup_name(
         ),
         mode,
     );
+    let verification = LabelVerification::for_session_target(&app_server);
     let target = lookup(
         &mut app_server,
         config.codex_home.as_path(),
@@ -76,7 +77,7 @@ async fn lookup_name(
         collections,
         &[resume_source_kinds(/*include_non_interactive*/ false)],
         model_provider,
-        LabelVerification::ReadThread,
+        verification,
     )
     .await?;
     app_server.shutdown().await?;
@@ -240,6 +241,7 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         Some(vec![config.model_provider_id.clone()]),
     )
     .await?;
+    assert_eq!(named.as_ref().map(|thread| thread.preview.as_str()), Some(""));
     let preview = lookup_name(
         &config,
         "preview text",

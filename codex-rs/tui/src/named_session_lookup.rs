@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::ThreadParamsMode;
 use crate::app_server_session::is_method_not_found;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::SAVED_SOURCE_KINDS;
@@ -41,6 +42,24 @@ pub(super) enum LabelVerification {
     ReadMetadata,
     ReadThreadWithNamedExec,
     CloudStartupInventory,
+}
+
+impl LabelVerification {
+    pub(super) fn for_session_target(server: &AppServerSession) -> Self {
+        if server.thread_params_mode() != ThreadParamsMode::Cloud && same_history_build(server) {
+            Self::ReadMetadata
+        } else {
+            Self::ReadThread
+        }
+    }
+}
+
+impl AppServerSession {
+    /// Read fresh target metadata without carrying the first prompt into the TUI.
+    pub(crate) async fn read_target_metadata(&mut self, id: ThreadId) -> Result<Thread> {
+        let verification = LabelVerification::for_session_target(self);
+        read_verified(self, id, verification, None).await
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
