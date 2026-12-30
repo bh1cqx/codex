@@ -779,7 +779,11 @@ enum AppServerDaemonSubcommand {
     Stop,
 
     /// Print the local daemon's running and drain status as JSON.
-    Status,
+    Status {
+        /// Stream status changes as JSON lines, including across daemon restarts.
+        #[arg(long)]
+        watch: bool,
+    },
 
     /// Print local CLI and running app-server versions as JSON.
     Version,
@@ -1668,8 +1672,8 @@ async fn dispatch_cli(
                     AppServerDaemonSubcommand::Stop => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Stop).await?;
                     }
-                    AppServerDaemonSubcommand::Status => {
-                        agents_web::print_daemon_status().await?;
+                    AppServerDaemonSubcommand::Status { watch } => {
+                        agents_web::print_daemon_status(watch).await?;
                     }
                     AppServerDaemonSubcommand::Version => {
                         print_app_server_daemon_output(AppServerLifecycleCommand::Version).await?;
@@ -2741,7 +2745,7 @@ fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'sta
                 "app-server daemon disable-remote-control"
             }
             AppServerDaemonSubcommand::Stop => "app-server daemon stop",
-            AppServerDaemonSubcommand::Status => "app-server daemon status",
+            AppServerDaemonSubcommand::Status { .. } => "app-server daemon status",
             AppServerDaemonSubcommand::Version => "app-server daemon version",
             AppServerDaemonSubcommand::PidUpdateLoop { .. } => "app-server daemon pid-update-loop",
         },
@@ -5212,7 +5216,13 @@ enabled = true
         assert!(matches!(
             app_server_from_args(["ccx", "app-server", "daemon", "status"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Status
+                subcommand: AppServerDaemonSubcommand::Status { watch: false }
+            }))
+        ));
+        assert!(matches!(
+            app_server_from_args(&["ccx", "app-server", "daemon", "status", "--watch"]).subcommand,
+            Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
+                subcommand: AppServerDaemonSubcommand::Status { watch: true }
             }))
         ));
         assert!(matches!(

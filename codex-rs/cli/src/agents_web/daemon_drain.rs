@@ -2,6 +2,8 @@
 
 use super::UnixStream;
 use super::connect_owned_socket;
+use crate::sessions_cmd::stream_result;
+use crate::sessions_cmd::write_json_line;
 use anyhow::Context;
 use codex_app_server_transport::daemon_drain::DrainState;
 use codex_app_server_transport::daemon_drain::ForceRestart;
@@ -15,8 +17,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Error as SocketError;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use uuid::Uuid;
@@ -164,31 +168,97 @@ async fn upgrade(
     Ok(socket)
 }
 
-pub(crate) async fn print_status() -> anyhow::Result<()> {
+pub(crate) async fn print_status(watch: bool) -> anyhow::Result<()> {
     let home = codex_core::config::find_codex_home()?;
     let path = codex_app_server::app_server_control_socket_path(&home)?;
-    let state = tokio::time::timeout(Duration::from_secs(5), snapshot(&path))
+    report_status(&path, watch, &mut std::io::stdout())
         .await
-        .context("Timed out reading daemon status")?
         .with_context(|| {
             format!(
                 "Could not read managed-daemon drain status at {}",
                 path.display()
             )
-        })?;
-    let status = match state {
-        None => "notListening",
-        Some(state) if state.draining => "draining",
-        Some(_) => "running",
-    };
-    println!(
-        "{}",
-        serde_json::json!({"status": status, "socketPath": path, "drain": state})
-    );
-    Ok(())
+        })
 }
 
-async fn snapshot(path: &Path) -> anyhow::Result<Option<DrainState>> {
+async fn report_status(
+    path: &Path,
+    watch: bool,
+    out: &mut impl std::io::Write,
+) -> anyhow::Result<()> {
+    let mut emit = |state: Option<DrainState>| {
+        let status = match state {
+            None => "notListening",
+            Some(state) if state.draining => "draining",
+            Some(_) => "running",
+        };
+        let row = serde_json::json!({"status":status,"socketPath":path,"drain":state});
+        stream_result(write_json_line(&mut *out, &row))
+    };
+    let mut absent = false;
+    loop {
+        let connection = tokio::time::timeout(Duration::from_secs(5), status_connection(path))
+            .await
+            .context("Timed out reading daemon status")?;
+        match connection {
+            Ok(Some((mut socket, mut state))) => {
+                absent = false;
+                if emit(Some(state))?.is_break() || !watch {
+                    return Ok(());
+                }
+                loop {
+                    match read_state(&mut socket).await {
+                        Ok(next) if next == state => continue,
+                        Ok(next) => {
+                            if emit(Some(next))?.is_break() {
+                                return Ok(());
+                            }
+                            state = next;
+                        }
+                        Err(error) if disconnected(&error) => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            Ok(None) => {
+                if !absent && emit(None)?.is_break() {
+                    return Ok(());
+                }
+                if !watch {
+                    return Ok(());
+                }
+                absent = true;
+            }
+            Err(error) if watch && disconnected(&error) => {}
+            Err(error) => return Err(error),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn disconnected(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<SocketError>() {
+        Some(
+            SocketError::ConnectionClosed
+            | SocketError::AlreadyClosed
+            | SocketError::Protocol(
+                ProtocolError::ResetWithoutClosingHandshake | ProtocolError::HandshakeIncomplete,
+            ),
+        ) => true,
+        Some(SocketError::Io(io)) => matches!(
+            io.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
+async fn status_connection(
+    path: &Path,
+) -> anyhow::Result<Option<(WebSocketStream<UnixStream>, DrainState)>> {
     let stream = match connect_owned_socket(path).await {
         Ok(stream) => stream,
         Err(err)
@@ -206,7 +276,8 @@ async fn snapshot(path: &Path) -> anyhow::Result<Option<DrainState>> {
     let mut socket = upgrade(stream, true)
         .await
         .context("The peer did not accept drain reporting")?;
-    Ok(Some(read_state(&mut socket).await?))
+    let state = read_state(&mut socket).await?;
+    Ok(Some((socket, state)))
 }
 
 async fn read_state(socket: &mut WebSocketStream<UnixStream>) -> anyhow::Result<DrainState> {
@@ -222,10 +293,11 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     socket: &mut WebSocketStream<UnixStream>,
 ) -> anyhow::Result<T> {
     loop {
-        match socket.next().await.context("The daemon disconnected.")?? {
+        match socket.next().await.ok_or(SocketError::ConnectionClosed)?? {
             Message::Text(text) => return Ok(serde_json::from_str(&text)?),
             Message::Ping(_) | Message::Pong(_) => {}
-            _ => anyhow::bail!("The daemon disconnected."),
+            Message::Close(_) => return Err(SocketError::ConnectionClosed.into()),
+            _ => anyhow::bail!("Unexpected daemon status message."),
         }
     }
 }
@@ -238,8 +310,65 @@ mod tests {
     async fn status_without_a_listener_leaves_the_socket_absent() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("daemon.sock");
-        assert!(snapshot(&path).await?.is_none());
+        assert!(status_connection(&path).await?.is_none());
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_watch_streams_distinct_updates_and_rejects_invalid_state() -> anyhow::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let id = Uuid::now_v7();
+        let serve = async {
+            let (stream, _) = listener.accept().await?;
+            let mut peer = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                assert_eq!(request.headers()[PROGRESS_HEADER], "1");
+                response.headers_mut().insert("sec-websocket-protocol", HeaderValue::from_static(PROTOCOL));
+                Ok(response)
+            }).await?;
+            for state in [
+                DrainState::default(),
+                DrainState::default(),
+                DrainState {
+                    draining: true,
+                    drain_id: Some(id),
+                    running_turns: Some(2),
+                    ..Default::default()
+                },
+                DrainState {
+                    draining: true,
+                    drain_id: Some(id),
+                    running_turns: Some(1),
+                    ..Default::default()
+                },
+                DrainState {
+                    draining: true,
+                    ..Default::default()
+                },
+            ] {
+                peer.send(Message::text(serde_json::to_string(&state)?))
+                    .await?;
+            }
+            anyhow::Ok(())
+        };
+        let mut output = Vec::new();
+        let (server, client) = tokio::join!(serve, report_status(&path, true, &mut output));
+        server?;
+        assert_eq!(
+            client.unwrap_err().to_string(),
+            "Invalid daemon drain state."
+        );
+        let rows: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["status"], "running");
+        assert_eq!(rows[1]["drain"]["runningTurns"], 2);
+        assert_eq!(rows[2]["drain"]["runningTurns"], 1);
         Ok(())
     }
 
