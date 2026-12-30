@@ -2051,11 +2051,32 @@ pub struct ThreadListResponse {
     pub backwards_cursor: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadListCompressedParams {
+    #[serde(flatten)]
+    pub list: ThreadListParams,
+    /// Maximum decoded JSON bytes for the complete page, including its metadata and cursors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub max_page_bytes: Option<u32>,
+    /// Set to false to receive ordinary JSON. Defaults to true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub allow_gzip: Option<bool>,
+}
+
 /// A catalog page, optionally encoded as gzip-compressed UTF-8 JSON.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 #[ts(export_to = "v2/")]
 pub enum ThreadListCompressedResponse {
+    /// The first row exceeds the budget. Retry the same query without a byte limit.
+    Deferred {
+        #[ts(rename = "webCatalogDeferred")]
+        web_catalog_deferred: bool,
+    },
     Page(#[schemars(schema_with = "ThreadListResponse::json_schema")] ThreadListResponse),
     Gzip {
         #[ts(rename = "decodedBytes")]

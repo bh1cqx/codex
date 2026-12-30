@@ -113,7 +113,6 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 pub(crate) enum ThreadListDelivery {
     Rows,
     Table,
-    Compressed,
     ByLabel,
     LabelMetadata,
     SavedIds,
@@ -4035,9 +4034,6 @@ impl ThreadRequestProcessor {
             ThreadListDelivery::ByLabel => ClientResponsePayload::ThreadListByLabel(response),
             ThreadListDelivery::LabelMetadata => {
                 ClientResponsePayload::ThreadListLabelMetadata(response)
-            }
-            ThreadListDelivery::Compressed => {
-                super::catalog_compression::encode(response).await?.into()
             }
             _ => response.into(),
         }))

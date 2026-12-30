@@ -900,7 +900,7 @@ client_request_definitions! {
     #[experimental("thread/list/compressed")]
     /// List the same rows and cursors, with optional lossless gzip encoding for large pages.
     ThreadListCompressed => "thread/list/compressed" {
-        params: v2::ThreadListParams,
+        params: v2::ThreadListCompressedParams,
         serialization: None,
         response: v2::ThreadListCompressedResponse,
     },
