@@ -30,6 +30,7 @@ struct Command {
 pub(super) struct Commands {
     page: Option<Command>,
     live: Option<Command>,
+    older_turns: bool,
 }
 
 impl Commands {
@@ -77,12 +78,6 @@ impl HistoryItem {
 
 // Read only command identity and directory from the bounded page already sent to the tab.
 #[derive(Deserialize)]
-struct Page {
-    #[serde(default)]
-    data: Vec<Turn>,
-}
-
-#[derive(Deserialize)]
 struct Turn {
     id: Option<String>,
     status: Option<String>,
@@ -90,22 +85,21 @@ struct Turn {
     items: Vec<HistoryItem>,
 }
 
-impl Page {
-    fn command(self, thread: &str) -> Option<Command> {
-        self.data.into_iter().find_map(|turn| {
-            let id = turn.id?;
-            let settled = turn.status.as_deref() == Some("completed");
-            turn.items
-                .into_iter()
-                .rev()
-                .find_map(|item| item.command(thread, &id, settled))
-        })
-    }
+fn newest_command(turns: Vec<Turn>, thread: &str) -> Option<Command> {
+    turns.into_iter().find_map(|turn| {
+        let id = turn.id?;
+        let settled = turn.status.as_deref() == Some("completed");
+        turn.items
+            .into_iter()
+            .rev()
+            .find_map(|item| item.command(thread, &id, settled))
+    })
 }
 
 pub(super) enum Lookup {
     Unavailable,
     Session,
+    Recent,
     Command(PathBuf),
     Saved { turn: String, item: String },
 }
@@ -146,6 +140,11 @@ impl Lookup {
             } else {
                 Self::Saved { turn, item }
             }
+        } else if tab.worktree_commands.older_turns
+            && tab.worktree_commands.is_empty()
+            && !thread.ephemeral
+        {
+            Self::Recent
         } else {
             Self::Session
         };
@@ -161,11 +160,24 @@ impl Lookup {
         let command = match self {
             Self::Unavailable => return Ok(json!({"worktree":null})),
             Self::Session => None,
+            Self::Recent => recent_command(socket, thread).await,
             Self::Command(cwd) => Some(cwd),
             Self::Saved { turn, item } => saved_command(socket, thread, &turn, &item).await,
         };
         worktree_diff::current(cwd, command).await
     }
+}
+
+async fn recent_command(socket: &Path, thread: &str) -> Option<PathBuf> {
+    let mut peer = DaemonRpc::new_with_human_approval(socket, "codex_agents_web_worktree", false)
+        .await
+        .ok()?;
+    let result = peer
+        .call("thread/latestCommandCwd", json!({"threadId":thread}))
+        .await
+        .ok()?;
+    let cwd = PathBuf::from(result["cwd"].as_str()?);
+    cwd.is_absolute().then_some(cwd)
 }
 
 async fn saved_command(socket: &Path, thread: &str, turn: &str, item: &str) -> Option<PathBuf> {
@@ -198,12 +210,31 @@ fn may_contain_command(text: &str) -> bool {
     text.contains("commandExecution") || text.contains(r"\u")
 }
 
-pub(super) fn initial_commands(text: Option<&str>, thread: &str) -> Commands {
-    let page = text
-        .filter(|text| may_contain_command(text))
-        .and_then(|text| serde_json::from_str::<Page>(text).ok())
-        .and_then(|page| page.command(thread));
-    Commands { page, live: None }
+#[derive(Deserialize)]
+pub(super) struct OpeningPage<'a> {
+    #[serde(borrow)]
+    data: &'a serde_json::value::RawValue,
+    #[serde(rename = "nextCursor")]
+    next_cursor: Option<String>,
+}
+
+pub(super) fn initial_commands(opening: Option<OpeningPage<'_>>, thread: &str) -> Commands {
+    let Some(opening) = opening else {
+        return Commands::default();
+    };
+    let text = opening.data.get();
+    let page = if may_contain_command(text) {
+        serde_json::from_str(text)
+            .ok()
+            .and_then(|turns| newest_command(turns, thread))
+    } else {
+        None
+    };
+    Commands {
+        page,
+        live: None,
+        older_turns: opening.next_cursor.is_some(),
+    }
 }
 
 pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
@@ -232,15 +263,15 @@ pub(super) fn observe(tab: &mut BrowserTab, text: &str, started: bool) {
 
 pub(super) fn observe_read_page(tab: &mut BrowserTab, text: &str) {
     #[derive(Deserialize)]
-    struct Reply {
-        result: Page,
+    struct Reply<'a> {
+        #[serde(borrow)]
+        result: OpeningPage<'a>,
     }
     if tab.worktree_commands.is_empty()
         && let Some(thread) = &tab.thread
         && tab.owns_readable_thread(&thread.id)
-        && may_contain_command(text)
         && let Ok(reply) = serde_json::from_str::<Reply>(text)
     {
-        tab.worktree_commands.page = reply.result.command(&thread.id);
+        tab.worktree_commands = initial_commands(Some(reply.result), &thread.id);
     }
 }
