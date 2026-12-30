@@ -237,6 +237,12 @@ enum Restart {
 
 type RestartVote = Result<(), &'static str>;
 const TAB_WAITING: &str = "a browser tab asked to stay connected";
+const DOWNLOAD_OR_ANSWER_ACTIVE: &str = "a download or an automatic-answer session is still active";
+const WEB_WORK_ACTIVE: &str = "the web server has other work in progress";
+const WEB_WORK_CHANGED: &str =
+    "connections or web server activity changed during the restart check";
+const WEB_WORK_FINISHING: &str =
+    "the web server is waiting for connections or accepted work to finish";
 
 fn restart_vote_reason(reason: Option<&str>) -> &'static str {
     match reason {
@@ -343,10 +349,10 @@ impl WebState {
             requests.len() == peers && self.restarts.receiver_count() == peers && self.can_restart()
         };
         if !self.can_restart() {
-            return Err("a download or an automatic-answer session is still active");
+            return Err(DOWNLOAD_OR_ANSWER_ACTIVE);
         }
         if peers == 0 || !only_peers(&self.requests.lock().unwrap_or_else(|err| err.into_inner())) {
-            return Err("the web server has other work in progress");
+            return Err(WEB_WORK_ACTIVE);
         }
         if !stable_token {
             return Err("the open tabs need a reusable launch token to reconnect");
@@ -386,7 +392,7 @@ impl WebState {
             if !only_peers(&requests)
                 || self.restarts.send(Restart::Close(round)).ok() != Some(peers)
             {
-                return Err("connections or web server activity changed during the restart check");
+                return Err(WEB_WORK_CHANGED);
             }
             // Close admission under the same lock that registers incoming requests.
             requests.close();
@@ -396,8 +402,8 @@ impl WebState {
             Ok(()) => self
                 .can_restart()
                 .then_some(())
-                .ok_or("a download or an automatic-answer session is still active"),
-            Err(_) => Err("the web server is waiting for connections or accepted work to finish"),
+                .ok_or(DOWNLOAD_OR_ANSWER_ACTIVE),
+            Err(_) => Err(WEB_WORK_FINISHING),
         };
         if result.is_err() {
             self.requests
@@ -534,6 +540,7 @@ pub(crate) async fn run(
     let server = axum::serve(listener, routes(Arc::clone(&state)));
     #[cfg(unix)]
     let server = server.with_graceful_shutdown(async move {
+        let mut waiting_for_server_work = false;
         let mut last_reason = None;
         let mut report_wait = |reason| {
             if last_reason != Some(reason) {
@@ -550,6 +557,8 @@ pub(crate) async fn run(
                     state.restart_requested.store(true, Ordering::Relaxed);
                 }
                 () = state.restart_retry.notified(), if state.restart_requested.load(Ordering::Relaxed) => (),
+                // File transfers, unused tickets and background jobs can finish without a tab event.
+                () = tokio::time::sleep(Duration::from_secs(1)), if waiting_for_server_work => (),
             }
             let recheck = async {
                 tokio::select! {
@@ -559,7 +568,13 @@ pub(crate) async fn run(
             };
             match state.restart_if_idle(web_token_stdin, &mut report_wait, recheck).await {
                 Ok(()) => return,
-                Err(reason) => report_wait(reason),
+                Err(reason) => {
+                    waiting_for_server_work = matches!(
+                        reason,
+                        DOWNLOAD_OR_ANSWER_ACTIVE | WEB_WORK_ACTIVE | WEB_WORK_CHANGED | WEB_WORK_FINISHING
+                    );
+                    report_wait(reason);
+                }
             }
         }
         std::future::pending::<()>().await;
