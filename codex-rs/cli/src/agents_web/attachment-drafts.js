@@ -60,7 +60,7 @@ function openFileDatabase() {
   }).catch(error => { database = undefined; throw error; });
 }
 
-async function draftFile(key, action, bytes) {
+async function draftFile(key, action, data) {
   const db = await openFileDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction("files", "readwrite"), store = tx.objectStore("files");
@@ -87,11 +87,15 @@ async function draftFile(key, action, bytes) {
     } else if (action === "remove") {
       store.delete(key);
     } else if (action === "read") {
-      const read = store.get(key);
-      read.onsuccess = () => {
-        if (read.result?.expires > Date.now()) value = read.result.bytes;
-        else if (read.result) store.delete(key);
-      };
+      value = new Map();
+      for (const { id } of data) {
+        if (typeof id !== "string") continue;
+        const fileKey = [...key, id], read = store.get(fileKey);
+        read.onsuccess = () => {
+          if (read.result?.expires > Date.now()) value.set(id, read.result.bytes);
+          else if (read.result) store.delete(fileKey);
+        };
+      }
     } else {
       const now = Date.now(), expired = store.index("expires").openKeyCursor(IDBKeyRange.upperBound(now));
       expired.onsuccess = () => {
@@ -105,7 +109,7 @@ async function draftFile(key, action, bytes) {
         existing.onsuccess = () => {
           if (count.result < maxStoredFiles || existing.result !== undefined) {
             try {
-              store.put({ bytes, expires: now + fileLifetime }, key);
+              store.put({ bytes: data, expires: now + fileLifetime }, key);
               value = true;
             } catch (error) {
               reject(error);
@@ -164,10 +168,10 @@ export class TabAttachmentDrafts {
   isSaving(file) {
     return this.#saving.has(file);
   }
-  async #file(thread, id, action, bytes) {
+  async #file(key, action, data) {
     const owner = await tabFiles();
     if (owner.shared && action !== "read") return;
-    return draftFile([owner.tab, this.scope, thread, id], action, bytes);
+    return draftFile([owner.tab, this.scope, ...key], action, data);
   }
   constructor(onEvict, scope = "", retained = () => false) {
     this.onEvict = onEvict;
@@ -188,26 +192,30 @@ export class TabAttachmentDrafts {
       // Some browsers disable storage but still allow composing in memory.
     }
   }
-  async restoreFile(thread, file) {
-    const part = file.storedPart;
-    const key = bodyKey(thread, file.id);
-    const fallback = this.#evicted.get(key)?.url;
-    let bytes;
-    try { bytes = await this.#file(thread, file.id, "read"); } catch {}
-    if (bytes instanceof ArrayBuffer) bytes = new Blob([bytes], { type: "application/octet-stream" });
-    if (bytes instanceof Blob) {
-      file.part = { ...part, blob: bytes };
-      this.#evicted.delete(key);
-      this.#saved.add(file.id);
-    } else {
-      let stored;
-      try { stored = sessionStorage.getItem(this.scope + key); } catch {}
-      const url = stored ?? fallback;
-      if (url?.startsWith("data:application/octet-stream;base64,")) {
-        file.part = { ...part, url };
-        delete file.storedPart;
-        if (stored) this.#saved.add(file.id);
-      } else file.missingInput = part;
+  async restoreFiles(thread, files) {
+    const pending = files.filter(file => file.storedPart && !file.part);
+    if (!pending.length) return;
+    const fallbacks = pending.map(file => this.#evicted.get(bodyKey(thread, file.id))?.url);
+    let bodies;
+    try { bodies = await this.#file([thread], "read", pending); } catch {}
+    for (const [index, file] of pending.entries()) {
+      const part = file.storedPart, key = bodyKey(thread, file.id);
+      let bytes = bodies?.get(file.id);
+      if (bytes instanceof ArrayBuffer) bytes = new Blob([bytes], { type: "application/octet-stream" });
+      if (bytes instanceof Blob) {
+        file.part = { ...part, blob: bytes };
+        this.#evicted.delete(key);
+        this.#saved.add(file.id);
+      } else {
+        let stored;
+        try { stored = sessionStorage.getItem(this.scope + key); } catch {}
+        const url = stored ?? this.#evicted.get(key)?.url ?? fallbacks[index];
+        if (url?.startsWith("data:application/octet-stream;base64,")) {
+          file.part = { ...part, url };
+          delete file.storedPart;
+          if (stored) this.#saved.add(file.id);
+        } else file.missingInput = part;
+      }
     }
     this.onEvict();
   }
@@ -217,7 +225,7 @@ export class TabAttachmentDrafts {
     this.#saved.delete(file.id);
     this.#evicted.delete(bodyKey(thread, file.id));
     try { sessionStorage.removeItem(this.scope + bodyKey(thread, file.id)); } catch {}
-    void this.#file(thread, file.id, "remove").catch(() => {});
+    void this.#file([thread, file.id], "remove").catch(() => {});
   }
   #draft(thread) {
     const draft = this.#threads.get(thread);
@@ -273,11 +281,7 @@ export class TabAttachmentDrafts {
     const files = draft.refs.map(ref => {
       const { id, name, body } = ref;
       let part = ref.part;
-      if (body === "indexed") {
-        const pending = { id, name, size: 0, storedPart: part };
-        void this.restoreFile(thread, pending);
-        return pending;
-      }
+      if (body === "indexed") return { id, name, size: 0, storedPart: part };
       if (body) {
         const key = bodyKey(thread, id);
         const evicted = this.#evicted.get(key);
@@ -296,6 +300,7 @@ export class TabAttachmentDrafts {
       return restoredPart(ref, part);
     });
     this.#threads.set(thread, files);
+    void this.restoreFiles(thread, files);
     return files;
   }
   // Text and attachment names take precedence over cached image bytes.
@@ -385,7 +390,7 @@ export class TabAttachmentDrafts {
           this.#saving.add(file);
           const write = async () => {
             if (storeBlobs) {
-              try { return await this.#file(thread, file.id, "write", file.part.blob); }
+              try { return await this.#file([thread, file.id], "write", file.part.blob); }
               catch (error) {
                 if (error?.name !== "DataCloneError" && error?.name !== "UnknownError") throw error;
                 // Some private browser profiles accept ArrayBuffers but reject Blobs.
@@ -393,7 +398,7 @@ export class TabAttachmentDrafts {
               }
             }
             const bytes = await file.part.blob.arrayBuffer();
-            if (current()) return this.#file(thread, file.id, "write", bytes);
+            if (current()) return this.#file([thread, file.id], "write", bytes);
           };
           void write().catch(() => false).then(async saved => {
             if (!current()) return;

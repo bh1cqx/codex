@@ -788,8 +788,12 @@ async function saveTextUnderQuota(browser) {
         ref("indexed", "indexed"), ref("small", true), ref("fallback", "indexed"),
       ]));
       for (const id of ["small", "fallback"]) sessionStorage.setItem(key(id), data);
-      const get = IDBObjectStore.prototype.get, put = Storage.prototype.setItem, reads = [];
-      IDBObjectStore.prototype.get = function (id) { reads.push(id.at(-1)); return get.call(this, id); };
+      const get = IDBObjectStore.prototype.get, put = Storage.prototype.setItem, reads = [], transactions = new Set();
+      IDBObjectStore.prototype.get = function (id) {
+        reads.push(id.at(-1));
+        transactions.add(this.transaction);
+        return get.call(this, id);
+      };
       Storage.prototype.setItem = function (id, value) {
         if (id === "caption" && ["small", "fallback"].some(file => this.getItem(key(file))))
           throw new DOMException("Full", "QuotaExceededError");
@@ -807,7 +811,7 @@ async function saveTextUnderQuota(browser) {
       files = drafts.get("other");
       drafts.set("other", files.filter(file => file.id !== "fallback"));
       const queued = { id: "fallback", storedPart: { type: "file", name: "fallback" } };
-      await drafts.restoreFile("other", queued);
+      await drafts.restoreFiles("other", [queued]);
       changed();
       await restored;
       const contents = [await files[0].part.blob.text(), files[1].part.url, files[2].part.url];
@@ -815,7 +819,7 @@ async function saveTextUnderQuota(browser) {
       const flushed = ["small", "fallback"].every(id => sessionStorage.getItem(key(id)) === data);
       retained = false;
       drafts.releaseFile("other", queued);
-      return { wrote, quotaReads, held, contents, data, reads, flushed, queued: queued.part.url,
+      return { wrote, quotaReads, held, contents, data, reads, transactions: transactions.size, flushed, queued: queued.part.url,
         released: !sessionStorage.getItem(key("fallback")), volatile: drafts.hasVolatileFiles() };
     });
     assert(result.wrote && result.flushed && result.released && !result.volatile);
@@ -823,6 +827,7 @@ async function saveTextUnderQuota(browser) {
     assert.deepEqual(result.held, ["small", "fallback"]);
     assert.deepEqual(result.contents, ["indexed bytes", result.data, result.data]);
     assert.deepEqual(result.reads, ["indexed", "fallback", "fallback"]);
+    assert.equal(result.transactions, 2);
     assert.equal(result.queued, result.data);
   } finally {
     await page.close();

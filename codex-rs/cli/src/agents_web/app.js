@@ -2610,8 +2610,7 @@ function renderSideNavigation(checkAvailability = true) {
 }
 async function useRecoveredDraft(draft) {
   const parent = draft.mainId;
-  for (const file of draft.images)
-    if (file.storedPart && !file.part) await attachmentDrafts.restoreFile(draft.sideId, file);
+  await attachmentDrafts.restoreFiles(draft.sideId, draft.images);
   if (
     state.mainId !== parent ||
     draftDeliveries.get(draft.id)?.status !== "recover"
