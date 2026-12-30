@@ -5,61 +5,12 @@ use crate::chatwidget::ChatWidget;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadListAttachedParentFilter;
-use codex_context_fragments::ContextualUserFragment;
-use codex_context_fragments::SIDE_BOUNDARY_TITLE;
-use codex_context_fragments::SideConversationPolicy;
-use codex_protocol::models::ContentItem;
-use codex_rollout::ResponseItemEnvelope;
-use codex_rollout::RolloutItem;
+use codex_rollout::name_written_before_side_boundary;
+pub(super) use codex_rollout::side_context_checkpoint;
 use futures::StreamExt;
 use itertools::Itertools;
 use std::borrow::Cow;
-use std::io;
 use std::path::Path;
-
-pub(super) async fn side_context_checkpoint(path: Option<&Path>) -> io::Result<Option<String>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let mut reader = codex_rollout::open_rollout_line_reader(path).await?;
-    // The two bootstrap items are written before the first child turn. Inspect
-    // only the child's own records, even when its parent has side context.
-    let mut has_policy = false;
-    while let Some(line) = reader.next_line().await? {
-        let record = codex_rollout::parse_rollout_line(&line)?;
-        match record.item {
-            RolloutItem::SessionMeta(meta) if !meta.meta.attached_thread => return Ok(None),
-            RolloutItem::ResponseItem(ResponseItemEnvelope {
-                item: ResponseItem::Message { role, content, .. },
-                ..
-            }) => {
-                let [ContentItem::InputText { text }] = content.as_slice() else {
-                    continue;
-                };
-                match role.as_str() {
-                    "developer" => has_policy |= SideConversationPolicy::matches_text(text),
-                    "user" if has_policy && text.lines().next() == Some(SIDE_BOUNDARY_TITLE) => {
-                        return Ok(Some(record.timestamp));
-                    }
-                    _ => {}
-                }
-            }
-            RolloutItem::EventMsg {
-                event: codex_protocol::protocol::EventMsg::TurnStarted(_),
-                ..
-            } => break,
-            _ => {}
-        }
-    }
-    Ok(None)
-}
-
-fn name_written_before_boundary(written: &str, checkpoint: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(written)
-        .ok()
-        .zip(chrono::DateTime::parse_from_rfc3339(checkpoint).ok())
-        .is_some_and(|(written, opened)| written <= opened)
-}
 
 /// Remove the name copied during fork while preserving any later explicit rename.
 async fn take_inherited_side_chat_name(
@@ -75,7 +26,9 @@ async fn take_inherited_side_chat_name(
         .await
         .ok()?;
     let entry = entries.get(&id)?;
-    if &entry.thread_name == name && name_written_before_boundary(&entry.updated_at, &checkpoint) {
+    if &entry.thread_name == name
+        && name_written_before_side_boundary(&entry.updated_at, &checkpoint)
+    {
         thread.name.take()
     } else {
         None
@@ -252,7 +205,7 @@ impl AppServerSession {
             return Ok(Vec::new());
         };
         let mut chats = Vec::new();
-        let threads = self.list_attached_threads(query).await?;
+        let threads = self.list_attached_threads(query, false).await?;
         let named_ids = threads
             .iter()
             .filter(|thread| include_labels && thread.name.is_some())
@@ -285,7 +238,7 @@ impl AppServerSession {
             let name = thread.name.filter(|name| {
                 !indexed_names.get(&id).is_some_and(|entry| {
                     entry.thread_name == *name
-                        && name_written_before_boundary(&entry.updated_at, &checkpoint)
+                        && name_written_before_side_boundary(&entry.updated_at, &checkpoint)
                 })
             });
             let preview = if name.is_none() {
@@ -314,9 +267,9 @@ impl AppServerSession {
         {
             // Resolve the complete list before deleting anything. Archived and partially
             // initialized side chats also block the app-server's parent delete.
-            let mut attached = self.list_attached_threads(query.clone()).await?;
+            let mut attached = self.list_attached_threads(query.clone(), false).await?;
             query.archived = Some(true);
-            attached.extend(self.list_attached_threads(query).await?);
+            attached.extend(self.list_attached_threads(query, false).await?);
             children.extend(attached.into_iter().map(|thread| thread.id));
             children.sort_unstable();
             children.dedup();
@@ -327,12 +280,18 @@ impl AppServerSession {
     pub(crate) async fn list_attached_threads(
         &mut self,
         mut query: ThreadListParams,
+        mut table: bool,
     ) -> Result<Vec<Thread>> {
         let mut threads = Vec::new();
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();
         loop {
-            let page = match self.thread_list_metadata(query.clone()).await {
+            let response = if table {
+                crate::session_list_command::table_list_page(self, query.clone(), &mut table).await
+            } else {
+                self.thread_list_metadata(query.clone()).await
+            };
+            let page = match response {
                 Err(err) if is_attached_thread_store_unsupported(&err) => return Ok(Vec::new()),
                 result => result?,
             };

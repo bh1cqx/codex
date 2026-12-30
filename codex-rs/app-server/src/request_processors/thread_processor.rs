@@ -3972,6 +3972,20 @@ impl ThreadRequestProcessor {
                 Some,
             )
             .await?;
+        let side_labels = matches!(
+            filters.relation_filter,
+            Some(StoreThreadRelationFilter::AttachedThreadsOf(_))
+        ) && matches!(
+            delivery,
+            ThreadListDelivery::Table | ThreadListDelivery::LabelMetadata
+        );
+        if side_labels {
+            omit_inherited_side_chat_names(&self.config.codex_home, &mut stored_threads)
+                .await
+                .map_err(|err| {
+                    internal_error(format!("failed to read saved side-chat names: {err}"))
+                })?;
+        }
         let backwards_cursor = stored_threads.first().and_then(|thread| {
             thread_backwards_cursor_for_sort_key(thread, store_sort_key, sort_direction)
         });
@@ -4021,7 +4035,11 @@ impl ThreadRequestProcessor {
             }
         } else if matches!(delivery, ThreadListDelivery::Table) {
             for thread in &mut data {
-                omit_named_preview(thread);
+                if side_labels {
+                    thread.preview.clear();
+                } else {
+                    omit_named_preview(thread);
+                }
             }
         }
         let read_states = super::thread_read_state::snapshots(self.state_db.as_ref(), &data).await;
@@ -8558,6 +8576,37 @@ fn omit_named_preview(thread: &mut Thread) {
     {
         thread.preview.clear();
     }
+}
+
+async fn omit_inherited_side_chat_names(
+    home: &Path,
+    threads: &mut [codex_thread_store::StoredThread],
+) -> std::io::Result<()> {
+    let ids = threads
+        .iter()
+        .filter_map(|t| {
+            let Some(codex_protocol::protocol::ThreadSource::Feature(source)) = &t.thread_source
+            else {
+                return None;
+            };
+            (t.name.is_some() && source == codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT)
+                .then_some(t.thread_id)
+        })
+        .collect();
+    let names = codex_rollout::find_thread_name_entries_by_ids(home, &ids).await?;
+    for thread in threads {
+        let Some(rename) = names.get(&thread.thread_id) else {
+            continue;
+        };
+        if thread.name.as_deref() == Some(rename.thread_name.as_str())
+            && let Some(boundary) =
+                codex_rollout::side_context_checkpoint(thread.rollout_path.as_deref()).await?
+            && codex_rollout::name_written_before_side_boundary(&rename.updated_at, &boundary)
+        {
+            thread.name = None;
+        }
+    }
+    Ok(())
 }
 
 fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {

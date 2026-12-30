@@ -41,7 +41,8 @@ async fn side_chat_rows(
     query.sort_key = Some(ThreadSortKey::UpdatedAt);
     query.sort_direction = Some(SortDirection::Desc);
     let parent = parent.to_string();
-    let children = server.list_attached_threads(query).await?;
+    let table = crate::session_export_command::same_history_build(server);
+    let children = server.list_attached_threads(query, table).await?;
     let rows = futures::stream::iter(children.into_iter().filter(|row| {
         !row.ephemeral && row.attached_to_thread_id.as_deref() == Some(parent.as_str())
     }))

@@ -1359,7 +1359,7 @@ async fn directory_members(
     Ok((found, inventory))
 }
 
-async fn table_list_page(
+pub(crate) async fn table_list_page(
     server: &mut AppServerSession,
     params: ThreadListParams,
     table: &mut bool,
