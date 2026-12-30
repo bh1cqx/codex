@@ -1527,14 +1527,12 @@ fn push_list_threads_page(
             .push("))");
     }
     if let Some(ids) = filters.included_thread_ids {
-        // Materialize only the requested primary keys before SQLite considers a scope or sort index.
+        // Keep opening prompts out of the temporary set of requested IDs.
         builder.push(if ancestors.is_some() { ", " } else { "WITH " });
-        builder.push("threads AS MATERIALIZED (SELECT * FROM main.threads WHERE id IN (");
-        let mut separated = builder.separated(", ");
-        for id in ids {
-            separated.push_bind(id.to_string());
-        }
-        builder.push(")) ");
+        builder
+            .push("requested(id) AS (SELECT DISTINCT value FROM json_each(")
+            .push_bind(sqlx::types::Json(ids.to_vec()))
+            .push(")), threads AS (SELECT threads.* FROM requested CROSS JOIN main.threads ON threads.id = requested.id) ");
     } else if ancestors.is_some() {
         builder.push(
             r#"
@@ -3319,6 +3317,9 @@ mod tests {
         let ids: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
         for relation in [
             None,
+            Some(crate::ThreadRelationFilter::IncludeAttached),
+            Some(crate::ThreadRelationFilter::AttachedThreadsOf(&ids[..1])),
+            Some(crate::ThreadRelationFilter::DirectChildrenOf(ids[0])),
             Some(crate::ThreadRelationFilter::DescendantsOf(&ids[..1])),
         ] {
             let mut builder = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
@@ -3355,7 +3356,14 @@ mod tests {
                     .any(|step| step.contains("SEARCH main.threads") && step.contains("(id=?)")),
                 "{plan:?}"
             );
-            if relation.is_some() {
+            assert!(
+                !plan.iter().any(|step| step == "MATERIALIZE threads"),
+                "{plan:?}"
+            );
+            if matches!(
+                relation,
+                Some(crate::ThreadRelationFilter::DescendantsOf(_))
+            ) {
                 for edge in ["listed_edge", "edge"] {
                     assert!(
                         plan.iter()
@@ -4000,7 +4008,12 @@ mod tests {
         assert_eq!(next.parent_thread_ids[&second_child_id], parent_id);
         assert!(next.next_anchor.is_none());
 
-        let included = [second_child_id, grandchild_id];
+        let included = [
+            second_child_id,
+            grandchild_id,
+            grandchild_id,
+            ThreadId::new(),
+        ];
         let only_legacy = runtime
             .list_threads_by_relation(
                 2,
