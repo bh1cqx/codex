@@ -1,20 +1,22 @@
-//! File-only prompt labels for saved title searches.
+//! Literal saved-title search, including the displayed names of uploaded files.
 
 use codex_protocol::queue_display::file_preview_alias;
 use libsqlite3_sys as ffi;
+use memchr::memmem::Finder;
 use sqlx::SqliteConnection;
+use std::ffi::c_void;
 
 pub(super) async fn register(connection: &mut SqliteConnection) -> Result<(), sqlx::Error> {
     let mut handle = connection.lock_handle().await?;
-    // SAFETY: SQLx holds the connection guard. The callback has static lifetime and one argument.
+    // SAFETY: SQLx holds the connection guard. The callback has static lifetime and four arguments.
     let code = unsafe {
         ffi::sqlite3_create_function_v2(
             handle.as_raw_handle().as_ptr(),
-            c"ccx_file_preview".as_ptr(),
-            1,
+            c"ccx_title_matches".as_ptr(),
+            4,
             ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC | ffi::SQLITE_DIRECTONLY,
             std::ptr::null_mut(),
-            Some(file_preview),
+            Some(title_matches),
             None,
             None,
             None,
@@ -22,41 +24,69 @@ pub(super) async fn register(connection: &mut SqliteConnection) -> Result<(), sq
     };
     if code != ffi::SQLITE_OK {
         return Err(sqlx::Error::Protocol(format!(
-            "could not register the file preview function: SQLite code {code}"
+            "could not register the title search function: SQLite code {code}"
         )));
     }
     Ok(())
 }
 
-unsafe extern "C" fn file_preview(
+unsafe extern "C" fn title_matches(
     context: *mut ffi::sqlite3_context,
     _argc: std::ffi::c_int,
     argv: *mut *mut ffi::sqlite3_value,
 ) {
-    // SAFETY: SQLite provides one argument and keeps its UTF-8 buffer alive during the call.
-    let bytes = unsafe {
-        let value = *argv;
-        if ffi::sqlite3_value_type(value) == ffi::SQLITE_NULL {
-            return;
-        }
-        let text = ffi::sqlite3_value_text(value);
-        if text.is_null() {
-            ffi::sqlite3_result_error_nomem(context);
-            return;
-        }
-        std::slice::from_raw_parts(text, ffi::sqlite3_value_bytes(value) as usize)
-    };
-    if let Some(label) = std::str::from_utf8(bytes).ok().and_then(file_preview_alias) {
-        // SAFETY: SQLITE_TRANSIENT copies the length-delimited label before its buffer is dropped.
+    // SAFETY: SQLite supplies four arguments and keeps their bytes alive during the callback.
+    let values = unsafe { &*argv.cast::<[*mut ffi::sqlite3_value; 4]>() };
+    let mut fields = [None; 4];
+    for (field, value) in fields.iter_mut().zip(values) {
+        // SAFETY: The values and context belong to this invocation.
         unsafe {
-            ffi::sqlite3_result_text64(
-                context,
-                label.as_ptr().cast(),
-                label.len() as u64,
-                ffi::SQLITE_TRANSIENT(),
-                ffi::SQLITE_UTF8 as u8,
-            );
+            if ffi::sqlite3_value_type(*value) == ffi::SQLITE_NULL {
+                continue;
+            }
+            let text = ffi::sqlite3_value_text(*value);
+            if text.is_null() {
+                ffi::sqlite3_result_error_nomem(context);
+                return;
+            }
+            *field = Some(std::slice::from_raw_parts(
+                text,
+                ffi::sqlite3_value_bytes(*value) as usize,
+            ));
         }
+    }
+    let [name, title, preview, Some(term)] = fields else {
+        return;
+    };
+    // SAFETY: SQLite scopes this pointer to the current value of argument 3.
+    let cached = unsafe { ffi::sqlite3_get_auxdata(context, 3) }.cast::<Finder<'static>>();
+    let created = cached
+        .is_null()
+        .then(|| Box::new(Finder::new(term).into_owned()));
+    // SAFETY: Only this callback installs auxiliary data for argument 3.
+    let finder = created.as_deref().unwrap_or_else(|| unsafe { &*cached });
+    let matches = [name, title, preview]
+        .into_iter()
+        .flatten()
+        .any(|text| finder.find(text).is_some())
+        || preview
+            .filter(|text| text.starts_with(b"Attached file \""))
+            .and_then(|text| std::str::from_utf8(text).ok())
+            .and_then(file_preview_alias)
+            .is_some_and(|alias| finder.find(alias.as_bytes()).is_some());
+    // SAFETY: SQLite copies the result and takes ownership of the boxed matcher.
+    unsafe {
+        ffi::sqlite3_result_int(context, i32::from(matches));
+        if let Some(finder) = created {
+            ffi::sqlite3_set_auxdata(context, 3, Box::into_raw(finder).cast(), Some(drop_finder));
+        }
+    }
+}
+
+unsafe extern "C" fn drop_finder(data: *mut c_void) {
+    // SAFETY: sqlite3_set_auxdata invokes this once for its boxed Finder.
+    unsafe {
+        drop(Box::from_raw(data.cast::<Finder<'static>>()));
     }
 }
 
@@ -78,14 +108,35 @@ mod tests {
             path(r#"Q"4"#),
             path("費用")
         );
-        let labels: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT ccx_file_preview(?), ccx_file_preview(?), ccx_file_preview(NULL)",
+        for (query, expected) in [
+            (r#"Q"4, 費用"#, true),
+            ("missing", false),
+            ("prompt-", true),
+            ("independent", true),
+            ("Independent", false),
+            ("\0inside", true),
+        ] {
+            let matched: bool = sqlx::query_scalar("SELECT ccx_title_matches(NULL, ?, ?, ?)")
+                .bind("independent\0inside")
+                .bind(&preview)
+                .bind(query)
+                .fetch_one(&db)
+                .await?;
+            assert_eq!(matched, expected);
+        }
+        let matches: Vec<bool> = sqlx::query_scalar(
+            "WITH inputs(name, title, preview, term) AS (VALUES
+             ('Named', '', '', 'Named'), (NULL, 'label', NULL, 'gone'),
+             (NULL, 'label', NULL, 'label'), (NULL, '', 'raw', ''),
+             (NULL, NULL, ?, ?), (NULL, '', ?, 'Q4'))
+             SELECT ccx_title_matches(name, title, preview, term) FROM inputs",
         )
-        .bind(&preview)
         .bind(format!("Read {preview}"))
-        .fetch_one(&db)
+        .bind(r#"Q"4, 費用"#)
+        .bind(&preview)
+        .fetch_all(&db)
         .await?;
-        assert_eq!(labels, (Some(r#"Q"4, 費用"#.into()), None, None));
+        assert_eq!(matches, [true, false, true, true, false, false]);
         Ok(())
     }
 }

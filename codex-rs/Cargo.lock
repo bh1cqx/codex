@@ -5397,6 +5397,7 @@ dependencies = [
  "file-id",
  "libsqlite3-sys",
  "log",
+ "memchr",
  "pretty_assertions",
  "rand 0.9.3",
  "scopeguard",

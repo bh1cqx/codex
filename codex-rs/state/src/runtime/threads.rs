@@ -1862,17 +1862,9 @@ fn push_thread_filters_with_preview<'a>(
         millis_only(SortKey::CreatedAt),
     );
     if let Some(search_term) = search_term {
-        builder.push(" AND (instr(COALESCE(threads.name, ''), ");
+        builder.push(" AND ccx_title_matches(threads.name, threads.title, threads.preview, ");
         builder.push_bind(search_term);
-        builder.push(") > 0 OR instr(threads.title, ");
-        builder.push_bind(search_term);
-        builder.push(") > 0 OR instr(threads.preview, ");
-        builder.push_bind(search_term);
-        builder.push(
-            r#") > 0 OR (threads.preview GLOB 'Attached file "*' AND instr(ccx_file_preview(threads.preview), "#,
-        );
-        builder.push_bind(search_term);
-        builder.push(") > 0))");
+        builder.push(")");
     }
     if let Some(anchor) = anchor {
         let anchor_ts = datetime_to_epoch_millis(anchor.ts);
