@@ -399,6 +399,50 @@ async function checkAnonymousFocus(browser, width) {
   }
 }
 
+async function verifyPageSize(browser, width) {
+  const touch = width === 320;
+  const page = await browser.newPage({
+    viewport: { width, height: 750 }, hasTouch: touch, isMobile: touch,
+  });
+  try {
+    const rows = Array.from({ length: 138 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `Session ${i + 1}`, cwd: "/worktree", updatedAt: 1000 - i,
+      status: { type: "idle" }, historyMode: "paginated",
+    }));
+    await fixture([], ({ id, peer, method, params }) => {
+      if (method !== "thread/list") return false;
+      const start = Number(params.cursor || 0);
+      const end = start + params.limit;
+      const data = params.sectionId || params.sourceKinds.length ? [] : rows.slice(start, end);
+      peer.send(JSON.stringify({ id, result: {
+        data, nextCursor: data.length && end < rows.length ? String(end) : null,
+      } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const size = page.getByRole("combobox", { name: "Sessions per load" });
+    const more = page.locator("#more-sessions");
+    const row = page.locator("#session-list .session-row");
+    await size.waitFor();
+    assert.equal(await size.inputValue(), "25");
+    await size.selectOption("100");
+    assert.equal(await row.count(), 25);
+    if (touch) await more.tap(); else await more.press("Enter");
+    await page.waitForFunction(id => document.activeElement?.dataset.threadId === id, rows[25].id);
+    assert.deepEqual(await row.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)),
+      rows.slice(0, 125).map(r => r.id));
+    assert.equal(await size.inputValue(), "100");
+    await size.selectOption("25");
+    if (touch) await more.tap(); else await more.press("Enter");
+    await page.waitForFunction(id => document.activeElement?.dataset.threadId === id, rows[125].id);
+    assert.equal(await row.count(), rows.length);
+    assert(await more.isHidden() && await size.isHidden());
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -407,6 +451,7 @@ async function checkAnonymousFocus(browser, width) {
     await checkLinkedComposer(browser);
     for (const width of [1360, 320]) {
       await checkAnonymousFocus(browser, width);
+      await verifyPageSize(browser, width);
       await verify(browser, width);
       await checkBackgroundPolling(browser, width);
     }

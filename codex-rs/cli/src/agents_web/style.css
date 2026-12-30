@@ -1040,7 +1040,7 @@ h1 {
   border-radius: 2rem;
   box-shadow: var(--soft-shadow);
 }
-.session-index > .more-button:focus-visible {
+.catalog-paging :focus-visible {
   outline-offset: -3px;
 }
 @media (pointer: coarse) {
@@ -2414,6 +2414,26 @@ kbd {
   padding: 0 16px;
   color: var(--accent);
   border-radius: 7px;
+}
+.catalog-paging {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  column-gap: 8px;
+}
+.catalog-paging .more-button { margin-inline: 0; }
+#catalog-page-size {
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: var(--other-font-size, 14px);
+}
+@media (pointer: coarse) {
+  #catalog-page-size { min-height: 44px; }
 }
 #workspace.reading {
   display: grid;

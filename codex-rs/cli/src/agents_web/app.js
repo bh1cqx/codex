@@ -5822,6 +5822,7 @@ $("back").onclick = () => openThread(null);
 $("refresh").onclick = (event) =>
   busy(event.currentTarget, () => client.refresh());
 const moreSessions = $("more-sessions");
+const catalogPageSize = $("catalog-page-size");
 const retryCatalog = $("retry-catalog");
 let footerTitlePage, ordinaryCatalogLoad;
 function syncMoreSessionsDisabled() {
@@ -5880,7 +5881,8 @@ function syncCatalogPaging(link) {
   const focus = document.activeElement;
   moreSessions.hidden = action !== moreSessions;
   retryCatalog.hidden = action !== retryCatalog;
-  if ((focus === moreSessions || focus === retryCatalog) && focus !== action) {
+  catalogPageSize.hidden = action !== moreSessions || Boolean(footerTitleSearch());
+  if ((focus === moreSessions || focus === retryCatalog || focus === catalogPageSize) && focus.hidden) {
     const reset = $("reset-catalog-filters");
     (action ?? (reset.hidden ? activeCatalogFilter() : reset))?.focus({
       preventScroll: true,
@@ -5888,7 +5890,7 @@ function syncCatalogPaging(link) {
   }
 }
 let catalogPagePress;
-const pageFooter = moreSessions.parentElement;
+const pageFooter = moreSessions.closest(".session-index");
 pageFooter.addEventListener("pointerdown", event => {
   const control = event.target;
   catalogPagePress = event.isPrimary && event.button === 0 &&
@@ -5902,7 +5904,8 @@ pageFooter.addEventListener("click", event => {
   const press = catalogPagePress;
   catalogPagePress = null;
   // A preview growing above the footer can send a stationary click to the common ancestor.
-  if (!press || !event.detail || event.target !== pageFooter || press.control.hidden ||
+  const releasedOnFooter = event.target === pageFooter || event.target === moreSessions.parentElement;
+  if (!press || !event.detail || !releasedOnFooter || press.control.hidden ||
       press.account !== state.catalogAccount || press.scope !== catalogReturnScope()) return;
   const { left, right, top, bottom } = press.rect;
   // The button can move between hit testing and the pointerdown listener.
@@ -5947,7 +5950,7 @@ moreSessions.onclick = retryCatalog.onclick = async (event) => {
       if ($("notice").querySelector("span").textContent === state.error)
         $("notice").hidden = true;
       await client.refresh();
-    } else await client.loadMoreCatalogThreads();
+    } else await client.loadMoreCatalogThreads(Number(catalogPageSize.value) || THREAD_PAGE);
     if (
       document.activeElement !== control ||
       (browsingCatalogByScroll && catalogNavigation !== navigation) ||
@@ -9427,6 +9430,7 @@ function renderCatalog(calendarChanged = false) {
     const ownedFocus =
       list.contains(document.activeElement) ||
       document.activeElement === moreSessions ||
+      document.activeElement === catalogPageSize ||
       document.activeElement === retryCatalog ||
       $("row-menu").contains(document.activeElement) ||
       selectionBar.contains(document.activeElement);

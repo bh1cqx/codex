@@ -66,9 +66,12 @@ async function verify(browser, phone, scrollWhileLoading = false) {
     await row(0).waitFor();
     await query.fill("Cedar");
     await action("Load more sessions").waitFor();
+    const size = page.getByRole("combobox", { name: "Sessions per load" });
+    await size.selectOption("100");
     await activate(action("Search titles"));
     await row(114).waitFor();
     await action("Load more title matches").waitFor();
+    assert(await size.isHidden());
     const before = requests.length;
     const waiting = new Promise((resolve) => {
       waitPage = resolve;
@@ -114,6 +117,7 @@ async function verify(browser, phone, scrollWhileLoading = false) {
     await action("Titles searched").waitFor();
     await query.fill("");
     await action("Load more sessions").waitFor();
+    assert.equal(await size.inputValue(), "100");
     await query.fill("local-search-only");
     await activate(action("Search titles"));
     await action("Titles searched").waitFor();

@@ -731,17 +731,18 @@
                 Filters
               </button>
             </div>
-            <button
-              type="button"
-              id="retry-catalog"
-              class="secondary more-button"
-              hidden
-            >
-              Retry loading sessions
-            </button>
-            <button type="button" id="more-sessions" class="more-button" hidden>
-              Load more sessions
-            </button>
+            <div class="catalog-paging">
+              <button type="button" id="retry-catalog" class="secondary more-button" hidden>
+                Retry loading sessions
+              </button>
+              <button type="button" id="more-sessions" class="more-button" hidden>
+                Load more sessions
+              </button>
+              <select id="catalog-page-size" aria-label="Sessions per load" aria-controls="session-list" hidden>
+                <option value="25">25 at a time</option>
+                <option value="100">100 at a time</option>
+              </select>
+            </div>
           </div>
           <div id="archive-notice" hidden>
             <span id="archive-notice-text" role="status"></span>
