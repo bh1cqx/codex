@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::client::ModelClientSession;
 use crate::context::ContentFilterGuidance;
 use crate::context::ContextualUserFragment;
+use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -34,7 +35,7 @@ const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
 
-pub(crate) fn is_early_stream_close(error: &CodexErr) -> bool {
+fn is_early_stream_close(error: &CodexErr) -> bool {
     matches!(error.details(), CodexErrorDetails::Stream(reason) if reason == "stream closed before response.completed")
 }
 
@@ -104,36 +105,61 @@ impl Default for ResponsesStreamRetryState {
 }
 
 impl ResponsesStreamRetryState {
-    async fn wait_for_reconnect(&mut self, delay: Duration, operation: RetryOperation) {
+    async fn wait_for_reconnect(
+        &mut self,
+        delay: Duration,
+        operation: RetryOperation,
+        step: &StepContext,
+        retry_after: Option<RetryAfter>,
+    ) -> Result<(), CodexErr> {
         self.connection_retries = self.connection_retries.saturating_add(1);
         codex_client::record_retry!(self.connection_retries, delay, operation);
-        tokio::time::sleep(delay).await;
+        let backoff = tokio::time::sleep(delay);
+        tokio::pin!(backoff);
+        // A saved turn can yield a local reconnect timer. Keep provider deadlines in this daemon.
+        if matches!(operation, RetryOperation::Sampling)
+            && retry_after.is_none()
+            && let Some(checkpoint) = step.turn.extension_data.get::<RecordedTurnInput>()
+        {
+            tokio::select! {
+                biased;
+                () = &mut backoff => {}
+                () = checkpoint.requested() => {
+                    checkpoint.pause_if_requested(&step.turn, &step.turn_cancellation).await?;
+                    backoff.await;
+                }
+            }
+        } else {
+            backoff.await;
+        }
         self.connection_retry_delay = self
             .connection_retry_delay
             .saturating_mul(2)
             .min(MAX_CONNECTION_RETRY_DELAY);
+        Ok(())
     }
 
-    pub(crate) async fn wait_after_early_close(
+    async fn wait_after_early_close(
         &mut self,
         error: &CodexErr,
         max_retries: u64,
         operation: RetryOperation,
         client: &mut ModelClientSession,
         session: &Session,
-        turn: &TurnContext,
-    ) {
+        step: &StepContext,
+    ) -> Result<(), CodexErr> {
         if self.connection_retries >= max_retries
             && session.services.model_client.responses_websocket_enabled()
         {
-            client.try_switch_fallback_transport(&turn.session_telemetry, error);
+            client.try_switch_fallback_transport(&step.turn.session_telemetry, error);
         }
         let delay = error
             .retry_after()
             .map(|advice| advice.deadline().saturating_duration_since(Instant::now()))
             .unwrap_or_default()
             .max(self.connection_retry_delay);
-        self.wait_for_reconnect(delay, operation).await;
+        self.wait_for_reconnect(delay, operation, step, error.retry_after())
+            .await
     }
 }
 
@@ -198,17 +224,16 @@ pub(crate) async fn handle_response_stream_error(
             }
         )
     {
-        retry_state
+        return retry_state
             .wait_after_early_close(
                 &err,
                 turn_context.provider.info().stream_max_retries(),
                 operation,
                 client_session,
                 sess,
-                turn_context,
+                step_context,
             )
             .await;
-        return Ok(());
     }
 
     if turn_context
@@ -229,8 +254,9 @@ pub(crate) async fn handle_response_stream_error(
         );
         sess.notify_stream_error(turn_context, "Reconnecting... waiting for network", err)
             .await;
-        retry_state.wait_for_reconnect(retry_delay, operation).await;
-        return Ok(());
+        return retry_state
+            .wait_for_reconnect(retry_delay, operation, step_context, retry_after)
+            .await;
     }
 
     let mut max_retries = turn_context.provider.info().stream_max_retries();

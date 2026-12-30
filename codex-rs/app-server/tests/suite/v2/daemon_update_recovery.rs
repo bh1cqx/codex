@@ -1578,6 +1578,41 @@ async fn managed_restart_recovers_a_turn_waiting_for_model_output(
 }
 
 #[tokio::test]
+async fn managed_restart_pauses_while_the_provider_is_unreachable() -> Result<()> {
+    let home = TempDir::new()?;
+    let unavailable = tokio::net::TcpSocket::new_v4()?;
+    unavailable.bind(([127, 0, 0, 1], 0).into())?;
+    let uri = format!("http://{}", unavailable.local_addr()?);
+    create_config_toml(home.path(), &uri, "never")?;
+    let socket = home.path().join("control/server.sock");
+    let mut server = spawn_server(home.path(), &socket)?;
+    let mut client = connect_default_daemon_client(&socket).await?;
+    let thread = start_thread(&mut client, 2, json!({})).await?.thread;
+    start_turn(&mut client, 3, &thread.id).await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let JSONRPCMessage::Notification(note) = next_message(&mut client).await?
+                && note.method == "error"
+            {
+                let params = note.params.context("connection retry")?;
+                assert_eq!(
+                    params["error"]["message"],
+                    "Reconnecting... waiting for network"
+                );
+                assert_eq!(params["willRetry"], true);
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await??;
+    request_restart(&server, &socket).await?;
+    timeout(Duration::from_secs(3), wait_success(&mut server)).await??;
+    let snapshot = daemon_recovery::read_snapshot(&daemon_recovery_file_path(home.path()))?;
+    assert!(snapshot.interrupted.contains_key(&thread.id));
+    Ok(())
+}
+
+#[tokio::test]
 async fn managed_restart_pauses_during_local_reconnect_backoff() -> Result<()> {
     use core_test_support::responses;
 
