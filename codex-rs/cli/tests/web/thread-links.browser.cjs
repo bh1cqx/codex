@@ -59,10 +59,18 @@ async function check(browser, touch) {
     const { id, method, params, peer } = q,
       target = params?.threadId;
     const send = (result) => peer.send(JSON.stringify({ id, result }));
-    if (method === "thread/read") {
+    if (method === "initialize") {
+      send({
+        webSavedOpening: true,
+        buildCommit: "a".repeat(40),
+        webServerBuildCommit: (touch ? "b" : "a").repeat(40),
+      });
+      return true;
+    }
+    if (method === "thread/read" || method === "thread/readMetadata") {
       reads.push(target);
-      if ([child, missing, delayed, temporary, side, orphan].includes(target))
-        assert.equal(params.includeTurns, false);
+      assert.equal(method, touch ? "thread/read" : "thread/readMetadata");
+      assert.deepEqual(params, touch ? { threadId: target, includeTurns: false } : { threadId: target });
       if (target === orphan) {
         send({ thread: { ...record(orphan), attachedToThreadId: missing } });
         return true;
@@ -84,6 +92,7 @@ async function check(browser, touch) {
         send({ thread: record(target) });
         return true;
       }
+      return sides.handle({ ...q, method: "thread/read" });
     }
     if (method === "thread/resume") {
       visits.push(target);
@@ -186,6 +195,8 @@ async function check(browser, touch) {
     assert(!visits.includes(orphan));
     assert(!visits.includes(missing) && !visits.includes(temporary));
     const slow = await holdLookup();
+    await follow("Delayed");
+    assert.equal(reads.filter(id => id === delayed).length, 1);
     await follow("Nested agent");
     await page.getByText("Worker result.", { exact: true }).waitFor();
     assert.equal(page.url(), `${origin}/?thread=${child}`);
@@ -205,9 +216,11 @@ async function check(browser, touch) {
     );
     await stillAtSource();
     assert(!visits.includes(delayed));
+    const beforeSide = reads.length;
     await follow("Saved side");
     await page.getByText("Saved side response", { exact: true }).waitFor();
     assert.equal(page.url(), `${origin}/?thread=${owner}&side=${side}`);
+    assert.deepEqual(reads.slice(beforeSide, beforeSide + 2), [side, owner]);
     assert(await field.isDisabled());
     assert.deepEqual(sides.opened.at(-1), {
       threadId: owner,

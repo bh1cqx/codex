@@ -2024,10 +2024,7 @@ export function createAgentClient({
 
   function loadSelectedReceipt(id, generation, peer) {
     const version = receiptVersion;
-    const read = matchingBuilds
-      ? request("thread/readMetadata", { threadId: id })
-      : readThread(id);
-    read
+    readThread(id, { metadataOnly: true })
       .then((reply) => {
         if (
           selection === generation &&
@@ -2043,16 +2040,18 @@ export function createAgentClient({
       .catch(() => {});
   }
 
-  function readThread(id) {
+  function readThread(id, { metadataOnly = false } = {}) {
+    const compact = metadataOnly && matchingBuilds;
+    // Full metadata includes the preview and can satisfy either kind of read.
     const pending = receiptReads.get(id);
-    if (pending) return pending;
-    const read = request("thread/read", {
-      threadId: id,
-      includeTurns: false,
-    }).finally(() => {
-      if (receiptReads.get(id) === read) receiptReads.delete(id);
+    if (pending && (compact || !pending.compact)) return pending.read;
+    const reply = compact
+      ? request("thread/readMetadata", { threadId: id })
+      : request("thread/read", { threadId: id, includeTurns: false });
+    const read = reply.finally(() => {
+      if (receiptReads.get(id)?.read === read) receiptReads.delete(id);
     });
-    receiptReads.set(id, read);
+    receiptReads.set(id, { read, compact });
     return read;
   }
 
@@ -2073,7 +2072,7 @@ export function createAgentClient({
       throw new Error("Wait for Codex to connect.");
     if (id === state.selectedId) return null;
     try {
-      const thread = (await readThread(id))?.thread;
+      const thread = (await readThread(id, { metadataOnly: true }))?.thread;
       if (!current()) return null;
       if (thread?.id !== id)
         throw new Error("Linked conversation unavailable.");
@@ -2086,7 +2085,7 @@ export function createAgentClient({
       const parent =
         state.mainThread?.id === owner
           ? state.mainThread
-          : (await readThread(owner))?.thread;
+          : (await readThread(owner, { metadataOnly: true }))?.thread;
       if (!current()) return null;
       if (parent?.id !== owner || parent.ephemeral || parent.attachedToThreadId)
         throw new Error(
