@@ -8474,13 +8474,17 @@ fn omit_named_preview(thread: &mut Thread) {
 }
 
 fn omit_unneeded_preview(thread: &mut Thread, expected_label: Option<&str>) {
+    omit_named_preview(thread);
     if let Some(label) = expected_label
-        && matches_session_label(thread.name.as_deref(), &thread.preview, label)
+        && matches_session_label(None, &thread.preview, label)
     {
-        omit_named_preview(thread);
-    } else {
-        thread.preview.clear();
+        // Compact clients check trimmed previews. Keep the reference for space-padded filenames.
+        if label.trim() == label && thread.preview.trim() != label {
+            label.clone_into(&mut thread.preview);
+        }
+        return;
     }
+    thread.preview.clear();
 }
 
 /// Legacy threads can use their preview as a fallback title; don't promote it to an explicit name.

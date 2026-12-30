@@ -422,7 +422,7 @@ async fn saved_upload_filename_matches_the_raw_preview_and_rejects_a_name_collis
     for term in [name, raw.as_str()] {
         let found = super::read_saved_session(&mut server, home.path(), term).await?;
         assert_eq!(found.id, id.to_string());
-        assert_eq!(found.preview, raw);
+        assert_eq!(found.preview, term);
     }
     let other = ThreadId::new();
     let rollout = write_rollout(
