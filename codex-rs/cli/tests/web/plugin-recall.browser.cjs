@@ -329,7 +329,7 @@ async function journey(browser, width) {
     const box = p.locator("#queued");
     if (!(await box.evaluate((el) => el.open)))
       await box.locator("summary").click();
-    await p.getByRole("button", { name: /^Remove queued message/ }).click();
+    await p.getByRole("button", { name: /^Move to draft/ }).click();
     await p.waitForFunction(
       (value) => document.getElementById("message").value === value,
       "Link @notes with literal @notes saved",

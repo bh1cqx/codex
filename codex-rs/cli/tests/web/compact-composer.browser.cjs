@@ -234,7 +234,7 @@ async function verify(browser, width) {
           );
           assert(
             await queued
-              .getByRole("button", { name: /Remove/ })
+              .getByRole("button", { name: /^Move to draft/ })
               .evaluate((n) => {
                 const b = n.getBoundingClientRect();
                 return (
@@ -245,7 +245,7 @@ async function verify(browser, width) {
                   ) === n
                 );
               }),
-            "Remove stays in view and receives taps for long queued messages",
+            "Move to draft stays in view and receives taps for long queued messages",
           );
           await activate(summary);
         }

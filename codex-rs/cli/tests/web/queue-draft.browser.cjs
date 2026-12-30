@@ -217,7 +217,7 @@ async function longQueuePreview(browser) {
     const queued = p.locator("#queued-list li");
     for (const [selector, action] of [
       [".queue-edit", "Edit queued message "],
-      [".queue-remove", "Remove queued message "],
+      [".queue-remove", "Move to draft — "],
       ['.queue-move[data-direction="earlier"]', "Move queued message earlier: "],
     ]) assert.equal(await queued.locator(selector).getAttribute("aria-label"), action + "x".repeat(79));
     await preview.click();
@@ -498,11 +498,11 @@ async function run(browser, mobile) {
     source.input = untouched;
     h.changed(first);
     await composer(p).fill("");
-    await p.getByRole("button", { name: /^Remove queued message/ }).waitFor();
+    await p.getByRole("button", { name: /^Move to draft/ }).waitFor();
     const remove = () =>
       p
         .locator("#queued-list")
-        .getByRole("button", { name: /Remove/ })
+        .getByRole("button", { name: /^Move to draft/ })
         .first();
     async function removeAndHold(index) {
       await showQueue(p);

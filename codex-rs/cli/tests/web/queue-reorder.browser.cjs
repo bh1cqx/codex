@@ -180,7 +180,7 @@ async function verify(browser, touch) {
     await order(p, ["First", "Second image", "Third"]);
     assert.equal(await p.locator("#queued-count").innerText(), "Queued (3)");
     const edit = p.getByRole("button", { name: /^Edit queued message Second/ });
-    const remove = p.getByRole("button", { name: /^Remove queued message Second/ });
+    const remove = p.getByRole("button", { name: /^Move to draft — Second/ });
     const prefix = "Second " + "r".repeat(290);
     rows[2].input[0].text = prefix + " old";
     notify();

@@ -24199,11 +24199,11 @@ function renderQueue() {
               if (current()) return moveQueuedToDraft(threadId, item.id);
             }),
           );
-          remove.append(icon("return-to-draft"), el("span", "", "Remove"));
-          remove.title = "Move this queued message back to the composer";
+          remove.append(icon("return-to-draft"), el("span", "", "Move to draft"));
+          remove.title = "Move the message and its attachments to the current draft";
           remove.setAttribute(
             "aria-label",
-            `Remove queued message ${actionLabel}`,
+            `Move to draft — ${actionLabel}`,
           );
           row.append(remove);
           return row;
