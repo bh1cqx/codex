@@ -8598,13 +8598,24 @@ async fn omit_inherited_side_chat_names(
         let Some(rename) = names.get(&thread.thread_id) else {
             continue;
         };
-        if thread.name.as_deref() == Some(rename.thread_name.as_str())
-            && let Some(boundary) =
-                codex_rollout::side_context_checkpoint(thread.rollout_path.as_deref()).await?
-            && codex_rollout::name_written_before_side_boundary(&rename.updated_at, &boundary)
-        {
-            thread.name = None;
+        if thread.name.as_deref() != Some(rename.thread_name.as_str()) {
+            continue;
         }
+        match codex_rollout::side_context_checkpoint(thread.rollout_path.as_deref()).await {
+            Ok(Some(boundary))
+                if !codex_rollout::name_written_before_side_boundary(
+                    &rename.updated_at,
+                    &boundary,
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                tracing::debug!(thread_id=%thread.thread_id, %error, "Could not verify the saved side-chat name")
+            }
+            _ => (),
+        }
+        thread.name = None;
     }
     Ok(())
 }
