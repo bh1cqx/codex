@@ -876,6 +876,43 @@ async function verifyPreviewReadingRow(browser) {
       await row(n).waitFor({ state: "attached" });
     }
     await page.locator("#message").focus();
+    const clearPosition = await page.evaluate(async () => {
+      const pane = document.getElementById("catalog");
+      const list = document.getElementById("session-list");
+      const query = document.getElementById("query");
+      const search = (value) => {
+        query.value = value;
+        query.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      search("Warehouse check 1");
+      await new Promise(requestAnimationFrame);
+      pane.scrollTop = 210;
+      await new Promise(requestAnimationFrame);
+      const top = pane.getBoundingClientRect().top;
+      const reader = [...list.children].find(node => node.getBoundingClientRect().top >= top);
+      const before = reader.getBoundingClientRect().top - top;
+      const summary = document.getElementById("catalog-search-summary");
+      const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight").get;
+      const reads = [];
+      Object.defineProperty(pane, "clientHeight", {
+        configurable: true,
+        get() {
+          if (list.childElementCount === 100) reads.push(summary.hidden);
+          return clientHeight.call(this);
+        },
+      });
+      try {
+        search("");
+      } finally {
+        delete pane.clientHeight;
+      }
+      return { before, after: reader.getBoundingClientRect().top - top, rows: list.childElementCount, reads };
+    });
+    assert.equal(clearPosition.rows, 100);
+    assert(clearPosition.reads.length && clearPosition.reads.every(Boolean),
+      `The restored list was measured before the search summary was hidden: ${JSON.stringify(clearPosition.reads)}`);
+    assert(Math.abs(clearPosition.after - clearPosition.before) <= 2,
+      `Clearing search moved the preview reader from ${clearPosition.before} to ${clearPosition.after}px`);
     await row(50).evaluate(async (node) => {
       const pane = document.getElementById("catalog");
       for (let n = 0; n < 4; n++) {

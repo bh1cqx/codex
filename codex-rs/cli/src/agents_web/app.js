@@ -9896,7 +9896,6 @@ function renderCatalog(calendarChanged = false) {
   visibleCatalogEntries = undefined;
   clearCatalogKeyRows();
   if (catalogPreview) catalogPreview.visibleIds = undefined;
-  if (previewAnchor) settlePreviewReadingRow(previewAnchor);
   client.setCatalogPreviewPriority(preferred, Boolean(query || filter !== "all"));
   if (document.hidden) client.setFocusedPreview(null);
   const sameTimes = !structureChanged && !visibilityChanged && !timestampsChanged && lastCatalogTick !== undefined;
@@ -10193,6 +10192,8 @@ function renderCatalog(calendarChanged = false) {
       empty.textContent =
         "No sessions yet. Start a new session to message Codex.";
   }
+  // The search controls and footer can resize the catalog.
+  if (previewAnchor) settlePreviewReadingRow(previewAnchor);
 }
 
 function reviewFollowup(control) {
