@@ -242,7 +242,8 @@ async fn exports_complete_saved_turns_and_refuses_changed_or_partial_history() -
                                 json!({"data":[{"id":session,"source":source}],"nextCursor":null})
                             }
                         }
-                        "thread/list" => {
+                        "thread/list" | "thread/list/metadata" => {
+                            assert_eq!(method == "thread/list/metadata", same_build);
                             let id = &p["includedThreadIds"][0];
                             assert_eq!(p["currentAccountOnly"], true);
                             assert!(*id == json!(parent) || *id == json!(session));
