@@ -122,6 +122,27 @@ async function verify(browser) {
     });
     assert.equal(service.model.current.copyFormat, "markdown");
     assert.equal(await tab.evaluate(() => localStorage.getItem("codex-web-font-families")), null);
+
+    editor = await open(tab);
+    await restore();
+    const save = editor.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await choose("General font", "georgia");
+    await save.click();
+    await expect(editor).toBeHidden();
+    editor = await open(tab);
+    await restore();
+    await pop.goto(origin + "/#token=test");
+    const other = await open(pop);
+    await other.getByRole("combobox", { name: "Mobile font size", exact: true }).selectOption("18");
+    await other.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(editor.getByRole("combobox", { name: "Mobile font size", exact: true })).toHaveValue("18");
+    await save.click();
+    await expect(editor).toBeHidden();
+    assert.deepEqual(service.patches.slice(2), [
+      { fontFamilies: { general: "georgia" } }, { mobileViewerFontSize: 18 }, { fontFamilies: { general: null } },
+    ]);
+    assert.equal(service.model.current.mobileViewerFontSize, 18);
   } finally { await Promise.all([desktop.close(), mobile.close()]); }
 }
 

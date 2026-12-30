@@ -23,6 +23,11 @@ async function test(b, action, detached = false) {
       resourceMounts: ["/"],
     };
   const updates = [];
+  const interruptedSave = action === "beforeAck" || action === "accepted";
+  if (interruptedSave) {
+    state.fontFamilies = {};
+    state.desktopViewerFontSize = 14;
+  }
   function expectRequest(method) {
     requestExpected = method;
     const promise = new Promise((resolve) => {
@@ -93,11 +98,12 @@ async function test(b, action, detached = false) {
     }
     if (q.method === "web/preferences/update") {
       saveCalls++;
-      if (action === "beforeAck") {
+      if (action === "beforeAck" && saveCalls === 1) {
         return true;
       }
       updates.push(q.params);
       state = { ...state, ...q.params };
+      if (q.params.desktopViewerFontSize === null) delete state.desktopViewerFontSize;
       if (action === "accepted") {
         return true;
       }
@@ -126,11 +132,12 @@ async function test(b, action, detached = false) {
       theme = d.locator('select[name="palette"]'),
       name = d.locator('input[name="installationName"]');
     await theme.selectOption("nord");
-    const interruptedSave = action === "beforeAck" || action === "accepted";
-    if (interruptedSave)
+    if (interruptedSave) {
+      await d.getByRole("button", { name: "Restore default fonts" }).click();
       await d.getByRole("textbox", { name: "Slack recipients" }).fill(
         "  @Morgan  \n#project\n@Morgan",
       );
+    }
     await d
       .locator('select[name="mobileFontSizes"][data-font-role="other"]')
       .selectOption("24");
@@ -490,9 +497,11 @@ async function test(b, action, detached = false) {
       );
       assert.equal(saveCalls, 1);
       assert.equal(updates.length, Number(saved));
-      await d.getByRole("button", { name: "Cancel", exact: true }).click();
+      await d.getByRole("button", { name: saved ? "Cancel" : "Save", exact: true }).click();
       await d.waitFor({ state: "hidden" });
-      assert.equal(saveCalls, 1);
+      assert.equal(saveCalls, saved ? 1 : 2);
+      assert.equal(updates[0].desktopViewerFontSize, null);
+      assert(!Object.hasOwn(updates[0], "mobileViewerFontSize"));
       return;
     }
     assert.equal(updates.length, 0);

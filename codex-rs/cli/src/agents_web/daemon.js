@@ -1735,6 +1735,7 @@ export function createAgentClient({
       return catalogAccount;
     },
     preferences: null,
+    viewerFontSizeOverrides: null,
     statusLineRevision: 0,
     modelListRevision: 0,
     preferencesError: null,
@@ -3357,6 +3358,10 @@ export function createAgentClient({
       mobileViewerWrap,
       desktopViewerFontSize,
       mobileViewerFontSize,
+    };
+    state.viewerFontSizeOverrides = {
+      desktopViewerFontSize: preferences.desktopViewerFontSize ?? null,
+      mobileViewerFontSize: preferences.mobileViewerFontSize ?? null,
     };
     if (catalogColor) updateFilterPage(false);
     state.preferencesError = null;

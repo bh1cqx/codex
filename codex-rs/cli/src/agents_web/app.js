@@ -20701,11 +20701,10 @@ function openPreferences(initial) {
         if (control.value !== text) control.value = text;
         continue;
       }
-      if (saved === draft[key] ||
-          (attemptedSave && draft[key] === null && Object.hasOwn(DEFAULT_VIEWER, key) && saved === DEFAULT_VIEWER[key]))
+      const resetViewerSize = draft[key] === null && key.endsWith("ViewerFontSize");
+      if (saved === draft[key] || (resetViewerSize && state.viewerFontSizeOverrides?.[key] === null))
         delete draft[key];
-      const value = draft[key] === null && key.endsWith("ViewerFontSize")
-        ? DEFAULT_VIEWER[key] : draft[key] ?? saved;
+      const value = resetViewerSize ? DEFAULT_VIEWER[key] : draft[key] ?? saved;
       if (control.type === "radio") control.checked = control.value === value;
       else if (control.type === "checkbox") control.checked = Boolean(value);
       else if (control.type === "text") {
