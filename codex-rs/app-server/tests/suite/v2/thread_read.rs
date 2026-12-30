@@ -2947,6 +2947,25 @@ async fn turn_location_returns_an_inclusive_cursor_for_the_selected_thread(
         .without_auto_env()
         .build_initialized()
         .await?;
+    let request = reader
+        .send_request(
+            "thread/turns/listIds",
+            Some(json!({"threadId":id, "limit":1, "sortDirection":"desc", "includeRepeatedIds":true})),
+        )
+        .await?;
+    let page: ThreadTurnsListIdsResponse =
+        timeout(DEFAULT_READ_TIMEOUT, reader.read_response(request)).await??;
+    let (last, repeated) = match mode {
+        ThreadHistoryMode::Legacy => ("one", vec![String::from("one")]),
+        ThreadHistoryMode::Paginated => ("three", Vec::new()),
+    };
+    assert_eq!(page.data, [last]);
+    assert_eq!(page.repeated_ids, Some(repeated));
+    assert!(
+        page.items_revision
+            .as_deref()
+            .is_some_and(|rev| !rev.is_empty())
+    );
     if mode == ThreadHistoryMode::Legacy {
         let request = reader
             .send_request(
@@ -3052,6 +3071,7 @@ async fn thread_turns_list_ids_filters_final_status_and_keeps_empty_pages() -> R
             let page: ThreadTurnsListIdsResponse =
                 timeout(DEFAULT_READ_TIMEOUT, reader.read_response(request)).await??;
             assert_eq!(page.data, expected_id.into_iter().collect::<Vec<_>>());
+            assert_eq!(page.repeated_ids, None);
             assert_eq!(page.items_revision, header.items_revision);
             assert_eq!(page.next_cursor.is_some(), pages.peek().is_some());
             cursor = page.next_cursor;

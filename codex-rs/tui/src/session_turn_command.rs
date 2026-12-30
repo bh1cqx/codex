@@ -396,7 +396,10 @@ async fn read_turn_ids(
         server,
         id,
         direction,
-        thread.history_mode,
+        match thread.history_mode {
+            ThreadHistoryMode::Paginated => TurnIdMode::Paginated,
+            ThreadHistoryMode::Legacy => TurnIdMode::LegacyAttempts,
+        },
         filter,
         limit,
         &mut visit,
@@ -411,12 +414,19 @@ async fn read_turn_ids(
     .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnIdMode {
+    Paginated,
+    LegacyAttempts,
+    LegacyLinks,
+}
+
 /// Returns None if the peer needs the turn-header reader.
 async fn read_id_pages(
     server: &mut AppServerSession,
     id: ThreadId,
     direction: SortDirection,
-    mode: ThreadHistoryMode,
+    mode: TurnIdMode,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
     visit: &mut impl FnMut(&str) -> io::Result<ControlFlow<()>>,
@@ -428,12 +438,11 @@ async fn read_id_pages(
     let mut revision = TurnPageRevision::default();
     let filter = (!filter.is_unfiltered()).then(|| filter.header_filter(filter.statuses.to_vec()));
     while remaining > 0 {
-        let page_size =
-            if filter.is_none() || (cursor.is_none() && mode == ThreadHistoryMode::Paginated) {
-                remaining.min(100) as u32
-            } else {
-                100
-            };
+        let page_size = if filter.is_none() || (cursor.is_none() && mode == TurnIdMode::Paginated) {
+            remaining.min(100) as u32
+        } else {
+            100
+        };
         let first = cursor.is_none();
         let request = ClientRequest::ThreadTurnsListIds {
             request_id: server.next_request_id(),
@@ -443,6 +452,7 @@ async fn read_id_pages(
                 limit: Some(page_size),
                 sort_direction: Some(direction),
                 filter: filter.clone(),
+                include_repeated_ids: mode == TurnIdMode::LegacyLinks,
             },
         };
         let page = match server
@@ -454,6 +464,26 @@ async fn read_id_pages(
             Err(error) if first && compact_method_unavailable(&error) => return Ok(None),
             Err(error) => return Err(error).wrap_err("Could not list saved turn IDs."),
         };
+        if mode == TurnIdMode::LegacyLinks {
+            let Some(repeated) = page.repeated_ids else {
+                ensure!(first, "The server stopped identifying repeated turn IDs.");
+                return Ok(None);
+            };
+            ensure!(
+                page.items_revision
+                    .as_deref()
+                    .is_some_and(|rev| !rev.is_empty()),
+                "The server did not identify the checked turn history."
+            );
+            ensure!(
+                !page
+                    .data
+                    .iter()
+                    .take(remaining)
+                    .any(|id| repeated.contains(id) || !seen_ids.insert(id.clone())),
+                links::REPEATED_TURN_ID
+            );
+        }
         revision.observe(first, page.items_revision)?;
         if let Some(next) = &page.next_cursor {
             ensure!(
@@ -469,7 +499,7 @@ async fn read_id_pages(
             page.data.iter().all(|id| !id.is_empty()),
             "The server returned an empty saved turn ID."
         );
-        if mode == ThreadHistoryMode::Paginated {
+        if mode == TurnIdMode::Paginated {
             ensure!(
                 page.data.iter().all(|id| seen_ids.insert(id.clone())),
                 "The server returned a repeated saved turn ID."

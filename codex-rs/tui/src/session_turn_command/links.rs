@@ -4,11 +4,14 @@ use std::io;
 use std::ops::ControlFlow;
 
 use super::SavedTurnFilter;
+use super::TurnIdMode;
 use super::open_saved_turns;
+use super::read_id_pages;
 use super::read_turn_headers;
 use super::read_turn_ids;
 use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
+use crate::session_export_command::same_history_build;
 use crate::session_list_command::compact_method_unavailable;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
@@ -23,6 +26,8 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use serde::de::IgnoredAny;
+
+pub(super) const REPEATED_TURN_ID: &str = "A matching turn ID belongs to multiple attempts. Use ccx turns --export N to select an attempt by position.";
 
 /// Visit matching turn IDs with their main session and optional saved side chat.
 pub async fn visit_filtered_saved_turn_targets(
@@ -73,8 +78,26 @@ async fn read_legacy_link_ids(
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
 ) -> Result<Vec<String>> {
-    let mut repeated = HashMap::new();
     let mut selected = Vec::new();
+    if same_history_build(server)
+        && read_id_pages(
+            server,
+            ThreadId::from_string(&thread.id)?,
+            direction,
+            TurnIdMode::LegacyLinks,
+            filter,
+            limit,
+            &mut |id| {
+                selected.push(id.to_owned());
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await?
+        .is_some()
+    {
+        return Ok(selected);
+    }
+    let mut repeated = HashMap::new();
     read_turn_headers::<IgnoredAny>(
         server,
         thread,
@@ -95,10 +118,7 @@ async fn read_legacy_link_ids(
         },
     )
     .await?;
-    ensure!(
-        !selected.iter().any(|id| repeated[id]),
-        "A matching turn ID belongs to multiple attempts. Use ccx turns --export N to select an attempt by position."
-    );
+    ensure!(!selected.iter().any(|id| repeated[id]), REPEATED_TURN_ID);
     Ok(selected)
 }
 
@@ -208,6 +228,70 @@ mod tests {
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::TurnStatus;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn compact_legacy_links_require_confirmation_for_selected_ids_only() -> Result<()> {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            for repeated in [None, Some("selected"), Some("outside-limit")] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadTurnsListIds { params, .. } = *call else {
+                    panic!("expected compact ID page")
+                };
+                assert!(params.include_repeated_ids);
+                let mut page = json!({"data":["selected", "outside-limit"], "nextCursor":"later", "itemsRevision":"v"});
+                if let Some(id) = repeated {
+                    page["repeatedIds"] = json!([id]);
+                }
+                request.response.send(Ok(Ok(page))).unwrap();
+            }
+        });
+        let id = ThreadId::new();
+        for case in ["unsupported", "ambiguous", "unique"] {
+            let mut found = Vec::new();
+            let result = read_id_pages(
+                &mut server,
+                id,
+                SortDirection::Desc,
+                TurnIdMode::LegacyLinks,
+                SavedTurnFilter {
+                    statuses: &[TurnStatus::Completed],
+                    ..Default::default()
+                },
+                Some(1),
+                &mut |id| {
+                    found.push(id.to_owned());
+                    Ok(ControlFlow::Continue(()))
+                },
+            )
+            .await;
+            match case {
+                "unsupported" => assert!(result?.is_none()),
+                "ambiguous" => {
+                    assert!(result.is_err_and(|e| e.to_string().contains("multiple attempts")))
+                }
+                _ => assert!(result?.is_some()),
+            }
+            assert_eq!(
+                found,
+                if case == "unique" {
+                    vec!["selected"]
+                } else {
+                    vec![]
+                }
+            );
+        }
+        replies.await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn legacy_links_check_for_reused_ids_outside_the_requested_filter_and_limit() -> Result<()>

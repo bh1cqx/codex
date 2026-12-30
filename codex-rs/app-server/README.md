@@ -376,6 +376,10 @@ history order. Pass `threadId` and optionally `sortDirection`, `cursor`,
 `minDurationMs`, or `maxDurationMs`. Each response includes `data`,
 `nextCursor`, and the available `itemsRevision`. A filtered page can contain
 no IDs and still have a continuation. Legacy attempts can share an ID.
+Pass `includeRepeatedIds: true` to receive `repeatedIds`, the IDs on this
+page that occur more than once in the full history. An empty list confirms
+that the returned IDs are unique. For this check on legacy history,
+`itemsRevision` identifies the ordered IDs, statuses, start times and durations.
 
 Use experimental `thread/turns/countByStatus` to count matching attempts in
 one request. It accepts the same `threadId`, `sortDirection`, and `filter`.

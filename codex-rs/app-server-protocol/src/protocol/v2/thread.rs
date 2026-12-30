@@ -2547,6 +2547,10 @@ pub struct ThreadTurnsListIdsParams {
     /// Match the recorded status, start time and duration of each turn.
     #[ts(optional = nullable)]
     pub filter: Option<ThreadTurnErrorFilter>,
+    /// Report which returned IDs occur more than once in the full history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub include_repeated_ids: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -2557,8 +2561,12 @@ pub struct ThreadTurnsListIdsResponse {
     pub data: Vec<String>,
     /// Continue even when this page contains no matching IDs.
     pub next_cursor: Option<String>,
-    /// Revision of the persisted items when available.
+    /// Revision of the persisted items, or the replayed turn headers when checking legacy IDs.
     pub items_revision: Option<String>,
+    /// Returned IDs with multiple attempts, including attempts outside the filter or page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub repeated_ids: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

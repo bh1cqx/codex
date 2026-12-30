@@ -328,7 +328,7 @@ async fn native_status_counts_check_limits_filters_and_rpc_errors() -> Result<()
 
 #[tokio::test]
 async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Result<()> {
-    for mode in [ThreadHistoryMode::Paginated, ThreadHistoryMode::Legacy] {
+    for mode in [TurnIdMode::Paginated, TurnIdMode::LegacyAttempts] {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
@@ -336,7 +336,7 @@ async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Re
             ThreadParamsMode::Remote,
         );
         let id = ThreadId::new();
-        let second = if mode == ThreadHistoryMode::Legacy {
+        let second = if mode == TurnIdMode::LegacyAttempts {
             "retry"
         } else {
             "next"
@@ -345,7 +345,7 @@ async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Re
             for (cursor, width, data, next) in [
                 (
                     None,
-                    if mode == ThreadHistoryMode::Legacy {
+                    if mode == TurnIdMode::LegacyAttempts {
                         100
                     } else {
                         2
@@ -465,7 +465,7 @@ async fn compact_turn_ids_reject_broken_pages_before_appending_them() -> Result<
             &mut server,
             ThreadId::new(),
             SortDirection::Desc,
-            ThreadHistoryMode::Paginated,
+            TurnIdMode::Paginated,
             SavedTurnFilter::default(),
             Some(4),
             &mut |id| {

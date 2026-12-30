@@ -1192,7 +1192,7 @@ impl ThreadRequestProcessor {
         experimental_api_enabled: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (page, projection) = self
-            .read_thread_turns_page(params, experimental_api_enabled)
+            .read_thread_turns_page(params, experimental_api_enabled, None)
             .await?;
         images::project_turns(page, projection)
             .await
@@ -1245,6 +1245,7 @@ impl ThreadRequestProcessor {
         params: ThreadTurnsListIdsParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let filter = params.filter.unwrap_or_default();
+        let mut repeated = params.include_repeated_ids.then(HashSet::new);
         let (page, _) = self
             .read_thread_turns_page(
                 ThreadTurnsListParams {
@@ -1264,18 +1265,26 @@ impl ThreadRequestProcessor {
                     omit_audio_data: false,
                 },
                 /*experimental_api_enabled*/ true,
+                repeated.as_mut(),
             )
             .await?;
-        let data = page
+        let data: Vec<_> = page
             .data
             .into_iter()
             .map(|row| row.turn)
             .filter(|turn| filter.matches(&turn.status, turn.started_at, turn.duration_ms))
             .map(|turn| turn.id)
             .collect();
+        let repeated_ids = repeated.map(|mut repeated| {
+            data.iter()
+                .filter(|id| repeated.remove(*id))
+                .cloned()
+                .collect()
+        });
         Ok(Some(
             ThreadTurnsListIdsResponse {
                 data,
+                repeated_ids,
                 next_cursor: page.next_cursor,
                 items_revision: page.items_revision,
             }
@@ -1612,6 +1621,7 @@ impl ThreadRequestProcessor {
                         started_at_range: None,
                     },
                     true,
+                    None,
                 )
                 .await?;
             page.data.into_iter().find_map(|row| {
@@ -4671,6 +4681,7 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadTurnsListParams,
         experimental_api_enabled: bool,
+        repeated_ids: Option<&mut HashSet<String>>,
     ) -> Result<(ThreadTurnsListResponse, images::ListProjection), JSONRPCErrorError> {
         let ThreadTurnsListParams {
             thread_id,
@@ -4742,7 +4753,14 @@ impl ThreadRequestProcessor {
         }
 
         let turns = self.legacy_turns_for_page(thread_uuid).await?;
-        let page = build_thread_turns_page_response(
+        let mut revision = None;
+        if let Some(repeated_ids) = repeated_ids {
+            let repeated = legacy_repeated_turn_ids(&turns)
+                .ok_or_else(|| internal_error("empty saved turn ID"))?;
+            repeated_ids.extend(repeated.into_iter().map(str::to_owned));
+            revision = Some(legacy_turn_id_revision(&turns)?);
+        }
+        let mut page = build_thread_turns_page_response(
             turns,
             ThreadTurnsPageOptions {
                 cursor: cursor.as_deref(),
@@ -4753,6 +4771,7 @@ impl ThreadRequestProcessor {
                 started_at_range,
             },
         )?;
+        page.items_revision = revision;
         Ok((
             page,
             images::ListProjection {
@@ -8135,7 +8154,7 @@ struct ThreadTurnsPageOptions<'a> {
     items_view: TurnItemsView,
 }
 
-fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
+fn legacy_repeated_turn_ids(turns: &[Turn]) -> Option<HashSet<&str>> {
     let mut ids = HashSet::new();
     let mut repeated = HashSet::new();
     for turn in turns {
@@ -8146,6 +8165,26 @@ fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
             repeated.insert(turn.id.as_str());
         }
     }
+    Some(repeated)
+}
+
+fn legacy_turn_id_revision(turns: &[Turn]) -> Result<String, JSONRPCErrorError> {
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    let mut digest = Sha256::new();
+    for turn in turns {
+        serde_json::to_writer(
+            &mut digest,
+            &(&turn.id, &turn.status, turn.started_at, turn.duration_ms),
+        )
+        .map_err(|err| internal_error(format!("failed to fingerprint turn headers: {err}")))?;
+    }
+    Ok(format!("legacy:{:x}", digest.finalize()))
+}
+
+fn legacy_review_history(turns: &[Turn]) -> Option<bool> {
+    let repeated = legacy_repeated_turn_ids(turns)?;
     for turn in turns {
         for item in turn.item_payloads() {
             match item {
