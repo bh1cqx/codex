@@ -2061,6 +2061,10 @@ pub struct ThreadListCompressedParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub max_page_bytes: Option<u32>,
+    /// Return the full page when its first row does not fit the byte limit. Defaults to false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub allow_oversized_first_page: Option<bool>,
     /// Set to false to receive ordinary JSON. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

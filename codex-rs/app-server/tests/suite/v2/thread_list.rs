@@ -2851,6 +2851,59 @@ async fn thread_list_fetches_until_limit_or_exhausted() -> Result<()> {
 }
 
 #[tokio::test]
+async fn compressed_list_returns_the_oversized_page_only_when_no_first_row_fits() -> Result<()> {
+    async fn read(server: &mut TestAppServer, method: &str, params: &Value) -> Result<Value> {
+        let request = server
+            .send_raw_request(method, Some(params.clone()))
+            .await?;
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await?
+    }
+
+    let home = TempDir::new()?;
+    create_minimal_config(home.path())?;
+    create_fake_rollouts(
+        home.path(),
+        3,
+        |_| "mock_provider",
+        |i| timestamp_at(2025, 5, 1 + i as u32, 0, 0, 0),
+        &"A long first prompt. ".repeat(256),
+    )?;
+    let mut server = init_mcp(home.path()).await?;
+    let mut params = json!({"limit": 1, "modelProviders": ["mock_provider"]});
+    let single = read(&mut server, "thread/list", &params).await?;
+    params["limit"] = 2.into();
+    let full = read(&mut server, "thread/list", &params).await?;
+    assert_eq!(full["data"].as_array().context("catalog rows")?.len(), 2);
+    assert!(full["nextCursor"].is_string());
+
+    let method = "thread/list/compressed";
+    let deferred = json!({"webCatalogDeferred": true});
+    params["maxPageBytes"] = 1024.into();
+    params["allowGzip"] = false.into();
+    assert_eq!(read(&mut server, method, &params).await?, deferred);
+    params["allowOversizedFirstPage"] = false.into();
+    assert_eq!(read(&mut server, method, &params).await?, deferred);
+    params["allowOversizedFirstPage"] = true.into();
+    assert_eq!(read(&mut server, method, &params).await?, full);
+
+    params["allowGzip"] = true.into();
+    let packed = read(&mut server, method, &params).await?;
+    assert!(packed["webCatalogGzip"].is_string());
+    let full_bytes = serde_json::to_vec(&full)?.len();
+    assert_eq!(packed["decodedBytes"], json!(full_bytes));
+
+    params["allowGzip"] = false.into();
+    params["maxPageBytes"] = (full_bytes - 1).into();
+    assert_eq!(read(&mut server, method, &params).await?, single);
+
+    params["modelProviders"] = json!(["unknown_provider"]);
+    assert_eq!(read(&mut server, method, &params).await?["data"], json!([]));
+    params["maxPageBytes"] = 0.into();
+    assert_eq!(read(&mut server, method, &params).await?, deferred);
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_list_enforces_max_limit() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;

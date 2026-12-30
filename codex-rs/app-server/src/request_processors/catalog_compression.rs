@@ -37,6 +37,11 @@ impl ThreadRequestProcessor {
                 Some(rows) if rows == page.data.len() => break page,
                 // Re-read the prefix so the store supplies its cursor after filtering.
                 Some(rows) => params.list.limit = Some(rows as u32),
+                None if params.allow_oversized_first_page == Some(true)
+                    && !page.data.is_empty() =>
+                {
+                    break page;
+                }
                 // A shorter cursor can make a borderline first row fit.
                 None if page.data.len() > 1
                     && page.next_cursor.is_some()

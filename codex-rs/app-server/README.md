@@ -199,8 +199,10 @@ with the experimental `thread/list/compressed` method. `maxPageBytes` limits the
 UTF-8 JSON size of the page before compression. Complete rows retain their previews
 and read receipts. Continue a short page with its `nextCursor`. A result with
 `webCatalogDeferred: true` means the page envelope or its first row did not fit.
-Retry the original query without the budget when ready. Set `allowGzip: false`
-to receive plain JSON pages.
+Retry the original query without the budget when ready. To receive the full
+page on the first request when its first row exceeds the budget, set
+`allowOversizedFirstPage: true`. An empty page still has to fit the budget.
+Set `allowGzip: false` to receive plain JSON pages.
 
 The experimental `thread/list/metadata` method accepts the same filters and
 cursors as `thread/list`. It returns an empty `preview` on each row, including
