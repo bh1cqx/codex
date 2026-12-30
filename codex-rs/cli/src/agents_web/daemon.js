@@ -2024,7 +2024,10 @@ export function createAgentClient({
 
   function loadSelectedReceipt(id, generation, peer) {
     const version = receiptVersion;
-    readThread(id)
+    const read = matchingBuilds
+      ? request("thread/readMetadata", { threadId: id })
+      : readThread(id);
+    read
       .then((reply) => {
         if (
           selection === generation &&

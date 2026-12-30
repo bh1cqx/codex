@@ -4389,7 +4389,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
                 &["threadId", "model", "effort", "serviceTier"]
             }
         }
-        "thread/compact/start" => &["threadId"],
+        "thread/compact/start" | "thread/readMetadata" => &["threadId"],
         "thread/name/set" => &["threadId", "name"],
         "thread/turns/countByStatus" => &["threadId"],
         "thread/turns/locate" => &["threadId", "turnId"],
@@ -5256,7 +5256,7 @@ impl BrowserTab {
             {
                 self.reading = self.resume_selection.clone().map(|id| (req.id.clone(), id));
             }
-            "thread/read"
+            "thread/read" | "thread/readMetadata"
                 if self.interactive_attachment
                     && self
                         .thread

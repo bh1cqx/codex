@@ -5434,6 +5434,13 @@ fn read_receipts_require_the_selected_view_and_its_observed_revision() -> anyhow
     assert!(req(&mut tab, 2, update, params("a", "v1")).is_err());
     req(&mut tab, 3, "thread/resume", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
     reply(&mut tab, 3, "a", "v1");
+    req(&mut tab, 14, "thread/readMetadata", json!({"threadId":"a"}))
+        .map_err(anyhow::Error::msg)?;
+    reply(&mut tab, 14, "a", "compact");
+    assert_eq!(
+        tab.read_state.as_ref().map(|state| state.revision.as_str()),
+        Some("compact")
+    );
     req(&mut tab, 4, "thread/read", json!({"threadId":"a"})).map_err(anyhow::Error::msg)?;
     push(&mut tab, "a", "v2");
     reply(&mut tab, 4, "a", "v1");

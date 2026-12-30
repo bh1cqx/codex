@@ -124,9 +124,38 @@ async function linkedSidebar(browser) {
   }
 }
 
+async function selectedReceipt(browser, mixed) {
+  const page = await browser.newPage();
+  const thread = { id, cwd: "/studio", source: "cli", status: { type: "idle" }, historyMode: "paginated" };
+  const reads = [];
+  try {
+    await fixture([id], ({ peer, id: rpc, method, params }) => {
+      const send = result => peer.send(JSON.stringify({ id: rpc, result }));
+      if (method === "initialize")
+        send({ buildCommit: "a".repeat(40), webServerBuildCommit: (mixed ? "b" : "a").repeat(40) });
+      else if (method === "thread/list")
+        send({ data: params.archived || params.sectionId || params.sourceKinds?.length ? [] : [thread], nextCursor: null });
+      else if (method === "thread/resume")
+        send({ thread, initialTurnsPage: { data: [], nextCursor: null } });
+      else if (method === "thread/read" || method === "thread/readMetadata") {
+        reads.push({ method, params });
+        send({ thread: { ...thread, name: "Saved session name" }, readState: { revision: "seen", firstUnread: null } });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=fixture");
+    await page.locator(`.session-row[data-thread-id="${id}"]`).press("Enter");
+    await expect(page.locator("#conversation-title")).toContainText("Saved session name");
+    assert.deepEqual(reads, [mixed
+      ? { method: "thread/read", params: { threadId: id, includeTurns: false } }
+      : { method: "thread/readMetadata", params: { threadId: id } }]);
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    for (const mixed of [false, true]) await selectedReceipt(browser, mixed);
     await linkedSidebar(browser);
     for (const mode of ["open", "catalog", "catalog-reverted", "reverted", "archived", "logout"]) await verify(browser, mode);
   } finally {
