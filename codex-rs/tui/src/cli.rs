@@ -48,6 +48,9 @@ pub struct Cli {
     #[clap(skip)]
     pub resume_web_link: Option<(codex_protocol::ThreadId, Option<codex_protocol::ThreadId>)>,
 
+    #[clap(skip)]
+    pub resume_side_chat: Option<String>,
+
     /// Launch overrides including the approval preset, scoped to the initial thread.
     #[clap(skip)]
     pub initial_approval_preset: Option<InitialApprovalPreset>,

@@ -1792,6 +1792,7 @@ async fn run_ratatui_app(
         Some(session) if session.network_policy.is_some() => Some(session.request_view()),
         _ => server.take(),
     };
+    let mut resume_link = cli.resume_web_link;
     let mut session_selection = if cli.agents_overview {
         resume_picker::SessionSelection::AgentsOverview
     } else if use_fork {
@@ -1900,15 +1901,34 @@ async fn run_ratatui_app(
             unreachable!("app server should be initialized for --resume <id>");
         };
         let lookup = startup_draft
-            .run_until(
-                &mut tui,
-                lookup_startup_session_target(
+            .run_until(&mut tui, async {
+                let target = lookup_startup_session_target(
                     resume_picker::SessionPickerAction::Resume,
                     startup_app_server,
                     &config,
                     id_str,
-                ),
-            )
+                )
+                .await?;
+                if let Some(parent) = &target
+                    && let Some(selector) = &cli.resume_side_chat
+                {
+                    let child = named_session_lookup::lookup_saved_side_chat(
+                        startup_app_server,
+                        config.codex_home.as_path(),
+                        parent.thread_id,
+                        selector,
+                    )
+                    .await?;
+                    let target = session_target_from_app_server_thread(
+                        startup_app_server.backend_id(),
+                        child,
+                    )
+                    .ok_or_else(|| color_eyre::eyre::eyre!("Invalid saved side-chat ID."))?;
+                    resume_link = Some((parent.thread_id, Some(target.thread_id)));
+                    return Ok(Some(target));
+                }
+                Ok(target)
+            })
             .await;
         let target_session = match lookup.map_err(color_eyre::Report::from).flatten() {
             Ok(result) => result,
@@ -2557,7 +2577,7 @@ async fn run_ratatui_app(
         Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
     };
 
-    if let Some((main, side)) = cli.resume_web_link {
+    if let Some((main, side)) = resume_link {
         let proof = boxed_future!(session_turn_command::check_resume_web_link(
             &mut app_server,
             main,

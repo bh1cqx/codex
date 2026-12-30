@@ -21,6 +21,7 @@ use codex_app_server_protocol::ThreadReadMetadataParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSortKey;
+use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
 use codex_protocol::queue_display::file_preview_label;
@@ -34,6 +35,7 @@ use color_eyre::eyre::eyre;
 pub(super) enum SessionCollection {
     Active,
     Archived,
+    SideChats(ThreadId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,6 +155,41 @@ pub(super) async fn read_saved_session(
     Ok(metadata)
 }
 
+pub(super) async fn lookup_saved_side_chat(
+    server: &mut AppServerSession,
+    home: &Path,
+    parent: ThreadId,
+    selector: &str,
+) -> Result<Thread> {
+    let child = if let Ok(id) = ThreadId::from_string(selector) {
+        server.read_target_metadata(id).await?
+    } else {
+        let verification = LabelVerification::for_session_target(server);
+        lookup(
+            server,
+            home,
+            selector,
+            &[SessionCollection::SideChats(parent)],
+            &[Vec::new()],
+            Some(Vec::new()),
+            verification,
+        )
+        .await?
+        .ok_or_else(|| eyre!("No saved side chat named '{selector}' under session {parent}."))?
+    };
+    ensure!(
+        saved_side_of(&child, &parent.to_string()),
+        "The selected thread is not a saved side chat of session {parent}."
+    );
+    Ok(child)
+}
+
+fn saved_side_of(thread: &Thread, parent: &str) -> bool {
+    !thread.ephemeral
+        && thread.attached_to_thread_id.as_deref() == Some(parent)
+        && matches!(&thread.thread_source, Some(ThreadSource::Feature(source)) if source == crate::app_server_session::SIDE_CHAT_SOURCE)
+}
+
 /// Search the interactive, exec and app-server sources, including on older daemons.
 pub(super) async fn lookup_saved_label(
     app_server: &mut AppServerSession,
@@ -247,6 +284,10 @@ pub(super) async fn lookup(
     // Older daemons filter exact labels before returning the raw upload previews.
     let mut compact_list = verification == LabelVerification::ReadMetadata && by_label;
     for collection in collections {
+        let side_parent = match collection {
+            SessionCollection::SideChats(parent) => Some(parent.to_string()),
+            _ => None,
+        };
         for source_kinds in source_kind_filters {
             let mut cursor = None;
             let mut seen_cursors = HashSet::new();
@@ -258,10 +299,10 @@ pub(super) async fn lookup(
                     created_before: None,
                     git_branch: None,
                     include_attached_threads: false,
-                    current_account_only: false,
+                    current_account_only: side_parent.is_some(),
                     included_thread_ids: None,
                     excluded_thread_ids: None,
-                    attached_to_thread_id: None,
+                    attached_to_thread_id: side_parent.clone().map(Into::into),
                     originators: None,
                     cursor,
                     limit: Some(if compact_list || by_label {
@@ -338,6 +379,13 @@ pub(super) async fn lookup(
                     .await
                     .wrap_err("failed to verify exec session names")?;
                 for thread in response.data {
+                    if let Some(parent) = side_parent.as_deref()
+                        && (thread.ephemeral
+                            || thread.attached_to_thread_id.as_deref() != Some(parent)
+                            || thread.name.as_deref().map(str::trim) != Some(name))
+                    {
+                        continue;
+                    }
                     if !needs_index(&thread)
                         && !matches_session_label(thread.name.as_deref(), &thread.preview, name)
                     {
@@ -355,7 +403,9 @@ pub(super) async fn lookup(
                     }
                     if !remote && let Some(path) = thread.path.as_ref() {
                         let expected_root = codex_home.join(match collection {
-                            SessionCollection::Active => codex_rollout::SESSIONS_SUBDIR,
+                            SessionCollection::Active | SessionCollection::SideChats(_) => {
+                                codex_rollout::SESSIONS_SUBDIR
+                            }
                             SessionCollection::Archived => codex_rollout::ARCHIVED_SESSIONS_SUBDIR,
                         });
                         if !path.starts_with(expected_root)
@@ -409,6 +459,12 @@ pub(super) async fn lookup(
                         }
                     };
                     if current.id != thread.id || needs_index(&current) != needs_index(&thread) {
+                        continue;
+                    }
+                    if let Some(parent) = side_parent.as_deref()
+                        && (!saved_side_of(&current, parent)
+                            || current.name.as_deref().map(str::trim) != Some(name))
+                    {
                         continue;
                     }
                     if needs_index(&current) {

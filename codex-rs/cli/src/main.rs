@@ -411,6 +411,10 @@ struct ResumeCommand {
     #[arg(long, value_name = "URL", conflicts_with = "last")]
     from_link: Option<String>,
 
+    /// Resume a saved side chat under SESSION_ID by its exact name or UUID.
+    #[arg(long, value_name = "NAME_OR_UUID", requires = "session_id", conflicts_with_all = ["from_link", "last"])]
+    side_chat: Option<String>,
+
     /// Continue the most recent session without showing the picker.
     #[arg(long = "last", default_value_t = false)]
     last: bool,
@@ -1793,6 +1797,7 @@ async fn dispatch_cli(
         Some(Subcommand::Resume(ResumeCommand {
             mut session_id,
             from_link,
+            side_chat,
             last,
             all,
             include_non_interactive,
@@ -1800,6 +1805,7 @@ async fn dispatch_cli(
             config_overrides,
         })) => {
             let SessionTuiCli(mut config_overrides) = config_overrides;
+            interactive.resume_side_chat = side_chat;
             interactive.resume_web_link = session_link::resume_target(
                 from_link.as_deref(),
                 &mut session_id,
@@ -3244,6 +3250,7 @@ enabled = true
         let Subcommand::Resume(ResumeCommand {
             mut session_id,
             from_link,
+            side_chat,
             last,
             all,
             include_non_interactive,
@@ -3254,6 +3261,7 @@ enabled = true
             unreachable!()
         };
         let SessionTuiCli(mut resume_cli) = resume_cli;
+        interactive.resume_side_chat = side_chat;
         interactive.resume_web_link = session_link::resume_target(
             from_link.as_deref(),
             &mut session_id,
@@ -3288,6 +3296,43 @@ enabled = true
             MultitoolCli::try_parse_from(["codex", "resume", "--last", "--from-link", &url])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn resume_side_chat_requires_a_parent_and_keeps_the_initial_prompt() {
+        let opts = finalize_resume_from_args(&[
+            "ccx",
+            "resume",
+            "Summer work",
+            "--side-chat",
+            "Calendar",
+            "Continue",
+        ]);
+        assert_eq!(opts.resume_session_id.as_deref(), Some("Summer work"));
+        assert_eq!(opts.resume_side_chat.as_deref(), Some("Calendar"));
+        assert_eq!(opts.prompt.as_deref(), Some("Continue"));
+        for args in [
+            vec!["ccx", "resume", "--side-chat", "Calendar"],
+            vec![
+                "ccx",
+                "resume",
+                "--last",
+                "Summer work",
+                "--side-chat",
+                "Calendar",
+            ],
+            vec![
+                "ccx",
+                "resume",
+                "--from-link",
+                "https://ccx.example",
+                "Summer work",
+                "--side-chat",
+                "Calendar",
+            ],
+        ] {
+            assert!(MultitoolCli::try_parse_from(args).is_err());
+        }
     }
 
     fn finalize_fork_from_args(args: &[&str]) -> TuiCli {

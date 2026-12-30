@@ -668,6 +668,66 @@ async fn saved_label_retries_only_the_older_source_group() -> color_eyre::Result
 }
 
 #[tokio::test]
+async fn saved_side_name_checks_both_the_listed_and_current_parent() -> color_eyre::Result<()> {
+    let home = TempDir::new()?;
+    let parent = ThreadId::new();
+    let other_parent = ThreadId::new();
+    let child = ThreadId::new();
+    let stale = ThreadId::new();
+    let row = |id: ThreadId, owner: ThreadId| {
+        json!({
+            "id": id.to_string(), "sessionId": id.to_string(), "attachedToThreadId": owner.to_string(),
+            "name": "Calendar", "preview": "", "updatedAt": 2, "createdAt": 1, "cwd": "/work",
+            "ephemeral": false, "modelProvider": "test", "cliVersion": "test", "source": "cli",
+            "status": {"type":"notLoaded"}, "turns": []
+        })
+    };
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let peer = tokio::spawn(async move {
+        let req = requests.recv().await.unwrap();
+        let CloudOperation::Request(rpc) = req.operation else {
+            panic!("expected request")
+        };
+        let ClientRequest::ThreadList { params, .. } = *rpc else {
+            panic!("expected thread listing")
+        };
+        assert_eq!(
+            serde_json::to_value(params.attached_to_thread_id).unwrap(),
+            json!(parent.to_string())
+        );
+        assert!(params.current_account_only);
+        assert_eq!(params.archived, Some(false));
+        req.response.send(Ok(Ok(json!({
+            "data": [row(ThreadId::new(),other_parent), row(stale,parent), row(child,parent)], "nextCursor": null
+        })))).unwrap();
+        for (id, actual_parent) in [(stale, other_parent), (child, parent)] {
+            let req = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = req.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadRead { params, .. } = *rpc else {
+                panic!("expected fresh metadata")
+            };
+            assert_eq!(params.thread_id, id.to_string());
+            let mut metadata = row(id, actual_parent);
+            metadata["threadSource"] = json!("tui_side_chat");
+            req.response
+                .send(Ok(Ok(json!({"thread":metadata}))))
+                .unwrap();
+        }
+    });
+    let found = super::lookup_saved_side_chat(&mut server, home.path(), parent, "Calendar").await?;
+    assert_eq!(found.id, child.to_string());
+    peer.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn named_session_rejects_nonadvancing_catalog_pages() -> color_eyre::Result<()> {
     let home = TempDir::new()?;
     for cursors in [vec![""], vec!["first", "next", "first"]] {
