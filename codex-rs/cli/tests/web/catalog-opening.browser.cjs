@@ -10,7 +10,8 @@ const other = "Reply from the live session";
 async function verify(browser, mode) {
   const page = await browser.newPage();
   let peer, resume, resumes = 0, valid = true;
-  const row = { id, name: "Notebook", source: "cli", cwd: "/work", updatedAt: 1,
+  const catalog = mode.startsWith("catalog");
+  const row = { id, name: "Notebook", preview: "Opening <notes> from the catalog. ".repeat(14), source: "cli", cwd: "/work", updatedAt: 1,
     status: { type: "idle" }, historyMode: "legacy", canAcceptDirectInput: true };
   const last = text => ({ id: "turn", status: "completed", items: [{ type: "agentMessage", id: "reply", text }] });
   const turnPage = data => ({ data, nextCursor: null });
@@ -20,7 +21,9 @@ async function verify(browser, mode) {
       const send = result => peer.send(JSON.stringify({ id: request, result }));
       if (method === "initialize") send({ userAgent: "fixture/0.177.4" });
       else if (method === "thread/list") send(turnPage(valid && !params.sectionId && !params.sourceKinds?.length ? [row] : []));
-      else if (method === "thread/turns/list") send(turnPage(valid ? [last(saved)] : []));
+      else if (method === "thread/turns/list") {
+        if (!catalog) send(turnPage(valid ? [last(saved)] : []));
+      }
       else if (method === "thread/resume") {
         resumes++;
         resume = () => send({ thread: row, initialTurnsPage: turnPage([last("Earlier line.\n\n".repeat(32) + other)]) });
@@ -30,21 +33,25 @@ async function verify(browser, mode) {
     })(page);
     await page.goto(origin + "/#token=fixture");
     const item = page.locator(`.session-row[data-thread-id="${id}"]`);
-    await expect(item).toContainText("A saved reply");
+    if (catalog) await expect(item).toHaveAttribute("aria-haspopup", "menu");
+    else await expect(item).toContainText("A saved reply");
     const catalogRow = await item.elementHandle();
     await item.press("Enter");
     const preview = page.locator("#opening-message"), input = page.locator("#message");
     await expect(preview).toBeVisible();
-    await expect(preview).toContainText("literal <markup>");
+    await expect(preview).toContainText(catalog ? "Opening <notes> from the catalog." : "literal <markup>");
+    await expect(page.locator("#conversation-empty")).toHaveText(
+      (catalog ? "Catalog preview" : "Latest saved reply") + " · Opening conversation…",
+    );
     await expect(preview).toHaveText(/…$/);
     await expect(preview.locator("*")).toHaveCount(0);
     assert.equal(await catalogRow.evaluate(row => row.isConnected && row.ariaCurrent), "true");
     await input.fill("A draft while opening");
     await expect(page.locator("#send")).toBeDisabled();
     await expect.poll(() => Boolean(resume)).toBe(true);
-    if (mode !== "open") {
+    if (mode !== "open" && mode !== "catalog") {
       valid = false;
-      const method = mode === "logout" ? "account/updated" : "thread/" + mode;
+      const method = mode === "logout" ? "account/updated" : "thread/" + mode.replace("catalog-", "");
       peer.send(JSON.stringify({ method, params: mode === "logout" ? { reason: "logout" } : { threadId: id } }));
       await expect(preview).toBeHidden();
       await expect(preview).toHaveText("");
@@ -121,7 +128,7 @@ async function linkedSidebar(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await linkedSidebar(browser);
-    for (const mode of ["open", "reverted", "archived", "logout"]) await verify(browser, mode);
+    for (const mode of ["open", "catalog", "catalog-reverted", "reverted", "archived", "logout"]) await verify(browser, mode);
   } finally {
     await browser.close();
   }

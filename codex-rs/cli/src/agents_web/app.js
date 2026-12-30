@@ -24450,8 +24450,10 @@ function render() {
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
   const preview = $("opening-message");
-  const reply = state.openingMessage || (!pendingTurnLink && client.openingCatalogReply());
-  const openingMessage = reply && canShowOpeningReply() ? reply : null;
+  const opening = state.openingMessage
+    ? { text: state.openingMessage, reply: true }
+    : !pendingTurnLink && client.openingCatalogPreview();
+  const openingMessage = opening?.text && canShowOpeningReply() ? opening.text : null;
   setText(preview, openingMessage || "");
   preview.hidden = !openingMessage;
   const changedThread = renderedThread !== id;
@@ -24715,7 +24717,7 @@ function render() {
         ? "Opening side conversation…"
         : "Ask a question in this side conversation."
     : state.loadingThread
-      ? openingMessage ? "Latest saved reply · Opening conversation…" : "Opening conversation…"
+      ? openingMessage ? (opening.reply ? "Latest saved reply" : "Catalog preview") + " · Opening conversation…" : "Opening conversation…"
       : "No messages yet.";
   setText(empty, emptyMessage);
   let alignFirstPage;

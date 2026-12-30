@@ -3001,6 +3001,7 @@ export function createAgentClient({
   let legacySearchUnavailable = false;
   const previewQueue = new Map();
   let openingPreview;
+  let catalogOpeningVisit;
   let previewAfterSelection;
   const previewChildren = new Map();
   const pendingChildPreviews = new Set();
@@ -4075,6 +4076,7 @@ export function createAgentClient({
 
   function forgetPreviews() {
     openingPreview = null;
+    catalogOpeningVisit = undefined;
     previewAfterSelection = undefined;
     details.clear();
     liveCatalogTurns.clear();
@@ -6090,16 +6092,21 @@ export function createAgentClient({
     return row && visibleThread(row) && row.archived !== true ? row : null;
   }
 
-  function openingCatalogReply() {
+  function openingCatalogPreview() {
     if (!state.loadingThread || state.thread || state.turns.length || state.threadLoadError ||
         state.sessionUnavailable || state.selectedId !== state.mainId || scopedDirect) return null;
     const row = catalogSessionById(state.selectedId);
-    if (!row?.lastMessage || needsPreview(row)) return null;
+    if (!row) return null;
     const saved = details.get(row.id);
-    if (!saved?.messageTurn || saved.messageTurn !== row.latestTurn?.id) return null;
-    return row.replyExcerptEnd === undefined
-      ? row.lastMessage
-      : row.lastMessage.slice(0, row.replyExcerptEnd) + "…";
+    if (row.lastMessage && saved?.messageTurn && saved.messageTurn === row.latestTurn?.id && !needsPreview(row)) {
+      const text = row.replyExcerptEnd === undefined
+        ? row.lastMessage : row.lastMessage.slice(0, row.replyExcerptEnd) + "…";
+      return { text, reply: true };
+    }
+    // A revert starts a new selection while the old catalog row can still be visible.
+    if (catalogOpeningVisit === selection && typeof row.preview === "string")
+      return { text: ccxBoot.catalogLabel(ccxBoot.promptPreviewLabel(row.preview.trim())) };
+    return null;
   }
 
   async function findSessionById(
@@ -9611,8 +9618,10 @@ export function createAgentClient({
     state.error = null;
     state.loadingThread = Boolean(id);
     const visit = selection;
-    if (!sideStorage && id && state.connection === "connected" && catalogRow(id))
+    if (!sideStorage && id && state.connection === "connected" && catalogRow(id)) {
+      catalogOpeningVisit = visit;
       previewAfterSelection = visit;
+    }
     changed();
     if (state.connection !== "connected") return Promise.resolve();
     const opening = attach(id, selection, socket, sideStorage);
@@ -14104,7 +14113,7 @@ export function createAgentClient({
     // Includes listed rows awaiting membership confirmation.
     catalogRow,
     catalogSessionById,
-    openingCatalogReply,
+    openingCatalogPreview,
     catalogPreToolCheck,
     latestExecutingTool,
     catalogMessagePage,

@@ -422,7 +422,7 @@ test("a saved catalog preview can use the selected session's complete opening tu
 
 test("a foreground selection gets its writer before new sidebar previews", async t => {
   for (const stalled of [false, true]) {
-    const selected = projectRow(820), neighbor = projectRow(821);
+    const selected = projectRow(820, 820, { preview: "Saved opening prompt" }), neighbor = projectRow(821);
     const visible = new Set(), previews = [];
     let resume;
     const {client, peer} = await fixture(t, (p, q) => {
@@ -435,12 +435,14 @@ test("a foreground selection gets its writer before new sidebar previews", async
     await until(() => client.catalogSessionById(selected.id));
     const opening = client.openThread(selected.id);
     await until(() => resume);
+    assert.equal(client.openingCatalogPreview()?.text, selected.preview);
     visible.add(selected.id).add(neighbor.id);
     client.loadVisiblePreviews();
     assert.deepEqual(previews, []);
     if (stalled) {
       await client.refresh(true);
       await until(() => previews.length === 2);
+      assert.equal(client.openingCatalogPreview()?.text, selected.preview);
     }
     const saved = {...turn("latest", [user("prompt", "Saved"), assistant("answer", "Shown on click")]), itemsView:"full"};
     peer.respond(resume, {thread:selected, initialTurnsPage:page([saved])});
