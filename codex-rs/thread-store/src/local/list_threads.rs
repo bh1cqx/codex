@@ -59,17 +59,24 @@ async fn indexed_name_snapshot(
 ) -> std::io::Result<Option<Arc<HashMap<ThreadId, String>>>> {
     let home = &store.config.codex_home;
     let path = codex_rollout::session_index_path(home);
-    let mut cached = store.search_names.lock().await;
+    let mut cached = if populate {
+        store.search_names.lock().await
+    } else {
+        let Ok(cached) = store.search_names.try_lock() else {
+            return Ok(None);
+        };
+        cached
+    };
     let revision = super::history_revision::file_revision(&path).await;
     if let Some(index) = cached.as_ref()
         && Some(&index.revision) == revision.as_ref()
     {
         return Ok(Some(Arc::clone(&index.names)));
     }
-    cached.take();
     if !populate {
         return Ok(None);
     }
+    cached.take();
     let names = Arc::new(codex_rollout::latest_thread_names(home).await?);
     if let Some(revision) = revision
         && super::history_revision::file_revision(&path).await.as_ref() == Some(&revision)
@@ -807,10 +814,16 @@ mod tests {
         codex_rollout::append_thread_name(home.path(), later_id, "Renamed during listing")
             .await
             .unwrap();
+        // A short continuation can read its name while another request builds the full index.
+        let building_index = store.search_names.lock().await;
+        let page =
+            tokio::time::timeout(std::time::Duration::from_secs(2), store.list_threads(next))
+                .await
+                .expect("short catalog page waited for the name index")
+                .unwrap();
+        drop(building_index);
         assert_eq!(
-            store.list_threads(next).await.unwrap().items[0]
-                .name
-                .as_deref(),
+            page.items[0].name.as_deref(),
             Some("Renamed during listing")
         );
         metadata.title = "explicit title".into();
