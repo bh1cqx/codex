@@ -2202,6 +2202,7 @@ dependencies = [
  "app_test_support",
  "axum",
  "base64 0.22.1",
+ "base64-simd",
  "chrono",
  "clap",
  "codex-agent-message-board-host",

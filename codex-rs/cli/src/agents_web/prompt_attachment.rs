@@ -3,9 +3,6 @@
 use super::BrowserTab;
 use super::DaemonRpc;
 use super::catalog_membership;
-use anyhow::Context;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde_json::Value;
@@ -100,9 +97,8 @@ impl Upload {
             .await?;
         }
         tokio::task::spawn_blocking(move || {
-            let bytes = STANDARD
-                .decode(self.data_base64)
-                .context("The file data is not valid base64.")?;
+            let bytes = codex_app_server::prompt_files::decode_upload(self.data_base64)
+                .map_err(anyhow::Error::msg)?;
             codex_app_server::prompt_files::store(&self.home, self.thread_id, &self.name, &bytes)
         })
         .await?
@@ -115,6 +111,8 @@ mod tests {
     use crate::agents_web::BrowserRequest;
     use crate::agents_web::client_message;
     use crate::agents_web::forward_daemon;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
 
     fn rpc(

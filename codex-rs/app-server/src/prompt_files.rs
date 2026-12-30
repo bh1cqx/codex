@@ -14,6 +14,17 @@ use std::path::PathBuf;
 #[path = "prompt_files_windows.rs"]
 mod platform;
 
+/// Decode a prompt file in its upload buffer.
+pub fn decode_upload(data_base64: String) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = data_base64.into_bytes();
+    let len = base64_simd::STANDARD
+        .decode_inplace(&mut bytes)
+        .map_err(|_| "The file data is not valid base64.")?
+        .len();
+    bytes.truncate(len);
+    Ok(bytes)
+}
+
 /// Validate an attachment basename on the storage host.
 pub fn validate_name(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty()
@@ -195,5 +206,23 @@ mod platform {
         dir.sync_all()?;
         root.sync_all()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_upload_preserves_the_buffer_and_requires_canonical_padding() {
+        let encoded = String::from("AP8=");
+        let original = encoded.as_ptr();
+        let bytes = decode_upload(encoded).unwrap();
+        assert_eq!(bytes.as_ptr(), original);
+        assert_eq!(bytes, [0, 255]);
+        assert!(decode_upload(String::new()).unwrap().is_empty());
+        for invalid in ["AP8", "AR==", "AP9=", "AP8=\n", "-_=="] {
+            assert!(decode_upload(invalid.into()).is_err(), "{invalid:?}");
+        }
     }
 }

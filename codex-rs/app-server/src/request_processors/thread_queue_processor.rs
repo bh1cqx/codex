@@ -108,9 +108,6 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueUploadFileParams,
         drain: Option<&ThreadRequestProcessor>,
     ) -> Result<ThreadQueueUploadFileResponse, JSONRPCErrorError> {
-        use base64::Engine;
-        use base64::engine::general_purpose::STANDARD;
-
         self.service()?;
         let (thread_id, loaded, source, _) = self.require_thread(&params.thread_id).await?;
         ensure_direct_input_allowed(loaded.as_deref(), &source)?;
@@ -129,9 +126,8 @@ impl ThreadQueueRequestProcessor {
         }
         let home = self.config_manager.codex_home().to_owned();
         let path = tokio::task::spawn_blocking(move || {
-            let bytes = STANDARD
-                .decode(params.data_base64)
-                .map_err(|_| invalid_request("The file data is not valid base64."))?;
+            let bytes =
+                crate::prompt_files::decode_upload(params.data_base64).map_err(invalid_request)?;
             if bytes.len() > limit {
                 return Err(too_large());
             }
