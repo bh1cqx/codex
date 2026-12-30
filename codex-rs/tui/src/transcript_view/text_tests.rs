@@ -292,7 +292,7 @@ fn source_provenance_preserves_spaces_and_excludes_gutters() {
 
 #[test]
 fn selected_revision_rewraps_both_directions_with_styles_and_indents() {
-    let mut source = HyperlinkLine::new(Line::from("alpha ".green()));
+    let mut source = HyperlinkLine::new(Line::from("界界 two three  ".green()));
     source.push_span("beta gamma".cyan(), Some("https://example.com"));
     let lines = adaptive_wrap_hyperlink_lines(
         &[source],
@@ -301,7 +301,7 @@ fn selected_revision_rewraps_both_directions_with_styles_and_indents() {
             .subsequent_indent("  ".into()),
     );
     let narrow = TextLayout::new(lines, /*width*/ 10);
-    let wide = narrow.rewrap(/*width*/ 24);
+    let wide = narrow.rewrap(/*width*/ 32);
     let restored = wide.rewrap(/*width*/ 10);
     assert_eq!(
         (
@@ -311,9 +311,9 @@ fn selected_revision_rewraps_both_directions_with_styles_and_indents() {
             wide.row_count()
         ),
         (
-            "alpha beta gamma",
-            "alpha beta gamma",
-            "alpha beta gamma",
+            "界界 two three  beta gamma",
+            "界界 two three  beta gamma",
+            "界界 two three  beta gamma",
             1
         ),
     );
@@ -325,8 +325,12 @@ fn selected_revision_rewraps_both_directions_with_styles_and_indents() {
     narrow.render(narrow_area, &mut original_buffer, /*start_row*/ 0);
     restored.render(narrow_area, &mut restored_buffer, /*start_row*/ 0);
     assert_eq!(restored_buffer, original_buffer);
+    assert!(
+        wide.reader_link_at(/*row*/ 0, /*column*/ 17, /*documents*/ false)
+            .is_none()
+    );
     assert_eq!(
-        wide.reader_link_at(/*row*/ 0, /*column*/ 8, /*documents*/ false)
+        wide.reader_link_at(/*row*/ 0, /*column*/ 18, /*documents*/ false)
             .map(crate::terminal_hyperlinks::ReaderLink::into_destination)
             .as_deref(),
         Some("https://example.com")
