@@ -668,7 +668,7 @@ async fn newest_first_replays_only_the_unwritten_tail_after_a_method_or_role_dow
                 };
                 assert_eq!(
                     (params.cursor.as_deref(), params.role, params.limit),
-                    (cursor, role, Some(100))
+                    (cursor, role, Some(if cursor.is_none() { 100 } else { 250 }))
                 );
                 req.response
                     .send(Ok(Ok(json!({"data":hits,"nextCursor":next}))))
@@ -793,6 +793,53 @@ async fn repeated_occurrences_are_streamed_in_order_and_early_exit_stops_paging(
     )
     .await?;
     assert_eq!(ids, ["a", "a"]);
+    drop(server);
+    worker.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn occurrence_continuations_handle_short_pages_and_the_remaining_limit() -> Result<()> {
+    let (mut server, mut requests) = server();
+    let worker = tokio::spawn(async move {
+        let mut offset = 0;
+        for (limit, returned) in [(100, 100), (250, 75), (182, 182)] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected an occurrence page")
+            };
+            let ClientRequest::ThreadSearchOccurrences { params, .. } = *call else {
+                panic!("unexpected search method")
+            };
+            assert_eq!(params.limit, Some(limit));
+            assert_eq!(params.cursor, (offset > 0).then(|| offset.to_string()));
+            let data = (offset..offset + returned)
+                .map(|i| occurrence(&i.to_string(), Some(ThreadSearchRole::User)))
+                .collect::<Vec<_>>();
+            offset += returned;
+            request
+                .response
+                .send(Ok(Ok(json!({"data":data,"nextCursor":offset.to_string()}))))
+                .unwrap();
+        }
+        assert!(requests.recv().await.is_none());
+    });
+    let mut ids = Vec::new();
+    stream_pages(
+        &mut server,
+        "session",
+        "tide",
+        None.into(),
+        SortDirection::Asc,
+        357,
+        ThreadHistoryMode::Paginated,
+        |row| {
+            ids.push(row.item_id);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    assert_eq!(ids, (0..357).map(|i| i.to_string()).collect::<Vec<_>>());
     drop(server);
     worker.await?;
     Ok(())

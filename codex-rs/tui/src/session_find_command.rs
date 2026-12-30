@@ -348,6 +348,7 @@ async fn ordered_pages(
 }
 
 const OCCURRENCE_PAGE_LIMIT: u32 = 100;
+const OCCURRENCE_CONTINUATION_LIMIT: u32 = 250;
 
 async fn occurrence_page(
     server: &mut AppServerSession,
@@ -398,8 +399,10 @@ async fn stream_pages(
     while remaining > 0 {
         let limit = if filter_locally {
             OCCURRENCE_PAGE_LIMIT
-        } else {
+        } else if cursor.is_none() {
             remaining.min(OCCURRENCE_PAGE_LIMIT as usize) as u32
+        } else {
+            remaining.min(OCCURRENCE_CONTINUATION_LIMIT as usize) as u32
         };
         let response = occurrence_page(
             server,
