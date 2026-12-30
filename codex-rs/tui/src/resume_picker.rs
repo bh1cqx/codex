@@ -1327,12 +1327,12 @@ impl Row {
     }
 
     fn matches_query(&self, query: &str) -> bool {
-        if self.preview.to_lowercase().contains(query) {
-            return true;
-        }
         if let Some(thread_name) = self.thread_name.as_ref()
             && thread_name.to_lowercase().contains(query)
         {
+            return true;
+        }
+        if self.preview.to_lowercase().contains(query) {
             return true;
         }
         if self
@@ -2201,7 +2201,6 @@ impl PickerState {
     }
 
     fn apply_filter(&mut self) {
-        self.chord_matcher.cancel();
         let base_iter = self
             .all_rows
             .iter()
@@ -2212,11 +2211,13 @@ impl PickerState {
             let q = self.query.to_lowercase();
             self.filtered_rows = base_iter.filter(|r| r.matches_query(&q)).cloned().collect();
         }
+        self.refresh_filtered_selection();
+    }
+
+    fn refresh_filtered_selection(&mut self) {
+        self.chord_matcher.cancel();
         if self.selected >= self.filtered_rows.len() {
             self.selected = self.filtered_rows.len().saturating_sub(1);
-        }
-        if self.filtered_rows.is_empty() {
-            self.scroll_top = 0;
         }
         self.ensure_selected_visible();
         self.request_frame();
@@ -2254,9 +2255,16 @@ impl PickerState {
         if self.query == new_query {
             return;
         }
+        let folded = new_query.to_lowercase();
+        let narrows = folded.starts_with(&self.query.to_lowercase());
         self.query = new_query;
         self.selected = 0;
-        self.apply_filter();
+        if narrows {
+            self.filtered_rows.retain(|row| row.matches_query(&folded));
+            self.refresh_filtered_selection();
+        } else {
+            self.apply_filter();
+        }
         if self.query.is_empty() {
             self.search_state = SearchState::Idle;
             return;
@@ -4557,6 +4565,7 @@ mod tests {
             "resume_picker_linked_worktree",
             render_picker_list(&state, /*width*/ 100, /*height*/ 12)
         );
+        state.filtered_rows[0].cwd.clone_from(&row.cwd);
         assert_eq!(
             repository_cwd_filter(&primary, /*uses_remote_filesystem*/ false),
             ThreadListCwdFilter::Many(vec![
@@ -4923,6 +4932,36 @@ mod tests {
         assert!(row.matches_query("session-picker"));
         assert!(row.matches_query("fcoury"));
         assert!(row.matches_query(&thread_id.to_string()[..8]));
+    }
+
+    #[test]
+    fn narrowing_query_reuses_rows_and_rechecks_contextual_lowercase() {
+        let (mut state, _) = local_db_first_state();
+        let ts = "2026-01-01T00:00:00Z";
+        let mut first = make_row("first", ts, "ΟΣ");
+        first.thread_name = Some("Closed case".into());
+        let second = make_row("second", ts, "ΟΣΑ");
+        state.ingest_page(page(vec![first, second], None, 2, false));
+
+        state.set_query("Ο".into());
+        assert_eq!(state.filtered_rows.len(), 2);
+        let preview = state.filtered_rows[0].preview.as_ptr();
+        state.set_query("ΟΣ".into());
+        assert_eq!(state.filtered_rows.len(), 1);
+        assert_eq!(state.filtered_rows[0].preview.as_ptr(), preview);
+
+        state.set_query("ΟΣΑ".into());
+        assert_eq!(state.filtered_rows.len(), 1);
+        assert_eq!(state.filtered_rows[0].preview, "ΟΣΑ");
+        state.ingest_page(page(
+            vec![make_row("third", ts, "ΟΣΑ report")],
+            None,
+            1,
+            false,
+        ));
+        assert_eq!(state.filtered_rows.len(), 2);
+        state.set_query("Ο".into());
+        assert_eq!(state.filtered_rows.len(), 3);
     }
 
     #[test]
