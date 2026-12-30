@@ -18,6 +18,13 @@ async function check(browser, width, height, touch) {
     return box.bottom > bounds.top && box.top < bounds.bottom &&
       (box.height > list.clientHeight || (box.top >= bounds.top - 2 && box.bottom <= bounds.bottom + 2));
   });
+  async function extend(button, target) {
+    const existing = await folders.evaluateHandle(list => [...list.querySelectorAll(".host-directory-row")]);
+    await hit(folders.getByRole("button", { name: button }));
+    await expect(focused).toHaveText(target);
+    assert(await existing.evaluate(previous => previous.every(row => row.isConnected)));
+    await existing.dispose();
+  }
   try {
     page.on("pageerror", e => errors.push(e.message));
     await fixture([], ({id, method, peer}) => {
@@ -54,6 +61,17 @@ async function check(browser, width, height, touch) {
     await expect.poll(async () => names.indexOf(await focused.innerText())).toBeGreaterThan(99);
     assert(await inView());
     assert((await rows.count()) <= 200);
+    await extend("Show more folders", names[200]);
+    await expect(range).toHaveText("1–300 of 407 folders");
+    const edge = await rows.last().elementHandle();
+    await rows.last().focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(focused).toHaveText(names[300]);
+    await expect(range).toHaveText("201–400 of 407 folders");
+    assert.deepEqual(await rows.allTextContents(), names.slice(200, 400));
+    assert(await edge.evaluate(row => row.isConnected));
+    await edge.dispose();
+    assert(await inView());
     await focused.press("End");
     await expect(focused).toHaveText(names.at(-1));
     await expect(range).toHaveText("308–407 of 407 folders");
@@ -70,8 +88,7 @@ async function check(browser, width, height, touch) {
     await expect(range).toHaveText("1–100 of 204 folders");
     await hit(last); await expect(focused).toHaveText(names.at(-1));
     await expect(range).toHaveText("105–204 of 204 folders");
-    await hit(folders.getByRole("button", {name:"Show earlier folders"}));
-    await expect(focused).toHaveText(names[206]);
+    await extend("Show earlier folders", names[206]);
     await hit(first); await expect(focused).toHaveText(names[0]);
     for (const flags of [{altKey:true},{metaKey:true},{ctrlKey:true},{shiftKey:true},{isComposing:true},{keyCode:229}]) {
       assert(await focused.evaluate((row, init) => row.dispatchEvent(new KeyboardEvent("keydown", {key:"PageDown",bubbles:true,cancelable:true,...init})),flags));

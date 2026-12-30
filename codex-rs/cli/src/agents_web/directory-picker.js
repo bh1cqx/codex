@@ -328,11 +328,30 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       scrollTop: folders.scrollTop, child: row && rowInView(row) ? listing.matches[row.folderIndex].path : null });
   }
 
+  function appendFolderRows(fragment, owner, start, end) {
+    const { data, matches } = owner.listing;
+    for (let index = start; index < end; index++) {
+      const folder = matches[index];
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "host-directory-row";
+      row.folderIndex = index;
+      const label = document.createElement("bdi");
+      label.dir = "auto";
+      label.textContent = displayPath(folder.name, folder.path);
+      row.append(icon("folder"), label, icon("chevron"));
+      const current = () => visit === owner && owner.data === data && row.isConnected && folder;
+      activate(row, () => { if (current()) openFolder(folder, row); }, current);
+      fragment.append(row);
+    }
+  }
+
   function render({ first = 0, visible = pageSize, focusIndex, returning, preserveWindowSize } = {}) {
     const owner = visit, data = owner?.data;
     if (!data) return;
     const query = foldPathText(filter.value);
-    const matches = matchingFolders(data, query, owner.listing);
+    const previous = owner.listing;
+    const matches = matchingFolders(data, query, previous);
     const previousIndex = returning?.child ? matches.findIndex(folder => folder.path === returning.child) : -1;
     const range = folderRange(matches.length, first, visible, previousIndex, preserveWindowSize);
     const listing = owner.listing = { ...range, data, query, matches };
@@ -350,22 +369,19 @@ export function installDirectoryPicker({ list, displayPath, activate, icon }) {
       fragment.append(button);
     }
     if (range.first) batchButton(true);
-    for (let index = range.first; index < range.end; index++) {
-      const folder = matches[index];
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "host-directory-row";
-      row.folderIndex = index;
-      const label = document.createElement("bdi");
-      label.dir = "auto";
-      label.textContent = displayPath(folder.name, folder.path);
-      row.append(icon("folder"), label, icon("chevron"));
-      const current = () => visit === owner && owner.data === data && row.isConnected && folder;
-      activate(row, () => { if (current()) openFolder(folder, row); }, current);
-      fragment.append(row);
-    }
+    let suffixStart = range.first;
+    if (previous?.matches === matches && previous.first < range.end && range.first < previous.end) {
+      const firstKept = Math.max(range.first, previous.first);
+      suffixStart = Math.min(range.end, previous.end);
+      // Drop the old paging buttons and rows outside the shared range.
+      while (folders.firstElementChild.folderIndex !== firstKept) folders.firstElementChild.remove();
+      while (folders.lastElementChild.folderIndex !== suffixStart - 1) folders.lastElementChild.remove();
+      appendFolderRows(fragment, owner, range.first, firstKept);
+      folders.prepend(fragment);
+    } else folders.replaceChildren();
+    appendFolderRows(fragment, owner, suffixStart, range.end);
     if (range.end < matches.length) batchButton(false);
-    folders.replaceChildren(fragment);
+    folders.append(fragment);
     paging.hidden = matches.length <= pageSize;
     rangeText.textContent = paging.hidden ? "" : `${range.first + 1}–${range.end} of ${matches.length} folders`;
     message(matches.length ? "" : query ? "No matching folders." : "No subdirectories.");
