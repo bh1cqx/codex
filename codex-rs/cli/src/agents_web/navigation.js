@@ -3223,7 +3223,7 @@ export function installNavigator(options) {
     trigger.addEventListener("focus", preloadFinder, { signal: warmFinder.signal });
   }
   const findButtons = "#find-prompt, #messages .turn-search";
-  const readMessageSelection = installFindSelection(byId("messages"), findButtons);
+  const readMessageSelection = installFindSelection(byId("messages"), findButtons, null, { rendered: true });
   byId("history").addEventListener("keydown", event => {
     if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.shiftKey ||
         event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "f" ||

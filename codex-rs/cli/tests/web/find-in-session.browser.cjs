@@ -1065,8 +1065,8 @@ async function selectionFromHeader(browser, phone) {
   const owner = sessions[0], second = sessions[1];
   const prompt = "File the silver birch sample.";
   const term = "Cedar sample stays";
-  const answer = "Cedar **sample** stays cool. Cedar **sample** stays dry. A chalk  \nlantern by the umber\u00a0inlet.";
-  const visibleAnswer = "Cedar sample stays cool. Cedar sample stays dry. A chalk lantern by the umber inlet.";
+  const answer = "Cedar **sample** stays cool. Cedar **sample** stays dry. A chalk  \nlantern by the umber\u00a0inlet.\n\n## Amber    glass";
+  const visibleAnswer = "Cedar sample stays cool. Cedar sample stays dry. A chalk lantern by the umber inlet. Amber glass";
   const completed = {
     id: "selected-turn",
     status: "completed",
@@ -1125,6 +1125,35 @@ async function selectionFromHeader(browser, phone) {
     await page.goto(origin + "/?thread=" + owner.id + "#token=test");
     const reply = page.locator('[data-item-id="selected-reply"] .rich p');
     await reply.waitFor();
+    const heading = page.getByRole("heading", { name: "Amber glass", exact: true });
+    const selectHeading = () => heading.evaluate(h => {
+      const text = h.firstChild;
+      getSelection().setBaseAndExtent(text, 0, text, text.length);
+    });
+    const turnSearch = page.getByRole("button", { name: "Search this turn", exact: true });
+    for (const [trigger, turnId] of [[open, undefined], [turnSearch, completed.id]]) {
+      await selectHeading();
+      await activate(trigger);
+      await dialog.locator(".navigator-option").first().waitFor();
+      assert.equal(await field.inputValue(), "Amber glass");
+      assert.equal(calls.at(-1).searchTerm, "Amber glass");
+      assert.equal(calls.at(-1).turnId, turnId);
+      await field.press("Escape");
+
+      await selectHeading();
+      await heading.evaluate((h, replace) => {
+        document.addEventListener("pointerup", () => {
+          // The visible words survive an edit or replacement between press and click.
+          if (replace) h.firstChild.replaceWith(h.firstChild.cloneNode());
+          else h.firstChild.insertData(5, " ");
+          const text = h.firstChild;
+          getSelection().setBaseAndExtent(text, 0, text, text.length);
+        }, { once: true });
+      }, Boolean(turnId));
+      await activate(trigger);
+      assert.equal(await field.inputValue(), "");
+      await field.press("Escape");
+    }
     if (!phone) await page.locator("#history").focus();
     await reply.evaluate((p) => {
       // Include the second strong span and the adjacent plain text on both sides.

@@ -1,7 +1,7 @@
 import { DEFAULT_VIEWER } from "./daemon.js";
 
 // Chromium clears the document selection when a toolbar button takes focus on pointer-down.
-export function installFindSelection(pane, button, options, { source } = {}) {
+export function installFindSelection(pane, button, options, { source, rendered = false } = {}) {
   let pressed;
   const inButton = target => typeof button === "string" ? target.closest?.(button) : button.contains(target);
   function read() {
@@ -20,7 +20,8 @@ export function installFindSelection(pane, button, options, { source } = {}) {
     }
     const text = source ? range.toString() : selection.toString();
     if (!text || (!source && (!text.trim() || /[\r\n]/.test(text)))) return;
-    return { text, range, anchor: range.startContainer };
+    const rangeText = rendered ? range.toString() : text;
+    return { text, rangeText, range, anchor: range.startContainer };
   }
   pane.ownerDocument.addEventListener("pointerdown", (event) => {
     const onButton = inButton(event.target);
@@ -35,10 +36,10 @@ export function installFindSelection(pane, button, options, { source } = {}) {
   pane.ownerDocument.addEventListener("pointercancel", () => { pressed = undefined; }, true);
   return (fromToolbar) => {
     const clicked = fromToolbar ? pressed : undefined;
-    const saved = source && clicked ? clicked : read() ?? clicked;
+    const saved = (source || rendered) && clicked ? clicked : read() ?? clicked;
     pressed = undefined;
     if (saved && pane.contains(saved.anchor) && saved.range.startContainer === saved.anchor &&
-        saved.range.toString() === saved.text) return saved;
+        saved.range.toString() === saved.rangeText) return saved;
     if (saved && source) return { stale: true };
   };
 }
