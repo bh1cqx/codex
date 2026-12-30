@@ -62,6 +62,10 @@ async fn thread_list_preserves_filters_and_retries_only_legacy_cwd_errors() -> R
             crate::connect_remote_app_server(endpoint).await?,
             ThreadParamsMode::Embedded,
         );
+        if code == 0 {
+            session.discover_latest_thread(params.clone()).await?;
+            expected.push(expected[0].clone());
+        }
         let result = session.thread_list(params).await;
         if code == 0 || retry {
             assert_eq!(

@@ -20,6 +20,22 @@ impl AppServerSession {
         self.thread_list(params).await
     }
 
+    pub(crate) async fn discover_latest_thread(
+        &mut self,
+        params: ThreadListParams,
+    ) -> Result<ThreadListResponse> {
+        if self.thread_params_mode() == ThreadParamsMode::Cloud
+            || !crate::session_export_command::same_history_build(self)
+        {
+            return self.discover_threads(params).await;
+        }
+        let request_id = self.next_request_id();
+        self.request_handle
+            .request_typed(ClientRequest::ThreadListMetadata { request_id, params })
+            .await
+            .wrap_err("thread/list/metadata failed during latest session lookup")
+    }
+
     pub(crate) async fn thread_list(
         &mut self,
         mut params: ThreadListParams,

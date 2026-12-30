@@ -927,7 +927,7 @@ async fn lookup_latest_session_target_with_app_server(
         LatestSessionLookupMode::ScanAndRepair,
     ] {
         let response = app_server
-            .discover_threads(latest_session_lookup_params(
+            .discover_latest_thread(latest_session_lookup_params(
                 model_providers.clone(),
                 cwd_filter,
                 include_non_interactive,

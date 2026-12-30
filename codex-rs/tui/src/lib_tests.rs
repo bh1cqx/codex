@@ -1295,7 +1295,7 @@ async fn fork_last_filters_latest_session_by_cwd_unless_show_all() -> color_eyre
 }
 
 #[tokio::test]
-async fn latest_session_lookup_falls_back_for_rollout_missing_from_state_db()
+async fn latest_session_lookup_finds_an_unindexed_rollout_without_returning_its_preview()
 -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let project_cwd = temp_dir.path().join("project");
@@ -1317,11 +1317,12 @@ async fn latest_session_lookup_falls_back_for_rollout_missing_from_state_db()
     );
 
     // Simulate a legacy writer creating a rollout after the state DB backfill completed.
+    let prompt = "x".repeat(64 * 1024);
     let thread_id = write_session_rollout(
         temp_dir.path(),
         "2025-01-02T10-00-00",
         "2025-01-02T10:00:00Z",
-        "legacy writer session",
+        &prompt,
         "previous-provider",
         &project_cwd,
     )?;
@@ -1335,6 +1336,18 @@ async fn latest_session_lookup_falls_back_for_rollout_missing_from_state_db()
     )
     .await?
     .expect("expected scan-and-repair fallback to find the rollout");
+    let params = latest_session_lookup_params(
+        Some(Vec::new()),
+        Some(project_cwd.as_path()),
+        /*include_non_interactive*/ false,
+        LatestSessionLookupMode::ScanAndRepair,
+    );
+    let mut ordinary = app_server.discover_threads(params.clone()).await?;
+    let metadata = app_server.discover_latest_thread(params).await?;
+    assert_eq!(ordinary.data.len(), 1);
+    assert_eq!(ordinary.data[0].preview.len(), prompt.len());
+    ordinary.data[0].preview.clear();
+    assert_eq!(metadata.data, ordinary.data);
     app_server.shutdown().await?;
 
     assert_eq!(target.thread_id, thread_id);
