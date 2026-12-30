@@ -647,6 +647,45 @@ async function heldRecentSide(browser, key, fallback) {
     await expect(input(page)).toHaveValue("Parent draft");
   } finally { await page.close(); }
 }
+async function distinguishRecentSideChats(browser, sharedTail) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true });
+  try {
+    const name = "Review the session browser and directory picker ".repeat(8).trim() + " final";
+    const chats = ["10000000-0000-4000-8000-000071a71a10", sharedTail ? "20000000-0000-4000-8000-000071a71a10" : "20000000-0000-4000-8000-000082b82b20"]
+      .map(id => ({ id, name, status: { type: "active", activeFlags: [] } }));
+    const api = backend(true, chats);
+    await fixture([main, other], api.handle)(page);
+    await page.goto(origin + "/#token=test");
+    async function checkShortcut(button, tag) {
+      const id = button.locator(".recent-side-id");
+      await expect(id).toHaveText(" · " + tag);
+      await button.scrollIntoViewIfNeeded();
+      assert(await id.evaluate(el => {
+        const range = new Range();
+        range.selectNodeContents(el);
+        const ink = range.getBoundingClientRect(), area = el.parentElement.getBoundingClientRect();
+        return ink.width > 0 && ink.left >= area.left - 1 && ink.right <= area.right + 1;
+      }));
+      await expect(button).toHaveAttribute("title", name + " · " + tag);
+    }
+    const tag = sharedTail ? chats[0].id : chats[0].id.slice(-8);
+    const button = page.locator(`.catalog-side-chat[data-side-id="${chats[0].id}"]`);
+    await checkShortcut(button, tag);
+    const query = page.locator("#query");
+    await query.fill("final · " + tag);
+    await expect(button.locator("mark")).toHaveText(["final", " · " + tag]);
+    await query.fill("");
+    await row(page, main).click();
+    await body(page, "Parent reference only");
+    const header = page.locator("#recent-side-chats button").filter({ hasText: tag });
+    await checkShortcut(header, tag);
+    await header.tap();
+    await side(page, chats[0].id);
+    await expect(header).toHaveAttribute("aria-current", "page");
+    api.renameChat(chats[1].id, "Separate review");
+    await expect(page.locator("#recent-side-chats .recent-side-id")).toHaveCount(0);
+  } finally { await page.close(); }
+}
 async function revealLinkedSide(browser, dir) {
   const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
   try {
@@ -1944,6 +1983,7 @@ if (require.main === module)
         for (const fallback of [false, true]) await heldRecentSide(b, key, fallback);
       }
       for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
+      for (const sharedTail of [false, true]) await distinguishRecentSideChats(b, sharedTail);
       await openSavedSideInTab(b);
       await openChooserWhileReturning(b);
       await sideOwnerBeforePaint(b);

@@ -108,6 +108,7 @@ import {
   catalogMatch as catalogTextMatch,
   catalogMatchParts,
   markCatalogMatch,
+  matchAt,
   renderCatalogMatch,
   catalogColorLabel,
   showSessionColor,
@@ -2176,6 +2177,34 @@ function recentSideTitle(chat, siblings) {
   const { title, identity } = sideLabels(siblings).get(chat.id);
   return identity ? `${title || "Side chat"} · ${identity}` : title;
 }
+function updateRecentSideTitle(button, chat, siblings, match = null) {
+  const { title, identity } = sideLabels(siblings).get(chat.id);
+  const label = recentSideTitle(chat, siblings);
+  if (button.title === label && button.match === match && Boolean(button.sideIdentity) === Boolean(identity)) return;
+  button.title = label;
+  button.match = match;
+  const name = button.querySelector("bdi");
+  const text = title || "Side chat";
+  const found = match?.exec(label);
+  const end = found && found.index + found[0].length;
+  const nameMatch = found && found.index < text.length
+    ? matchAt(text, found.index, Math.min(end, text.length), true).parts : null;
+  renderCatalogMatch(name, text, nameMatch);
+  if (identity) {
+    if (!button.sideIdentity) {
+      button.sideIdentity = el("span", "recent-side-id");
+      button.sideIdentity.dir = "ltr";
+      name.after(button.sideIdentity);
+    }
+    const suffix = label.slice(text.length);
+    const idMatch = found && end > text.length
+      ? matchAt(suffix, Math.max(0, found.index - text.length), end - text.length, false).parts : null;
+    renderCatalogMatch(button.sideIdentity, suffix, idMatch);
+  } else if (button.sideIdentity) {
+    button.sideIdentity.remove();
+    button.sideIdentity = null;
+  }
+}
 const selectedSideRows = new WeakMap();
 function selectedSideTitle() {
   const { sideChats, selectedId } = state;
@@ -2382,11 +2411,7 @@ function renderRecentSideChats(parent) {
       return pick;
     },
     update(pick) {
-      const label = recentSideTitle(chat, chats);
-      if (pick.title !== label) {
-        pick.title = label;
-        pick.querySelector("bdi").textContent = label;
-      }
+      updateRecentSideTitle(pick, chat, chats);
       pick.lastElementChild.hidden = !chat.active;
       const selected = chat.id === state.selectedId;
       if (selected && pick.ariaCurrent !== "page") {
@@ -7075,13 +7100,9 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
       return item;
     },
     update(item) {
-      const pick = item.firstElementChild, label = recentSideTitle(chat, siblings);
+      const pick = item.firstElementChild;
       pick.toggleAttribute("data-query-result", hasMatches);
-      if (pick.title !== label || pick.match !== match) {
-        pick.title = label;
-        markCatalogMatch(pick.children[1], label, match);
-        pick.match = match;
-      }
+      updateRecentSideTitle(pick, chat, siblings, match);
       pick.lastElementChild.hidden = !chat.active;
       pick.disabled = state.connection !== "connected";
       if (state.selectedId === chat.id) pick.setAttribute("aria-current", "true");
