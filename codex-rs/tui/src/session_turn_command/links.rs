@@ -208,7 +208,7 @@ async fn active_link_row(
     query.limit = Some(100);
     let mut cursors = HashSet::new();
     loop {
-        let page = server.thread_list_exact(query.clone()).await?;
+        let page = server.thread_list_metadata(query.clone()).await?;
         if page
             .data
             .iter()

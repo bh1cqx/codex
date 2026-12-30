@@ -322,7 +322,7 @@ impl AppServerSession {
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();
         loop {
-            let page = match self.thread_list(query.clone()).await {
+            let page = match self.thread_list_metadata(query.clone()).await {
                 Err(err) if is_attached_thread_store_unsupported(&err) => return Ok(Vec::new()),
                 result => result?,
             };

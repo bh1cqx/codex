@@ -22,18 +22,26 @@ impl AppServerSession {
 
     pub(crate) async fn discover_latest_thread(
         &mut self,
+        mut params: ThreadListParams,
+    ) -> Result<ThreadListResponse> {
+        params.originators = discovery_originators(&self.request_handle);
+        self.thread_list_metadata(params).await
+    }
+
+    pub(crate) async fn thread_list_metadata(
+        &mut self,
         params: ThreadListParams,
     ) -> Result<ThreadListResponse> {
         if self.thread_params_mode() == ThreadParamsMode::Cloud
             || !crate::session_export_command::same_history_build(self)
         {
-            return self.discover_threads(params).await;
+            return self.thread_list(params).await;
         }
         let request_id = self.next_request_id();
         self.request_handle
             .request_typed(ClientRequest::ThreadListMetadata { request_id, params })
             .await
-            .wrap_err("thread/list/metadata failed during latest session lookup")
+            .wrap_err("thread/list/metadata failed during TUI session lookup")
     }
 
     pub(crate) async fn thread_list(
