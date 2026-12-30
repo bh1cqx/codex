@@ -15,6 +15,7 @@ async function inspect(browser, width) {
     viewport: { width, height: 820 }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
   });
   const page = await ctx.newPage();
+  await page.clock.install();
   page.setDefaultTimeout(6500);
   const calls = [], outgoing = [];
   let peer, resumed = 0;
@@ -69,6 +70,8 @@ async function inspect(browser, width) {
     await button("target").scrollIntoViewIfNeeded();
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     const scroll = () => page.locator("#history").evaluate(el => el.scrollTop);
+    // Keep periodic catalog refreshes out of the dialog request check.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     const before = await scroll(), start = calls.length;
     if (mobile) await button("target").tap();
     else { await button("target").focus(); await page.keyboard.press("Enter"); }
@@ -106,6 +109,7 @@ async function inspect(browser, width) {
       "thread/resume", "thread/read", "thread/items/list", "thread/turns/list",
       "thread/metadata/list", "turn/start", "thread/settings/update",
     ].includes(method)));
+    await page.clock.resume();
     const link = dialog.locator('a[href="' + repeated + '"]').first();
     const [otherPage] = await Promise.all([ctx.waitForEvent("page"), use(link)]);
     await otherPage.waitForLoadState("domcontentloaded");
