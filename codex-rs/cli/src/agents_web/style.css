@@ -2407,9 +2407,7 @@ kbd {
 }
 .session-row > .pill[data-status="saved"] {
   color: var(--row-status-text, var(--row-detail));
-  background: transparent;
   padding-inline: 0;
-  font-weight: 500;
 }
 .pill[data-status="input"] {
   color: var(--input);
@@ -2425,7 +2423,8 @@ kbd {
 }
 .pill[data-status="saved"] {
   color: var(--saved);
-  background: var(--saved-bg);
+  background: transparent;
+  font-weight: 500;
 }
 .pill[data-status="saved"]::before {
   background: transparent;

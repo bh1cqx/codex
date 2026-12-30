@@ -301,7 +301,9 @@ async function verify(browser, phone, mode) {
     if (savedWriter) {
       const saved = p.locator("#messages").getByText("In progress when history was saved", { exact: true });
       await saved.waitFor({ state: "attached" });
-      assert.equal(await p.locator("#thread-status .pill").innerText(), "Saved");
+      const badge = p.locator("#thread-status .pill");
+      assert.equal(await badge.innerText(), "Saved");
+      assert.equal(await badge.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
       assert(await p.locator("#turn-status").isHidden());
       assert(await p.locator("#stop").isHidden());
       const draft = p.locator("#message"), send = p.locator("#send");

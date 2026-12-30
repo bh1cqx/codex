@@ -63,12 +63,13 @@ async function verify(browser, phone) {
     const branches = ["feature/review-east", `feature/${"review/".repeat(9)}west`, "HEAD"];
     const parent = "/work/" + "archived-projects/".repeat(8);
     const directories = [parent + "north/studio", parent + "south/studio", "/kit"];
+    const statuses = [{ type: "idle" }, { type: "active", activeFlags: ["waitingOnApproval"] }, { type: "notLoaded" }];
     const threads = ids.map((id, i) => ({
       id,
       name: "Similar report",
       cwd: directories[i],
       gitInfo: { branch: branches[i] },
-      status: i === 1 ? { type: "active", activeFlags: ["waitingOnApproval"] } : { type: "idle" },
+      status: statuses[i],
       recencyAt: i === 0 ? Date.parse("2025-11-15T01:07:27Z") / 1000 : undefined,
       updatedAt: i === 2 ? undefined : Date.parse("2025-11-14T20:15:00Z") / 1000,
       historyMode: "paginated",
@@ -269,6 +270,9 @@ async function verify(browser, phone) {
       "The paging target stays under the pointer when the session changes");
     await pressNext();
     assert.equal(await position.innerText(), "3 of 3");
+    const inactive = previewStatus.getByText("Saved", { exact: true });
+    await inactive.waitFor();
+    assert.equal(await inactive.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     assert(await lastActive.isHidden());
     assert.equal(await activityTime.count(), 0);
     assert(await directory.isHidden());
