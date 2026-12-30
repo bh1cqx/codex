@@ -1675,6 +1675,7 @@ export function createAgentClient({
   filePreviewOnly = false,
   retrySessionWriter = !filePreviewOnly,
   restoringEarlierTurn,
+  linkedTurn,
   beforeSavedHistoryReplaced,
   monitorHost = true,
   hostResourcesVisible = () => true,
@@ -9385,8 +9386,8 @@ export function createAgentClient({
           state.hasOlderTurns = Boolean(olderCursor || checkLegacyTail);
           state.loadingThread = false;
           const linked = !reopening && account === catalogAccount && matchingBuilds && turnLocationSupported &&
-            (direct || (sideStorage === "attached" && !readOnlyNotice && !thread.ephemeral && !thread.archived && !archivedPath)) &&
-            handshake.linkedTurn?.(id, parent);
+            !thread.ephemeral && !thread.archived && !archivedPath && (!sideStorage || sideStorage === "attached") &&
+            (!readOnlyNotice || direct) && linkedTurn?.(id, parent);
           const earlier = linked && olderCursor && !recent.some(turn => turn.id === linked);
           if (linked && !readOnlyNotice && (earlier || thread.historyMode === "legacy")) {
             const prepared = earlyResume?.location;
@@ -11737,7 +11738,7 @@ export function createAgentClient({
     }
     let page;
     if (!itemId && prepared?.page && prepared.turnId === turnId && prepared.turnCursor === turnCursor &&
-        prepared.current() && handshake.linkedTurn?.(threadId, state.mainId) === turnId) {
+        prepared.current() && linkedTurn?.(threadId, state.mainId) === turnId) {
       page = await prepared.page.catch(() => null);
       if (!current()) return false;
       if (linkedLocation !== prepared || page?.data?.length !== 1 || page.data[0]?.id !== turnId)
@@ -13371,7 +13372,7 @@ export function createAgentClient({
   async function requireUniqueTurn(threadId, turnId, linked = false) {
     const prepared = linked && linkedLocation;
     const location = prepared?.turnId === turnId && prepared.current() &&
-      handshake.linkedTurn?.(threadId, state.mainId) === turnId ? prepared.promise : null;
+      linkedTurn?.(threadId, state.mainId) === turnId ? prepared.promise : null;
     if (linked && (!prepared?.page || !location)) linkedLocation = null;
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
     if (state.thread?.historyMode !== "legacy" && !location) return;

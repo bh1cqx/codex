@@ -126,10 +126,6 @@ const ccxBoot = (() => {
     resumeId: "web-boot-resume",
     locateId: "web-boot-locate",
     turnPageId: "web-boot-turn",
-    linkedTurn(threadId, parent) {
-      if (sideRoute && parent !== parentLink) return null;
-      return threadId === (sideRoute ? child.toLowerCase() : direct) && sameVisit() ? linkedTurn : null;
-    },
     catalogStatusNotice({ method, id, params }) {
       if (method !== "thread/status/changed" || id !== undefined ||
           typeof params?.threadId !== "string" || !sessionIdPattern.test(params.threadId)) return false;
@@ -195,7 +191,7 @@ const ccxBoot = (() => {
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
   const turn = params.get("focusTurn");
-  const linkedTurn = (direct || sideRoute) && params.getAll("view").length <= 1 && params.getAll("focusTurn").length === 1 &&
+  const linkedTurn = direct && params.getAll("view").length <= 1 && params.getAll("focusTurn").length === 1 &&
     turn?.trim() && /^[^\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]{1,512}$/u.test(turn) ? turn : null;
   let canLocate = false, confirmed = false, locating, canReadTurn = false, turnCursor;
   let previewEvents, refreshCatalog, previewShown = false;

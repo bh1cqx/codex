@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [main, side, other] = [1, 2, 3].map(
@@ -16,7 +17,7 @@ const makeUrl = (turn, sideId) => {
   return url;
 };
 
-function backend({ holdHeaders, holdLocation, locate = false, temporary, longReplies = false, running } = {}) {
+function backend({ holdHeaders, holdLocation, locate = false, temporary, longReplies = false, running, holdSidePage } = {}) {
   const records = [main, side, other].map((id) => ({
     id,
     name: "Field report",
@@ -135,7 +136,10 @@ function backend({ holdHeaders, holdLocation, locate = false, temporary, longRep
         else reply();
       } else if (method === "thread/turns/list") {
         const reply = () => send(pageOfTurns(params.threadId, params));
-        if (
+        if (holdSidePage && params.threadId === side && params.cursor && params.limit === 1) {
+          holdSidePage(reply);
+          holdSidePage = null;
+        } else if (
           holdHeaders &&
           params.itemsView === "notLoaded" &&
           params.limit === 32 &&
@@ -390,6 +394,33 @@ async function linkedSideHistory(browser) {
   } finally { await page.close(); }
 }
 
+async function pastedSideHistory(browser) {
+  const page = await browser.newPage();
+  try {
+    let release;
+    const api = backend({ locate: true, holdSidePage: reply => { release = reply; } });
+    await api.setup(page);
+    await page.goto(origin + "/#token=fixture");
+    await page.locator("#query").fill(makeUrl(older, side).href);
+    await page.locator("#catalog-lookup").press("Enter");
+    await page.locator(".linked-session-result").press("Enter");
+    await expect.poll(() => Boolean(release)).toBe(true);
+    await page.goBack();
+    await page.locator("#query").waitFor();
+    release();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done, 0))));
+    assert.equal(await anchor(page, older).count(), 0);
+    await page.goForward();
+    await focused(page, side, older);
+    await page.locator("#message").fill("Continue the linked turn");
+    const history = api.calls.filter(q => q.params?.threadId === side &&
+      ["thread/resume", "thread/turns/locate", "thread/turns/list"].includes(q.method));
+    const visit = [["thread/resume"], ["thread/turns/locate", older], ["thread/turns/list", 1, "full"]];
+    assert.deepEqual(history.map(({method, params}) =>
+      [method, params.turnId, params.limit, params.itemsView].filter(x => x !== undefined)), [...visit, ...visit]);
+  } finally { await page.close(); }
+}
+
 async function backToPlainSession(browser, kind) {
   const resized = Boolean(kind);
   const page = await browser.newPage({
@@ -588,6 +619,7 @@ if (require.main === module)
       await run(browser);
       await run(browser, { phone: true, sideId: side });
       await linkedSideHistory(browser);
+      await pastedSideHistory(browser);
       for (const phone of [false, true]) await runningTurnActions(browser, phone);
       await copyIdWhileLinkIsPending(browser);
       await delayedTarget(browser);

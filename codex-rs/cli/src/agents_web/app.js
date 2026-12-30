@@ -410,6 +410,10 @@ const client = createAgentClient({
   filePreviewOnly,
   retrySessionWriter: !fileWindow && !diffWindow,
   restoringEarlierTurn: id => pendingReading?.owner.id === id && pendingReading.saved.beforeLatest,
+  linkedTurn(id, parent) {
+    return pendingTurnLink?.owner === id && pendingTurnLink.main === parent && pendingTurnLink.account === state.catalogAccount
+      ? pendingTurnLink.turn : null;
+  },
   beforeSavedHistoryReplaced() {
     if (readingOwner) pendingReading = readingBeforeHistoryReplacement();
   },
