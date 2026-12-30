@@ -1,4 +1,20 @@
 const ccxBoot = (() => {
+  const fontCacheKey = "codex-web-font-families";
+  let cachedFonts = null;
+  function paintFonts(families) {
+    const style = document.documentElement.style;
+    for (const role of ["general", "title", "list", "session", "code"]) {
+      const family = families?.[role];
+      const value = typeof family === "string" && /^(system|inter|verdana|georgia|palatino|mono)$/.test(family)
+        ? `var(--font-${family})` : "";
+      const key = `--${role}-font-family`;
+      if (style.getPropertyValue(key) !== value) style.setProperty(key, value);
+    }
+  }
+  try {
+    cachedFonts = localStorage.getItem(fontCacheKey);
+    if (cachedFonts) paintFonts(JSON.parse(cachedFonts));
+  } catch {}
   const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
   function route() {
     const params = new URLSearchParams(location.search);
@@ -816,6 +832,16 @@ const ccxBoot = (() => {
     appendOpeningExcerpt,
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
     handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
+    applyFontFamilies(saved, draft) {
+      paintFonts(draft ? { ...saved, ...draft } : saved);
+      const serialized = saved && Object.keys(saved).length ? JSON.stringify(saved) : null;
+      if (serialized === cachedFonts) return;
+      cachedFonts = serialized;
+      try {
+        if (serialized) localStorage.setItem(fontCacheKey, serialized);
+        else localStorage.removeItem(fontCacheKey);
+      } catch {}
+    },
     watchCatalogTitles, setCatalogTitleHover,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {

@@ -1,0 +1,132 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences } = require("./preferences.browser.cjs");
+
+const id = "00000000-0000-4000-8000-000000000001";
+const row = { id, name: "Reading notes", preview: "Read the report", cwd: "/project",
+  updatedAt: 20, status: { type: "idle" }, historyMode: "paginated", canAcceptDirectInput: true };
+const turn = { id: "last", status: "completed", items: [
+  { id: "answer", type: "agentMessage", phase: "final_answer", text: "Read `report.txt` before saving." },
+] };
+
+function host() {
+  const model = mockPreferences();
+  model.replaceOnDisk({ ...model.current, fontFamilies: {}, desktopFontSizes: { prompt: 17 },
+    mobileFontSizes: { reply: 16 }, desktopViewerFontSize: 19, mobileViewerFontSize: 15, copyFormat: "markdown" });
+  const patches = [];
+  const setup = fixture([id], (request) => {
+    const { method, params, peer } = request;
+    const reply = (result) => peer.send(JSON.stringify({ id: request.id, result }));
+    if (method === "web/preferences/update") {
+      patches.push(params);
+      const next = { ...model.current, ...params };
+      for (const key of ["fontFamilies", "desktopFontSizes", "mobileFontSizes"])
+        if (params[key]) {
+          next[key] = { ...model.current[key], ...params[key] };
+          for (const role of Object.keys(next[key])) if (next[key][role] === null) delete next[key][role];
+        }
+      for (const key of ["desktopViewerFontSize", "mobileViewerFontSize"])
+        if (next[key] === null) delete next[key];
+      model.replaceOnDisk(next);
+      return model.handle({ ...request, params: {} });
+    }
+    if (model.handle(request)) return true;
+    if (method === "initialize") {
+      reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
+    } else if (method === "thread/list" && !params.archived) {
+      reply({ data: params.sectionId ? [] : [row], nextCursor: null, readStates: {} });
+    } else if (method === "thread/resume") {
+      reply({ thread: row, initialTurnsPage: { data: [turn], nextCursor: null } });
+    } else return false;
+    return true;
+  });
+  return { model, patches, setup };
+}
+
+const family = (page, selector, expected) =>
+  expect(page.locator(selector).first()).toHaveCSS("font-family", expected);
+
+async function open(page) {
+  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Preferences", exact: true });
+  await editor.locator("#font-families").waitFor();
+  await editor.getByText("Customize by area", { exact: true }).click();
+  return editor;
+}
+
+async function verify(browser) {
+  const service = host();
+  const desktop = await browser.newContext({ viewport: { width: 1100, height: 960 } });
+  const mobile = await browser.newContext({ viewport: { width: 365, height: 800 }, hasTouch: true });
+  try {
+    await Promise.all([service.setup(desktop), service.setup(mobile)]);
+    const tab = await desktop.newPage(), pop = await mobile.newPage();
+    await Promise.all([tab.goto(origin + "/#token=test"), pop.goto(origin + "/?view=session&thread=" + id + "#token=test")]);
+    await family(tab, ".row-title", /Palatino/);
+    await family(pop, '[data-item-id="answer"] code', /monospace/);
+
+    let editor = await open(tab);
+    const choose = (label, value) => editor.getByRole("combobox", { name: label, exact: true }).selectOption(value);
+    await choose("General font", "georgia");
+    await family(tab, ".row-title", /Georgia/);
+    await family(tab, "#catalog", /Georgia/);
+    await family(tab, "#font-families", /Georgia/);
+    await family(tab, ".theme-preview-row code", /monospace/);
+    await choose("Session titles", "palatino");
+    await choose("Session list", "verdana");
+    await choose("Conversation", "inter");
+    await choose("Code", "georgia");
+    await family(tab, ".row-title", /Palatino/);
+    await family(tab, ".row-project", /Verdana/);
+    await family(tab, ".theme-preview-head strong", /Palatino/);
+    await family(tab, ".theme-preview-row:last-child > :last-child", /Inter/);
+    await family(tab, ".theme-preview-row code", /Georgia/);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await family(pop, "#conversation-title", /Palatino/);
+    await family(pop, '[data-item-id="answer"] p', /Inter/);
+    await family(pop, '[data-item-id="answer"] code', /Georgia/);
+    const families = { general: "georgia", title: "palatino", list: "verdana", session: "inter", code: "georgia" };
+    assert.deepEqual(service.patches, [{ fontFamilies: families }]);
+
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const warm = await desktop.newPage();
+    try {
+      await warm.route("**/app.js", async route => { await held; await route.fallback(); });
+      await warm.goto(origin + "/#token=test", { waitUntil: "commit" });
+      await family(warm, "#session-list[data-boot-rows] .row-title", /Palatino/);
+      await family(warm, "#session-list[data-boot-rows] .row-project", /Verdana/);
+    } finally { release(); await warm.close(); }
+
+    editor = await open(tab);
+    const restore = () => editor.getByRole("button", { name: "Restore default fonts" }).click();
+    await restore();
+    await expect(editor.getByRole("combobox", { name: "General font" })).toHaveValue("");
+    await expect(editor.getByRole("combobox", { name: "Desktop font size", exact: true })).toHaveValue("14");
+    await editor.getByRole("button", { name: "Cancel" }).click();
+    await family(tab, "#catalog", /Verdana/);
+    assert.equal(service.patches.length, 1);
+
+    editor = await open(tab);
+    await choose("Theme", "codex");
+    await restore();
+    await editor.getByRole("button", { name: "Save" }).click();
+    await expect(editor).toBeHidden();
+    await family(pop, '[data-item-id="answer"] p', /monospace/);
+    await family(pop, '[data-item-id="answer"] code', /monospace/);
+    assert.deepEqual(service.patches[1], {
+      palette: "codex", fontFamilies: Object.fromEntries(Object.keys(families).map(k => [k, null])),
+      desktopFontSizes: { prompt: null }, mobileFontSizes: { reply: null }, desktopViewerFontSize: null, mobileViewerFontSize: null,
+    });
+    assert.equal(service.model.current.copyFormat, "markdown");
+    assert.equal(await tab.evaluate(() => localStorage.getItem("codex-web-font-families")), null);
+  } finally { await Promise.all([desktop.close(), mobile.close()]); }
+}
+
+if (require.main === module)
+  (async () => {
+    const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+    try { await verify(browser); } finally { await browser.close(); }
+  })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -32,7 +32,11 @@ import {
   createAgentClient,
   ACTIVE_WRITER_NOTICE,
   DEFAULT_HEADER,
+  DEFAULT_VIEWER,
+  FONT_FAMILIES,
+  FONT_FAMILY_ROLES,
   FONT_ROLES,
+  validFontFamilies,
   RECENT_DIRECTORY_LIMIT,
   THREAD_PAGE,
   MIN_FONT_SIZE,
@@ -19727,6 +19731,7 @@ function applyTheme(preferences, draft = appearanceDraft) {
     draft?.sessionColorStyle ?? preferences.sessionColorStyle ?? "marker";
   if (dataset.sessionColorStyle !== sessionColorStyle)
     dataset.sessionColorStyle = sessionColorStyle;
+  ccxBoot.applyFontFamilies(preferences.fontFamilies, draft?.fontFamilies);
   applyTextSizes(preferences, draft);
 }
 let installationName = "";
@@ -20415,6 +20420,25 @@ function openPreferences(initial) {
     "input:not(#duo-layout-device), select, textarea",
   );
   const fontControls = [];
+  const familyGroup = body.querySelector("#font-families");
+  const familyLabels = {
+    general: "General font", title: "Session titles", list: "Session list", session: "Conversation", code: "Code",
+  };
+  const familyNames = {
+    system: "System UI", inter: "Inter", verdana: "Verdana", georgia: "Georgia", palatino: "Palatino", mono: "Monospace",
+  };
+  const familyDefaults = { general: "App default", title: "Automatic", code: "Default monospace" };
+  for (const role of FONT_FAMILY_ROLES) {
+    const label = el("label", "", familyLabels[role]);
+    const select = el("select");
+    select.name = "fontFamilies";
+    select.dataset.fontRole = role;
+    select.add(new Option(familyDefaults[role] ?? "Use general font", ""));
+    for (const family of FONT_FAMILIES) select.add(new Option(familyNames[family], family));
+    label.append(select);
+    familyGroup.querySelector(role === "general" ? ".general-font" : ".font-family-overrides").append(label);
+    fontControls.push(select);
+  }
   const fontRows = body.querySelector(".text-size-options tbody");
   const fontLabels = {
     prompt: "Prompts",
@@ -20545,6 +20569,7 @@ function openPreferences(initial) {
     names.add("resourceMounts");
     for (const [key, value] of Object.entries(initial.draft)) {
       if (!names.has(key)) continue;
+      if (key === "fontFamilies" && !validFontFamilies(value, true)) continue;
       if (
         key === "slackRecipients" &&
         !(Array.isArray(value) && value.every((name) => typeof name === "string"))
@@ -20577,6 +20602,7 @@ function openPreferences(initial) {
             draft: attemptedSave ?? draft,
             unconfirmedSave: Boolean(attemptedSave),
             headerOpen: body.querySelector("#header-preferences")?.open,
+            fontsOpen: familyGroup.querySelector("details").open,
           }
         : null,
     hold: () => {
@@ -20628,6 +20654,7 @@ function openPreferences(initial) {
   }
   identifyEditor();
   if (initial?.headerOpen) headerSettings.open = true;
+  if (initial?.fontsOpen) familyGroup.querySelector("details").open = true;
   let working = "",
     failure = "";
 
@@ -20662,6 +20689,7 @@ function openPreferences(initial) {
     }
     const disabled = !online || !current || Boolean(working || loadError);
     for (const group of fields) group.disabled = disabled;
+    familyGroup.hidden = !current?.fontFamilies;
     for (const control of controls) {
       const key = control.name;
       let saved = current?.[key];
@@ -20673,8 +20701,11 @@ function openPreferences(initial) {
         if (control.value !== text) control.value = text;
         continue;
       }
-      if (saved === draft[key]) delete draft[key];
-      const value = draft[key] ?? saved;
+      if (saved === draft[key] ||
+          (attemptedSave && draft[key] === null && Object.hasOwn(DEFAULT_VIEWER, key) && saved === DEFAULT_VIEWER[key]))
+        delete draft[key];
+      const value = draft[key] === null && key.endsWith("ViewerFontSize")
+        ? DEFAULT_VIEWER[key] : draft[key] ?? saved;
       if (control.type === "radio") control.checked = control.value === value;
       else if (control.type === "checkbox") control.checked = Boolean(value);
       else if (control.type === "text") {
@@ -20693,6 +20724,10 @@ function openPreferences(initial) {
         ? draft[key][role]
         : saved;
       select.value = value ?? "";
+      if (key === "fontFamilies") {
+        const family = value ? `var(--font-${value})` : "";
+        if (select.style.fontFamily !== family) select.style.fontFamily = family;
+      }
     }
     for (const input of headerControls) {
       const { name, value } = input;
@@ -20797,12 +20832,20 @@ function openPreferences(initial) {
       sync();
     }
   }
+  familyGroup.querySelector("#restore-fonts").onclick = () => {
+    attemptedSave = null;
+    for (const select of fontControls)
+      (draft[select.name] ??= {})[select.dataset.fontRole] = null;
+    draft.desktopViewerFontSize = null;
+    draft.mobileViewerFontSize = null;
+    failure = "";
+    sync();
+  };
   body.oninput = ({ target }) => {
     attemptedSave = null;
     if (target.dataset.fontRole) {
-      (draft[target.name] ??= {})[target.dataset.fontRole] = target.value
-        ? Number(target.value)
-        : null;
+      (draft[target.name] ??= {})[target.dataset.fontRole] = target.value && target.name !== "fontFamilies"
+        ? Number(target.value) : target.value || null;
     } else if (target.name === "slackRecipients") {
       draft.slackRecipients = target.value ? target.value.split("\n") : [];
     } else if (target.name === "resourceMounts") {

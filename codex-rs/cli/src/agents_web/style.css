@@ -57,20 +57,45 @@
   --soft-shadow: 0 2px 7px #1f23280b;
   --modal-shadow: 0 8px 48px #1f232829;
   --backdrop: #10151b80;
-  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --font-system: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-inter: Inter, var(--font-system);
+  --font-verdana: Verdana, Geneva, "DejaVu Sans", sans-serif;
+  --font-georgia: Georgia, "Liberation Serif", serif;
+  --font-palatino: "Palatino Linotype", Palatino, "Book Antiqua", P052, Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --mono: var(--general-font-family, var(--font-mono));
   --prompt-font-size: var(--desktop-prompt-font-size);
   --reply-font-size: var(--desktop-reply-font-size);
   --other-font-size: var(--desktop-other-font-size);
-  font-family:
-    Inter,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--general-font-family, var(--font-inter));
   font-size: 16px;
   color: var(--ink);
   background: var(--canvas);
+}
+#catalog, #navigator, #catalog-preview, #archive-preview {
+  --mono: var(--list-font-family, var(--general-font-family, var(--font-mono)));
+  font-family: var(--list-font-family, inherit);
+}
+#conversation, .theme-preview-row {
+  --mono: var(--session-font-family, var(--general-font-family, var(--font-mono)));
+  font-family: var(--session-font-family, inherit);
+}
+:where(code, pre, .diff-edit .diff, .preview-source, .terminal-output-excerpt, #terminal-output-text,
+       .tool[data-item-type="commandExecution"] .tool-title) {
+  --mono: var(--code-font-family, var(--font-mono));
+}
+#terminal-screens {
+  --mono: var(--font-mono);
+}
+#conversation-title, #session-full-title, .side-chat-title, #recent-side-chats button > bdi {
+  font-family: var(--title-font-family, var(--session-font-family, inherit));
+}
+#catalog-preview-title, #archive-preview-name, .finder-session-title, .menu-session-title,
+.catalog-side-chat > bdi {
+  font-family: var(--title-font-family, inherit);
+}
+.theme-preview-head strong {
+  font-family: var(--title-font-family, var(--general-font-family, var(--font-palatino)));
 }
 @media (max-width: 760px) {
   :root {
@@ -1971,7 +1996,7 @@ kbd {
 .row-title {
   text-align: start;
   color: color-mix(in srgb, var(--accent) 55%, var(--ink));
-  font-family: "Palatino Linotype", Palatino, "Book Antiqua", P052, Georgia, serif;
+  font-family: var(--title-font-family, var(--list-font-family, var(--general-font-family, var(--font-palatino))));
   font-size: calc(var(--other-font-size, 14px) + 2px);
   font-weight: 600;
   line-height: 1.25;
@@ -8018,7 +8043,8 @@ dialog h2 {
   color: var(--ink);
 }
 #web-theme,
-#copy-format {
+#copy-format,
+#font-families select {
   width: 100%;
   min-height: 38px;
   padding-inline: 8px;
@@ -8027,6 +8053,18 @@ dialog h2 {
   background: var(--surface);
   color: var(--ink);
   font: inherit;
+}
+#font-families label, #font-families select { min-width: 0; }
+#font-families details { margin-block: 8px; }
+#font-families summary { cursor: pointer; }
+.font-family-overrides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+@media (pointer: coarse) {
+  #font-families :is(select, summary, button) { min-height: 44px; }
 }
 .theme-preview {
   display: grid;
