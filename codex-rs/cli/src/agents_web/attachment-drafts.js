@@ -165,6 +165,7 @@ export class TabAttachmentDrafts {
   #saved = new Set();
   #evicted = new Map();
   #saving = new WeakSet();
+  #restoring = new WeakMap();
   isSaving(file) {
     return this.#saving.has(file);
   }
@@ -196,9 +197,12 @@ export class TabAttachmentDrafts {
     const pending = files.filter(file => file.storedPart && !file.part);
     if (!pending.length) return;
     const fallbacks = pending.map(file => this.#evicted.get(bodyKey(thread, file.id))?.url);
-    let bodies;
-    try { bodies = await this.#file([thread], "read", pending); } catch {}
+    const read = this.#file([thread], "read", pending).catch(() => undefined);
+    for (const file of pending) this.#restoring.set(file, read);
+    const bodies = await read;
     for (const [index, file] of pending.entries()) {
+      this.#restoring.delete(file);
+      if (file.part) continue;
       const part = file.storedPart, key = bodyKey(thread, file.id);
       let bytes = bodies?.get(file.id);
       if (bytes instanceof ArrayBuffer) bytes = new Blob([bytes], { type: "application/octet-stream" });
@@ -222,6 +226,11 @@ export class TabAttachmentDrafts {
   releaseFile(thread, file) {
     const draft = this.#draft(thread);
     if (this.retained(thread, file.id) || (draft?.refs ?? draft)?.some(entry => entry.id === file.id)) return;
+    const read = this.#restoring.get(file);
+    if (read) {
+      void read.then(() => this.releaseFile(thread, file));
+      return;
+    }
     this.#saved.delete(file.id);
     this.#evicted.delete(bodyKey(thread, file.id));
     try { sessionStorage.removeItem(this.scope + bodyKey(thread, file.id)); } catch {}

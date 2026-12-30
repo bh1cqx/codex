@@ -660,7 +660,10 @@ async function draftFileRetention(browser) {
         written.onabort = () => reject(written.error);
       });
       const ready = new Promise(resolve => { legacyRestored = resolve; });
-      const [legacyFile] = new TabAttachmentDrafts(legacyRestored, "owner-a:").get("thread-a");
+      const reopening = new TabAttachmentDrafts(legacyRestored, "owner-a:");
+      const [legacyFile] = reopening.get("thread-a");
+      reopening.set("thread-a", []);
+      reopening.set("thread-a", [legacyFile]);
       await ready;
       const legacy = [...new Uint8Array(await legacyFile.part.blob.arrayBuffer())];
       async function copy(scope, thread) {
@@ -671,6 +674,7 @@ async function draftFileRetention(browser) {
         await changed;
         return Boolean(file.missingInput);
       }
+      const missingAfterUndo = await copy("owner-a:", "thread-a");
       const otherAccount = await copy("owner-b:", "thread-a"), otherSession = await copy("owner-a:", "thread-b");
       const tx = db.transaction("files", "readwrite"), store = tx.objectStore("files");
       for (let n = 0; n < 63; n++)
@@ -686,12 +690,12 @@ async function draftFileRetention(browser) {
       const count = db.transaction("files").objectStore("files").count();
       const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
       db.close();
-      return { writes, legacy, otherAccount, otherSession, filled, size };
+      return { writes, legacy, missingAfterUndo, otherAccount, otherSession, filled, size };
     });
     const { writes, ...retained } = result;
     assert(writes.length === 1 || writes.length === 2);
     assert.deepEqual(writes, ["blob", "buffer"].slice(0, writes.length));
-    assert.deepEqual(retained, { legacy: [0, 255], otherAccount: true, otherSession: true, filled: true, size: 64 });
+    assert.deepEqual(retained, { legacy: [0, 255], missingAfterUndo: false, otherAccount: true, otherSession: true, filled: true, size: 64 });
   } finally { await page.close(); }
 }
 async function readAttachmentReferences(browser) {
