@@ -2923,7 +2923,6 @@ fn current_worktree_requires_a_selected_session_and_native_command_identity() ->
 fn current_worktree_checks_saved_commands_when_the_opening_page_has_older_turns()
 -> anyhow::Result<()> {
     use current_worktree::Lookup;
-    let mut tab = BrowserTab::default();
     let send = |tab: &mut BrowserTab, method: &str| {
         client_message(
             &json!({"id":5,"method":method,"params":{"threadId":"owner"}}).to_string(),
@@ -2937,17 +2936,22 @@ fn current_worktree_checks_saved_commands_when_the_opening_page_has_older_turns(
         (None, false),
         (Some("earlier"), true),
     ] {
+        let mut tab = BrowserTab::default();
         send(&mut tab, "thread/resume")?;
         forward_daemon(&json!({"id":5,"result":{
             "thread":{"id":"owner","cwd":"/project","canAcceptDirectInput":true,"ephemeral":ephemeral,"historyMode":"paginated"},
             "initialTurnsPage":{"data":[{"id":"recent","items":[]}],"nextCursor":cursor}
         }}).to_string(), &mut tab);
+        if ephemeral {
+            assert!(send(&mut tab, "web/worktree/current").is_err());
+            continue;
+        }
         let Some(BrowserRequest::Worktree(_, _, WorktreeRead::Current(lookup, _))) =
             send(&mut tab, "web/worktree/current")?
         else {
             bail!("missing worktree lookup")
         };
-        if cursor.is_some() && !ephemeral {
+        if cursor.is_some() {
             assert!(matches!(lookup, Lookup::Recent));
         } else {
             assert!(matches!(lookup, Lookup::Session));
