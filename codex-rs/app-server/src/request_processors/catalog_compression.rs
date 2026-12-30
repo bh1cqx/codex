@@ -110,13 +110,12 @@ async fn encode(
     page: ThreadListResponse,
 ) -> Result<ThreadListCompressedResponse, JSONRPCErrorError> {
     let preview_bytes: usize = page.data.iter().map(|row| row.preview.len()).sum();
-    // A full catalog page with short previews mostly repeats thread metadata.
-    let metadata_page = page.data.len() >= 25 && preview_bytes < page.data.len() * 1024;
-    if !metadata_page && preview_bytes < 32 * 1024 {
+    if page.data.len() <= 1 && preview_bytes < 32 * 1024 {
         return Ok(ThreadListCompressedResponse::Page(page));
     }
     tokio::task::spawn_blocking(move || {
-        let worth_encoding = metadata_page
+        // Rows with short previews mostly repeat catalog metadata.
+        let worth_encoding = preview_bytes < page.data.len() * 1024
             || page.data.iter().any(|row| {
                 let preview = row.preview.as_bytes();
                 let sample = &preview[..preview.len().min(2048)];
@@ -190,33 +189,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_pages_with_short_previews_compress_losslessly() {
+    async fn multiple_rows_compress_losslessly_even_on_short_pages() {
         let mut page = page();
         assert!(matches!(
             encode(page.clone()).await.unwrap(),
             ThreadListCompressedResponse::Page(_)
         ));
-        page.data.resize(25, page.data[0].clone());
-        for (index, thread) in page.data.iter_mut().enumerate() {
-            thread.id = index.to_string();
+        for (rows, preview) in [
+            (2, "Short note".to_owned()),
+            (2, "Read the notes. ".repeat(200)),
+            (25, "Short note".to_owned()),
+        ] {
+            page.data.resize(rows, page.data[0].clone());
+            for (index, row) in page.data.iter_mut().enumerate() {
+                row.id = index.to_string();
+            }
+            page.data[1].preview = preview;
+            let ThreadListCompressedResponse::Gzip {
+                decoded_bytes,
+                web_catalog_gzip,
+            } = encode(page.clone()).await.unwrap()
+            else {
+                panic!("expected a compressed catalog");
+            };
+            let compressed = STANDARD.decode(web_catalog_gzip).unwrap();
+            let mut restored = Vec::new();
+            GzDecoder::new(&compressed[..])
+                .read_to_end(&mut restored)
+                .unwrap();
+            assert_eq!(restored.len(), decoded_bytes as usize);
+            assert_eq!(
+                serde_json::from_slice::<ThreadListResponse>(&restored).unwrap(),
+                page
+            );
         }
-        let ThreadListCompressedResponse::Gzip {
-            decoded_bytes,
-            web_catalog_gzip,
-        } = encode(page.clone()).await.unwrap()
-        else {
-            panic!("expected a compressed catalog");
-        };
-        let compressed = STANDARD.decode(web_catalog_gzip).unwrap();
-        let mut restored = Vec::new();
-        GzDecoder::new(&compressed[..])
-            .read_to_end(&mut restored)
-            .unwrap();
-        assert_eq!(restored.len(), decoded_bytes as usize);
-        assert_eq!(
-            serde_json::from_slice::<ThreadListResponse>(&restored).unwrap(),
-            page
-        );
     }
 
     #[test]
