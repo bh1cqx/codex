@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 
 use crate::RemoteAppServerEndpoint;
+use crate::SavedSessionTarget;
 use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
@@ -50,8 +51,8 @@ impl Page {
 }
 
 /// Returns the local execution directory and the last command cwd in the newest eight turns.
-pub async fn session_worktree_directories(
-    target: &str,
+pub async fn session_worktree_directories<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
     ensure!(

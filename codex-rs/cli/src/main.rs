@@ -1213,7 +1213,7 @@ async fn dispatch_cli(
         Some(Subcommand::Turns(options)) => Some(("turns", &options.session.remote)),
         Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
-        Some(Subcommand::Worktree(cmd)) => Some(("worktree", &cmd.session.remote)),
+        Some(Subcommand::Worktree(cmd)) => Some(("worktree", &cmd.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
         _ => None,
@@ -1816,12 +1816,8 @@ async fn dispatch_cli(
             sessions_cmd::run(cmd.list, options).await?;
         }
         Some(Subcommand::Worktree(cmd)) => {
-            let options = session_options(
-                cmd.session.remote,
-                cmd.session.config_overrides,
-                interactive,
-            )?;
-            worktree_cmd::run(&cmd.session.target, cmd.json, options).await?;
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            worktree_cmd::run(cmd.target, cmd.json, options).await?;
         }
         Some(Subcommand::Turns(cmd)) => {
             let options = session_options(
@@ -2593,7 +2589,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
-        Some(Subcommand::Worktree(command)) => command.session.config_overrides.shared.worktree,
+        Some(Subcommand::Worktree(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Turns(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Find(command)) => command.session.config_overrides.shared.worktree,
         _ => false,

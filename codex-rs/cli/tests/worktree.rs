@@ -23,7 +23,7 @@ fn worktree_uses_a_thread_uuid_when_the_session_is_omitted() -> anyhow::Result<(
     let home = tempfile::tempdir()?;
     let target = codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
     for (id, code, message) in [
-        ("not-a-uuid", 2, "<SESSION>"),
+        ("not-a-uuid", 2, "<SESSION|--from-link <URL>>"),
         (
             "123e4567-e89b-12d3-a456-426614174000",
             1,
