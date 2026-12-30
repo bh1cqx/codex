@@ -8139,10 +8139,12 @@ function catalogEntries(
         section;
       const expanded = !showHeadings || !collapsed.has(key) ||
         Boolean(revealedDecision && rows.some((row) => row.key === revealedDecision.id));
-      const entries = rows.map((row) => {
-        if (expanded) preferredPreviews?.add(row.key);
-        return { ...row, update: (node) => row.update(node, expanded) };
-      });
+      if (expanded && preferredPreviews) {
+        for (const row of rows) preferredPreviews.add(row.key);
+      }
+      const entries = expanded ? rows : rows.map((row) => ({
+        ...row, update: (node) => row.update(node, false),
+      }));
       if (!showHeadings) return entries;
       const directory = key.startsWith("directory/");
       const branch = key.startsWith("branch/");
