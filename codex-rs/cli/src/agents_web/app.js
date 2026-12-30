@@ -6636,7 +6636,7 @@ function reconcile(container, entries, detachedRows) {
       }
   }
   const catalog = container.id === "session-list";
-  let batchAppend = catalog || container.id === "queued-list" ||
+  let batchAppend = catalog || container.id === "queued-list" || container.id === "side-chat-list" ||
     (container.id === "messages" && !container.firstElementChild);
   let next = container.firstElementChild;
   const prefixEnd = container.id === "messages" ? next : null;

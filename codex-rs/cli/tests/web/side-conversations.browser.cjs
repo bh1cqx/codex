@@ -839,7 +839,7 @@ async function filterSideChats(browser, phone) {
     viewport: { width: phone ? 320 : 1320, height: 770 }, hasTouch: phone, isMobile: phone,
   });
   const page = await context.newPage();
-  const roster = Array.from({ length: 9 }, (_, i) => ({
+  const roster = Array.from({ length: 64 }, (_, i) => ({
     id: `00000000-0000-4000-9000-${String(i + 10).padStart(12, "0")}`,
     name: i === 6 ? null : i < 2 ? "Review notes" : `Report ${i}`,
     ...(i === 6 && {status: { type: "active", activeFlags: [] }}),
@@ -918,6 +918,20 @@ async function filterSideChats(browser, phone) {
     await search.fill("other parent only");
     await page.getByText("No matching side chats.", { exact: true }).waitFor();
     assert(await page.locator("#new-side").isEnabled());
+    const insertions = await search.evaluate(field => new Promise(resolve => {
+      const observer = new MutationObserver(records => {
+        observer.disconnect();
+        resolve(records.map(record => record.addedNodes.length));
+      });
+      observer.observe(document.getElementById("side-chat-list"), { childList: true });
+      field.value = "";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }));
+    assert.deepEqual(insertions, [roster.length + 1]);
+    await list.locator(".side-more").nth(-2).press("Tab");
+    const lastChat = list.locator("[data-side-id]").last();
+    await expect(lastChat).toBeFocused();
+    await expect(lastChat).toBeInViewport();
     await search.fill("deductions");
     assert.equal(await list.locator("[data-side-id]").count(), 1);
     await list.getByRole("button", { name: "Check outstanding deductions. Active", exact: true }).waitFor();

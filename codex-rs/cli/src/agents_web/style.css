@@ -2873,6 +2873,12 @@ kbd {
   align-items: center;
   gap: 4px;
 }
+@media screen {
+  #side-chat-list > li:nth-child(n + 26) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 30px;
+  }
+}
 #side-chat-list [data-side-id] {
   min-width: 0;
   flex: 1;
@@ -2918,6 +2924,9 @@ kbd {
   }
 }
 @media (pointer: coarse) {
+  #side-chat-list > li:nth-child(n + 26) {
+    contain-intrinsic-block-size: auto 44px;
+  }
   #return-main,
   #side-conversations,
   #recent-side-chats button,
