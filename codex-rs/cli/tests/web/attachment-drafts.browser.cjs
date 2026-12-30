@@ -767,6 +767,67 @@ async function readAttachmentReferences(browser) {
     await page.close();
   }
 }
+async function saveTextUnderQuota(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture([])(page);
+    await page.route(origin + "/draft-test", route => route.fulfill({ contentType: "text/html", body: "" }));
+    await page.goto(origin + "/draft-test");
+    const result = await page.evaluate(async () => {
+      const { TabAttachmentDrafts } = await import("/attachment-drafts.js");
+      const ref = (id, body) => ({ id, name: id, part: { type: "file", name: id }, body });
+      const key = id => "codex-attachment-body:other:" + id;
+      const data = "data:application/octet-stream;base64,AP8=";
+      let changed;
+      const saved = new Promise(resolve => { changed = resolve; });
+      const initial = new TabAttachmentDrafts(() => changed());
+      initial.set("other", [{ id: "indexed", name: "indexed", size: 0,
+        part: { type: "file", name: "indexed", blob: new Blob(["indexed bytes"]) } }]);
+      await saved;
+      sessionStorage.setItem("codex-attachments:other", JSON.stringify([
+        ref("indexed", "indexed"), ref("small", true), ref("fallback", "indexed"),
+      ]));
+      for (const id of ["small", "fallback"]) sessionStorage.setItem(key(id), data);
+      const get = IDBObjectStore.prototype.get, put = Storage.prototype.setItem, reads = [];
+      IDBObjectStore.prototype.get = function (id) { reads.push(id.at(-1)); return get.call(this, id); };
+      Storage.prototype.setItem = function (id, value) {
+        if (id === "caption" && ["small", "fallback"].some(file => this.getItem(key(file))))
+          throw new DOMException("Full", "QuotaExceededError");
+        return put.call(this, id, value);
+      };
+      let retained = true;
+      const drafts = new TabAttachmentDrafts(() => changed(), "", (_, id) => retained && id === "fallback");
+      const wrote = drafts.saveValue("caption", "Remember this");
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const quotaReads = reads.slice(), held = [...drafts.volatileFiles()].map(({ file }) => file.id);
+      let files;
+      const restored = new Promise(resolve => { changed = () => {
+        if (files?.every(file => file.part || file.missingInput)) resolve();
+      }; });
+      files = drafts.get("other");
+      drafts.set("other", files.filter(file => file.id !== "fallback"));
+      const queued = { id: "fallback", storedPart: { type: "file", name: "fallback" } };
+      await drafts.restoreFile("other", queued);
+      changed();
+      await restored;
+      const contents = [await files[0].part.blob.text(), files[1].part.url, files[2].part.url];
+      drafts.flushEvicted();
+      const flushed = ["small", "fallback"].every(id => sessionStorage.getItem(key(id)) === data);
+      retained = false;
+      drafts.releaseFile("other", queued);
+      return { wrote, quotaReads, held, contents, data, reads, flushed, queued: queued.part.url,
+        released: !sessionStorage.getItem(key("fallback")), volatile: drafts.hasVolatileFiles() };
+    });
+    assert(result.wrote && result.flushed && result.released && !result.volatile);
+    assert.deepEqual(result.quotaReads, []);
+    assert.deepEqual(result.held, ["small", "fallback"]);
+    assert.deepEqual(result.contents, ["indexed bytes", result.data, result.data]);
+    assert.deepEqual(result.reads, ["indexed", "fallback", "fallback"]);
+    assert.equal(result.queued, result.data);
+  } finally {
+    await page.close();
+  }
+}
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
@@ -777,6 +838,7 @@ async function readAttachmentReferences(browser) {
     await largeDraftFiles(browser);
     await verifyFileUploads(browser);
     await readAttachmentReferences(browser);
+    await saveTextUnderQuota(browser);
     for (const mobile of [false, true]) await run(browser, mobile);
   } finally {
     await browser.close();

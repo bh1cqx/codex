@@ -1,7 +1,8 @@
 export const inlineImage = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i;
 
 const prefix = "codex-attachments:";
-const bodyKey = (thread, id) => `codex-attachment-body:${thread}:${id}`;
+const bodyPrefix = "codex-attachment-body:";
+const bodyKey = (thread, id) => `${bodyPrefix}${thread}:${id}`;
 const empty = [];
 
 export function fileDataUrl(blob) {
@@ -122,6 +123,14 @@ function bodyOf(file) {
   return typeof url === "string" && url.startsWith("data:") ? url : null;
 }
 
+function restoredPart({ id, name }, part) {
+  return {
+    id, name, part,
+    url: part.type === "image" && inlineImage.test(part.url) ? part.url : undefined,
+    size: part.type === "file" ? 0 : part.url?.length ?? 0,
+  };
+}
+
 function reference(file) {
   const part = file.part ?? file.missingInput ?? { type: "image" };
   if (file.storedPart) return { id: file.id, name: file.name, part: file.storedPart, body: "indexed" };
@@ -181,25 +190,32 @@ export class TabAttachmentDrafts {
   }
   async restoreFile(thread, file) {
     const part = file.storedPart;
+    const key = bodyKey(thread, file.id);
+    const fallback = this.#evicted.get(key)?.url;
     let bytes;
     try { bytes = await this.#file(thread, file.id, "read"); } catch {}
     if (bytes instanceof ArrayBuffer) bytes = new Blob([bytes], { type: "application/octet-stream" });
     if (bytes instanceof Blob) {
       file.part = { ...part, blob: bytes };
+      this.#evicted.delete(key);
+      this.#saved.add(file.id);
     } else {
-      let url;
-      try { url = sessionStorage.getItem(this.scope + bodyKey(thread, file.id)); } catch {}
+      let stored;
+      try { stored = sessionStorage.getItem(this.scope + key); } catch {}
+      const url = stored ?? fallback;
       if (url?.startsWith("data:application/octet-stream;base64,")) {
         file.part = { ...part, url };
         delete file.storedPart;
+        if (stored) this.#saved.add(file.id);
       } else file.missingInput = part;
     }
-    if (file.part) this.#saved.add(file.id);
     this.onEvict();
   }
   releaseFile(thread, file) {
-    if (this.retained(thread, file.id) || this.get(thread).some(entry => entry.id === file.id)) return;
+    const draft = this.#draft(thread);
+    if (this.retained(thread, file.id) || (draft?.refs ?? draft)?.some(entry => entry.id === file.id)) return;
     this.#saved.delete(file.id);
+    this.#evicted.delete(bodyKey(thread, file.id));
     try { sessionStorage.removeItem(this.scope + bodyKey(thread, file.id)); } catch {}
     void this.#file(thread, file.id, "remove").catch(() => {});
   }
@@ -239,10 +255,12 @@ export class TabAttachmentDrafts {
     return !this.#saved.has(file.id);
   }
   *volatileFiles() {
+    for (const { thread, file } of this.#evicted.values()) yield { thread, file };
     for (const [thread, files] of this.#threads) {
       if (!Array.isArray(files)) continue;
       for (const file of files) {
-        if (!file.missingInput && this.isVolatile(file)) yield { thread, file };
+        if (!file.missingInput && this.isVolatile(file) && !this.#evicted.has(bodyKey(thread, file.id)))
+          yield { thread, file };
       }
     }
   }
@@ -252,16 +270,21 @@ export class TabAttachmentDrafts {
   get(thread) {
     const draft = this.#draft(thread);
     if (!draft?.refs) return draft ?? empty;
-    const files = draft.refs.map(({ id, name, part, body }) => {
+    const files = draft.refs.map(ref => {
+      const { id, name, body } = ref;
+      let part = ref.part;
       if (body === "indexed") {
         const pending = { id, name, size: 0, storedPart: part };
-        queueMicrotask(() => this.restoreFile(thread, pending));
+        void this.restoreFile(thread, pending);
         return pending;
       }
       if (body) {
+        const key = bodyKey(thread, id);
+        const evicted = this.#evicted.get(key);
+        if (evicted) return evicted.file;
         let url;
         try {
-          url = sessionStorage.getItem(this.scope + bodyKey(thread, id));
+          url = sessionStorage.getItem(this.scope + key);
         } catch {
           // The filename remains usable if storage access changes.
         }
@@ -270,16 +293,7 @@ export class TabAttachmentDrafts {
         part = { ...part, url };
       }
       this.#saved.add(id);
-      return {
-        id,
-        name,
-        part,
-        url:
-          part.type === "image" && inlineImage.test(part.url)
-            ? part.url
-            : undefined,
-        size: part.type === "file" ? 0 : part.url?.length ?? 0,
-      };
+      return restoredPart(ref, part);
     });
     this.#threads.set(thread, files);
     return files;
@@ -288,12 +302,28 @@ export class TabAttachmentDrafts {
   saveValue(key, value) {
     try {
       if (fits(key, value)) return true;
+      if (!this.#threads.size) return false;
+      const bodies = new Set(Object.keys(sessionStorage).filter(k => k.startsWith(this.scope + bodyPrefix)));
+      if (!bodies.size) return false;
       for (const thread of this.#threads.keys()) {
-        for (const file of this.get(thread)) {
-          if (!bodyOf(file) || !this.#saved.has(file.id)) continue;
-          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+        const draft = this.#draft(thread);
+        for (let file of draft?.refs ?? draft ?? empty) {
+          const body = bodyKey(thread, file.id);
+          if (!bodies.has(this.scope + body)) continue;
+          let url;
+          if (draft.refs) {
+            if (!file.body) continue;
+          } else {
+            if (!this.#saved.has(file.id)) continue;
+            url = bodyOf(file);
+            if (!url && !file.part?.blob) continue;
+          }
+          try { url ||= sessionStorage.getItem(this.scope + body); } catch { continue; }
+          if (!url?.startsWith(file.body === "indexed" ? "data:application/octet-stream;base64," : "data:")) continue;
+          if (draft.refs) file = restoredPart(file, { ...file.part, url });
+          sessionStorage.removeItem(this.scope + body);
           this.#saved.delete(file.id);
-          this.#evicted.set(file, thread);
+          this.#evicted.set(body, { thread, file, url });
           this.onEvict();
           if (fits(key, value)) return true;
         }
@@ -305,11 +335,11 @@ export class TabAttachmentDrafts {
   }
   // Retry displaced bodies when leaving the page, outside the typing path.
   flushEvicted() {
-    for (const [file, thread] of this.#evicted) {
+    for (const [key, { file, url }] of this.#evicted) {
       try {
-        sessionStorage.setItem(this.scope + bodyKey(thread, file.id), bodyOf(file));
+        sessionStorage.setItem(this.scope + key, url);
         this.#saved.add(file.id);
-        this.#evicted.delete(file);
+        this.#evicted.delete(key);
         this.onEvict();
       } catch {
         // The saved name will let the user reattach the file.
@@ -327,10 +357,12 @@ export class TabAttachmentDrafts {
     try {
       for (const file of old) {
         if (keep.has(file.id)) continue;
-        this.#evicted.delete(file);
-        this.#saved.delete(file.id);
         if (file.part?.blob || file.storedPart) this.releaseFile(thread, file);
-        else sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+        else {
+          this.#evicted.delete(bodyKey(thread, file.id));
+          this.#saved.delete(file.id);
+          sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
+        }
       }
       if (!files.length) {
         sessionStorage.removeItem(key);
@@ -341,7 +373,7 @@ export class TabAttachmentDrafts {
         for (const file of files) {
           sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
           this.#saved.delete(file.id);
-          this.#evicted.delete(file);
+          this.#evicted.delete(bodyKey(thread, file.id));
         }
         return;
       }
