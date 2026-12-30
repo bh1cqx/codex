@@ -1,0 +1,262 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io;
+use std::ops::ControlFlow;
+
+use super::SavedTurnFilter;
+use super::open_saved_turns;
+use super::read_turn_headers;
+use super::read_turn_ids;
+use crate::SessionArchiveCommandOptions;
+use crate::app_server_session::AppServerSession;
+use crate::session_list_command::compact_method_unavailable;
+use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::Thread;
+use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadListAttachedParentFilter;
+use codex_app_server_protocol::ThreadSavedMembershipParams;
+use codex_app_server_protocol::ThreadSavedMembershipResponse;
+use codex_app_server_protocol::ThreadSourceKind;
+use codex_protocol::ThreadId;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
+use serde::de::IgnoredAny;
+
+/// Visit matching turn IDs with their main session and optional saved side chat.
+pub async fn visit_filtered_saved_turn_targets(
+    target: &str,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(ThreadId, Option<ThreadId>, &str) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
+    if filter.started.is_empty() || limit == Some(0) {
+        return Ok(());
+    }
+    let (mut server, thread) = open_saved_turns(target, options).await?;
+    let owner = ThreadId::from_string(&thread.id).wrap_err("Invalid saved session ID.")?;
+    let (main, side) = if let Some(parent) = &thread.attached_to_thread_id {
+        let main = ThreadId::from_string(parent).wrap_err("Invalid side-chat parent ID.")?;
+        ensure!(main != owner, "The saved side chat is its own parent.");
+        (main, Some(owner))
+    } else {
+        ensure!(
+            !matches!(&thread.thread_source, Some(codex_app_server_protocol::ThreadSource::Feature(feature)) if feature == codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT),
+            "The app server did not report the saved side chat’s parent."
+        );
+        (owner, None)
+    };
+    check_active_link_target(&mut server, main, side).await?;
+    if thread.history_mode == ThreadHistoryMode::Legacy {
+        let selected = read_legacy_link_ids(&mut server, &thread, direction, filter, limit).await?;
+        for id in selected {
+            if visit(main, side, &id)?.is_break() {
+                break;
+            }
+        }
+    } else {
+        read_turn_ids(&mut server, &thread, direction, filter, limit, |id| {
+            visit(main, side, id)
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn read_legacy_link_ids(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+) -> Result<Vec<String>> {
+    let mut repeated = HashMap::new();
+    let mut selected = Vec::new();
+    read_turn_headers::<IgnoredAny>(
+        server,
+        thread,
+        direction,
+        SavedTurnFilter::default(),
+        None,
+        |row, _| {
+            if selected.len() < limit.unwrap_or(usize::MAX)
+                && filter.matches(&row.status, row.started_at, row.duration_ms)
+            {
+                selected.push(row.id.clone());
+            }
+            repeated
+                .entry(row.id)
+                .and_modify(|again| *again = true)
+                .or_insert(false);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    ensure!(
+        !selected.iter().any(|id| repeated[id]),
+        "A matching turn ID belongs to multiple attempts. Use ccx turns --export N to select an attempt by position."
+    );
+    Ok(selected)
+}
+
+async fn check_active_link_target(
+    server: &mut AppServerSession,
+    main: ThreadId,
+    side: Option<ThreadId>,
+) -> Result<()> {
+    let request = ClientRequest::ThreadSavedMembership {
+        request_id: server.next_request_id(),
+        params: ThreadSavedMembershipParams {
+            thread_id: main.to_string(),
+            include_side_workspace: None,
+            include_latest_reply: None,
+        },
+    };
+    let membership = server
+        .request_handle()
+        .request_typed::<ThreadSavedMembershipResponse>(request)
+        .await;
+    let visible = match membership {
+        Ok(reply) => reply.visible,
+        Err(error) if compact_method_unavailable(&error) => {
+            ensure!(
+                server.uses_embedded_app_server()
+                    || server
+                        .server_version()
+                        .and_then(|version| semver::Version::parse(version).ok())
+                        .is_some_and(|version| version >= semver::Version::new(0, 170, 0)),
+                "This daemon cannot verify the saved session’s account for a web link."
+            );
+            active_link_row(server, main, None).await?
+        }
+        Err(error) => {
+            return Err(error).wrap_err("Could not check the saved session's catalog membership.");
+        }
+    };
+    ensure!(
+        visible,
+        "The session must be in the active Command Center catalog. Restore an archived session before printing links."
+    );
+    if let Some(child) = side {
+        ensure!(
+            active_link_row(server, child, Some(main)).await?,
+            "The side chat must be in the active Command Center catalog. Restore an archived side chat before printing links."
+        );
+    }
+    Ok(())
+}
+
+async fn active_link_row(
+    server: &mut AppServerSession,
+    owner: ThreadId,
+    parent: Option<ThreadId>,
+) -> Result<bool> {
+    let owner = owner.to_string();
+    let parent = parent.map(|id| id.to_string());
+    let mut query = crate::latest_session_lookup_params(
+        Some(Vec::new()),
+        None,
+        true,
+        crate::LatestSessionLookupMode::StateDbOnly,
+    );
+    query.included_thread_ids = Some(vec![owner.clone()]);
+    query.attached_to_thread_id = parent.clone().map(ThreadListAttachedParentFilter::One);
+    if parent.is_some() {
+        query.source_kinds = None;
+    } else {
+        query
+            .source_kinds
+            .get_or_insert_with(Vec::new)
+            .extend([ThreadSourceKind::SubAgent, ThreadSourceKind::Unknown]);
+    }
+    query.limit = Some(100);
+    let mut cursors = HashSet::new();
+    loop {
+        let page = server.thread_list_exact(query.clone()).await?;
+        if page
+            .data
+            .iter()
+            .any(|row| !row.ephemeral && row.id == owner && row.attached_to_thread_id == parent)
+        {
+            return Ok(true);
+        }
+        if let Some(cursor) = page.next_cursor {
+            ensure!(
+                !cursor.is_empty() && cursors.insert(cursor.clone()),
+                "The server returned an invalid or repeated session cursor."
+            );
+            query.cursor = Some(cursor);
+        } else if query.source_kinds.take().is_some() {
+            // Custom interactive sessions use the default source query.
+            query.cursor = None;
+            cursors.clear();
+        } else {
+            return Ok(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_server_session::ThreadParamsMode;
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::TurnStatus;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn legacy_links_check_for_reused_ids_outside_the_requested_filter_and_limit() -> Result<()>
+    {
+        let id = ThreadId::new();
+        let thread = serde_json::from_value(json!({
+            "id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
+            "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/project",
+            "cliVersion":"test","source":"cli","historyMode":"legacy","turns":[]
+        }))?;
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            for last in ["other", "chosen"] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                    panic!("expected header page")
+                };
+                assert!(params.error_filter.is_none());
+                request
+                    .response
+                    .send(Ok(Ok(json!({"data":[
+                    {"id":"chosen","status":"failed","items":[]},
+                    {"id":last,"status":"completed","items":[]}
+                ],"nextCursor":null}))))
+                    .unwrap();
+            }
+        });
+        let filter = SavedTurnFilter {
+            statuses: &[TurnStatus::Failed],
+            ..Default::default()
+        };
+        let valid =
+            read_legacy_link_ids(&mut server, &thread, SortDirection::Desc, filter, Some(1))
+                .await?;
+        assert_eq!(valid, ["chosen"]);
+        let error =
+            read_legacy_link_ids(&mut server, &thread, SortDirection::Desc, filter, Some(1))
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("multiple attempts"));
+        replies.await?;
+        Ok(())
+    }
+}

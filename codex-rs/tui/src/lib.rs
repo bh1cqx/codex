@@ -133,6 +133,7 @@ pub use session_turn_command::SavedTurnStatusCount;
 pub use session_turn_command::count_filtered_saved_turns;
 pub use session_turn_command::count_saved_turns_by_status;
 pub use session_turn_command::visit_filtered_saved_turn_ids;
+pub use session_turn_command::visit_filtered_saved_turn_targets;
 pub use session_turn_command::visit_filtered_saved_turns;
 pub use session_turn_command::visit_saved_turns;
 pub use session_turn_command::visit_saved_turns_with_errors;

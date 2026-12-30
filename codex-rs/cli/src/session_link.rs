@@ -49,16 +49,62 @@ pub(super) fn from_url(text: &str) -> anyhow::Result<SessionLink> {
     parse(text).ok_or_else(|| anyhow::anyhow!("Expected a copied CCX session or turn link."))
 }
 
-fn parse(text: &str) -> Option<SessionLink> {
+fn web_url(text: &str) -> Option<Url> {
     let (scheme, _) = text.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || text.contains(['#', '\\'])
+        || text.contains('\\')
         || text.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return None;
     }
     let url = Url::parse(text).ok()?;
-    if !url.username().is_empty() || url.password().is_some() {
+    (url.has_host() && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
+pub(super) fn page_address(text: &str) -> anyhow::Result<Url> {
+    let mut url = web_url(text).ok_or_else(|| {
+        anyhow::anyhow!("Expected an absolute HTTP or HTTPS page address without credentials.")
+    })?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+fn empty_turn_id(id: &str) -> bool {
+    id.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .is_empty()
+}
+
+pub(super) fn turn_url(
+    page: &Url,
+    main: ThreadId,
+    side: Option<ThreadId>,
+    turn: &str,
+) -> std::io::Result<Url> {
+    if turn.chars().take(513).count() > 512
+        || turn.chars().any(char::is_control)
+        || empty_turn_id(turn)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "This saved turn ID cannot be opened in the Command Center.",
+        ));
+    }
+    let mut url = page.clone();
+    {
+        let mut params = url.query_pairs_mut();
+        params.append_pair("thread", &main.to_string());
+        if let Some(side) = side {
+            params.append_pair("side", &side.to_string());
+        }
+        params.append_pair("focusTurn", turn);
+    }
+    Ok(url)
+}
+
+fn parse(text: &str) -> Option<SessionLink> {
+    let url = web_url(text)?;
+    if url.fragment().is_some() {
         return None;
     }
     let (mut main, mut side, mut turn) = (None, None, None);
@@ -73,12 +119,7 @@ fn parse(text: &str) -> Option<SessionLink> {
         }
     }
     let main = main?;
-    if side == Some(main)
-        || turn.as_deref().is_some_and(|id| {
-            id.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                .is_empty()
-        })
-    {
+    if side == Some(main) || turn.as_deref().is_some_and(empty_turn_id) {
         return None;
     }
     Some(SessionLink { main, side, turn })
@@ -90,6 +131,37 @@ mod tests {
 
     const MAIN: &str = "00000000-0000-4000-8000-000000000001";
     const SIDE: &str = "00000000-0000-4000-8000-000000000002";
+
+    #[test]
+    fn generated_turn_urls_round_trip_without_page_state() {
+        let page =
+            page_address("https://ccx.example:8443/console/?thread=old&token=sample#token=sample")
+                .unwrap();
+        let main = session_id(MAIN).unwrap();
+        let turn = "turn 04/notes?tag=one&next#read+λ";
+        for side in [None, session_id(SIDE)] {
+            let url = turn_url(&page, main, side, turn).unwrap();
+            assert_eq!(url.path(), "/console/");
+            assert_eq!(url.port(), Some(8443));
+            assert!(!url.as_str().contains("sample"));
+            let link = from_url(url.as_str()).unwrap();
+            assert_eq!(
+                (link.main, link.side, link.turn.as_deref()),
+                (main, side, Some(turn))
+            );
+        }
+        assert!(turn_url(&page, main, None, "\u{feff} ").is_err());
+        assert!(turn_url(&page, main, None, "line\nbreak").is_err());
+        assert!(turn_url(&page, main, None, &"🜁".repeat(512)).is_ok());
+        assert!(turn_url(&page, main, None, &"🜁".repeat(513)).is_err());
+        for invalid in [
+            "/console",
+            "file:///console",
+            "https://name:secret@ccx.example/",
+        ] {
+            assert!(page_address(invalid).is_err());
+        }
+    }
 
     #[test]
     fn parses_copied_turn_links_and_preserves_opaque_ids() {

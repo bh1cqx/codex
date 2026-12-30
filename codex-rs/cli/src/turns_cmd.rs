@@ -7,6 +7,7 @@ use crate::history_output::JsonRows;
 use crate::history_output::finish_output;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
+use crate::session_link;
 use crate::sessions_cmd::TimeBound;
 use crate::sessions_cmd::current_session_default;
 use crate::sessions_cmd::parse_duration;
@@ -86,6 +87,10 @@ pub(super) struct ListOptions {
     /// Output only saved turn IDs. Use --json for an array or --jsonl for one string per line.
     #[arg(long, conflicts_with_all = ["count", "export", "show_errors"])]
     ids: bool,
+
+    /// Print a Command Center link for each matching turn using this web page address.
+    #[arg(long, value_name = "WEB_URL", conflicts_with_all = ["ids", "count", "count_by_status", "export", "show_errors"])]
+    links: Option<String>,
 
     /// Print the number of matching attempts for each turn status.
     #[arg(long, conflicts_with_all = ["count", "ids", "export", "show_errors"])]
@@ -190,17 +195,33 @@ pub(super) async fn run(
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         return Ok(write_count(count)?);
     }
-    if list.ids {
+    if list.ids || list.links.is_some() {
         let mut array = JsonRows::default();
-        codex_tui::visit_filtered_saved_turn_ids(target, direction, filter, limit, options, |id| {
+        let mut write = |value: &str| {
             if list.output.json {
-                array.push(id, IdJsonFormatter)?;
+                array.push(value, IdJsonFormatter)?;
                 return Ok(ControlFlow::Continue(()));
             }
-            stream_result(write_turn_id(io::stdout().lock(), id, list.output.jsonl))
-        })
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            stream_result(write_turn_id(io::stdout().lock(), value, list.output.jsonl))
+        };
+        let result = if let Some(address) = &list.links {
+            let page = session_link::page_address(address)?;
+            codex_tui::visit_filtered_saved_turn_targets(
+                target,
+                direction,
+                filter,
+                limit,
+                options,
+                |main, side, id| write(session_link::turn_url(&page, main, side, id)?.as_str()),
+            )
+            .await
+        } else {
+            codex_tui::visit_filtered_saved_turn_ids(
+                target, direction, filter, limit, options, write,
+            )
+            .await
+        };
+        result.map_err(|err| anyhow::anyhow!("{err:#}"))?;
         if list.output.json {
             finish_output(array.finish(io::stdout().lock()))?;
         }
@@ -355,6 +376,31 @@ mod tests {
     use crate::Subcommand;
     use crate::sessions_cmd::write_json_line;
     use clap::Parser;
+
+    #[test]
+    fn turn_links_accept_listing_filters_and_conflict_with_other_projections() {
+        let parse = |rest: &[&str]| {
+            MultitoolCli::try_parse_from(
+                [
+                    "ccx",
+                    "turns",
+                    "Field guide",
+                    "--links",
+                    "https://ccx.example",
+                ]
+                .into_iter()
+                .chain(rest.iter().copied()),
+            )
+        };
+        assert!(parse(&["--status", "failed", "--jsonl", "--limit", "1"]).is_ok());
+        for flag in ["--ids", "--count", "--count-by-status", "--show-errors"] {
+            assert_eq!(
+                parse(&[flag]).unwrap_err().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+        assert!(parse(&["--export", "1"]).is_err());
+    }
 
     #[test]
     fn id_output_keeps_opaque_ids_and_refuses_ambiguous_lines() -> io::Result<()> {

@@ -1,5 +1,8 @@
 //! Read saved turn headers without opening a session or fetching its messages.
 
+mod links;
+pub use links::visit_filtered_saved_turn_targets;
+
 use std::collections::HashSet;
 use std::io;
 use std::ops::ControlFlow;
