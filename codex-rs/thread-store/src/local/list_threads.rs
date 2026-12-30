@@ -45,12 +45,18 @@ impl From<LocalThreadsPage> for codex_rollout::ThreadsPage {
     }
 }
 
+// Bulk catalog scans request 100 rows. Smaller pages use targeted name lookup on a cold index.
+const BULK_NAME_PAGE_SIZE: usize = 100;
+
 pub(super) struct IndexedNames {
     revision: String,
     names: Arc<HashMap<ThreadId, String>>,
 }
 
-async fn search_names(store: &LocalThreadStore) -> std::io::Result<Arc<HashMap<ThreadId, String>>> {
+async fn indexed_name_snapshot(
+    store: &LocalThreadStore,
+    populate: bool,
+) -> std::io::Result<Option<Arc<HashMap<ThreadId, String>>>> {
     let home = &store.config.codex_home;
     let path = codex_rollout::session_index_path(home);
     let mut cached = store.search_names.lock().await;
@@ -58,9 +64,12 @@ async fn search_names(store: &LocalThreadStore) -> std::io::Result<Arc<HashMap<T
     if let Some(index) = cached.as_ref()
         && Some(&index.revision) == revision.as_ref()
     {
-        return Ok(Arc::clone(&index.names));
+        return Ok(Some(Arc::clone(&index.names)));
     }
     cached.take();
+    if !populate {
+        return Ok(None);
+    }
     let names = Arc::new(codex_rollout::latest_thread_names(home).await?);
     if let Some(revision) = revision
         && super::history_revision::file_revision(&path).await.as_ref() == Some(&revision)
@@ -70,7 +79,7 @@ async fn search_names(store: &LocalThreadStore) -> std::io::Result<Arc<HashMap<T
             names: Arc::clone(&names),
         });
     }
-    Ok(names)
+    Ok(Some(names))
 }
 
 pub(super) async fn list_threads(
@@ -92,7 +101,7 @@ pub(super) async fn list_for_catalog(
 ) -> ThreadStoreResult<(ThreadPage, Option<(String, HashSet<ThreadId>)>)> {
     let term = params.search_term.as_deref();
     let names = if uses_state_listing(&params) && term.is_some_and(|term| !term.is_empty()) {
-        search_names(store).await.map(Some)
+        indexed_name_snapshot(store, /*populate*/ true).await
     } else {
         Ok(None)
     };
@@ -159,6 +168,21 @@ pub(super) async fn list_for_catalog(
     let page = match page {
         LocalThreadsPage::State(page) => {
             let unresolved = unresolved_names(&page, unavailable.as_ref(), search, resolve_names);
+            let names = if term.is_none()
+                && params.use_state_db_only
+                && params.cursor.is_some()
+                && resolve_names
+                && page
+                    .items
+                    .iter()
+                    .any(|row| needs_indexed_name(row.history_mode, row))
+            {
+                let populate =
+                    params.page_size >= BULK_NAME_PAGE_SIZE && page.next_anchor.is_some();
+                indexed_name_snapshot(store, populate).await.ok().flatten()
+            } else {
+                names
+            };
             if let Some(names) = names.as_deref().filter(|_| resolve_names) {
                 return Ok((
                     thread_page_from_state(
@@ -765,6 +789,29 @@ mod tests {
                 .name
                 .as_deref(),
             Some("replacement")
+        );
+        let unfiltered = ListThreadsParams {
+            search_term: None,
+            included_thread_ids: None,
+            page_size: 1,
+            ..params.clone()
+        };
+        let first = store.list_threads(unfiltered.clone()).await.unwrap();
+        let next = ListThreadsParams {
+            cursor: Some(first.next_cursor.unwrap()),
+            page_size: BULK_NAME_PAGE_SIZE,
+            ..unfiltered
+        };
+        let page = store.list_threads(next.clone()).await.unwrap();
+        let later_id = page.items[0].thread_id;
+        codex_rollout::append_thread_name(home.path(), later_id, "Renamed during listing")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.list_threads(next).await.unwrap().items[0]
+                .name
+                .as_deref(),
+            Some("Renamed during listing")
         );
         metadata.title = "explicit title".into();
         runtime.upsert_thread(&metadata).await.unwrap();
