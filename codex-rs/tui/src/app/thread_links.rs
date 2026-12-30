@@ -42,7 +42,7 @@ pub(super) async fn open_thread(
             return Ok(AppRunControl::Continue);
         }
         ancestors.push(root);
-        let thread = match app_server.thread_read(root, /*include_turns*/ false).await {
+        let thread = match app_server.read_target_metadata(root).await {
             Ok(thread) => thread,
             Err(error) => {
                 app.add_agents_overview_error(format!(

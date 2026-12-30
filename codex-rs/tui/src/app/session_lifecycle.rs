@@ -351,7 +351,7 @@ impl App {
         let existing_entry = self.agents().get(&thread_id).cloned();
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
         match app_server
-            .thread_read(thread_id, /*include_turns*/ false)
+            .read_target_metadata(thread_id)
             .await
         {
             Ok(thread) => {
@@ -2063,7 +2063,7 @@ impl App {
             }
 
             match app_server
-                .thread_read(thread_id, /*include_turns*/ false)
+                .read_target_metadata(thread_id)
                 .await
             {
                 Ok(thread) => threads.push(thread),

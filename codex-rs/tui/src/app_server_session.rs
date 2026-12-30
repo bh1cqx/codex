@@ -1819,7 +1819,7 @@ impl AppServerSession {
             if preferred_storage == SideChatStorage::Attached
                 && view.attached_side_chat_query(parent).await?.is_some()
                 && {
-                    let thread = view.thread_read(parent, /*include_turns*/ false).await?;
+                    let thread = view.read_target_metadata(parent).await?;
                     !thread.ephemeral && thread.history_mode == ThreadHistoryMode::Paginated
                 }
             {
@@ -2350,8 +2350,7 @@ impl AppServerSession {
     /// Lists thread ids that the app server currently holds in memory.
     ///
     /// Used by `App::backfill_loaded_subagent_threads` to discover subagent threads that were
-    /// spawned before the TUI connected. The caller then fetches full metadata per thread via
-    /// `thread_read` and walks the spawn tree.
+    /// spawned before the TUI connected. The caller reads thread metadata to walk the spawn tree.
     pub(crate) async fn thread_loaded_list(
         &mut self,
         params: ThreadLoadedListParams,

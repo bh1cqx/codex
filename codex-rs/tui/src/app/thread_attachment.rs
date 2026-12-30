@@ -204,7 +204,7 @@ pub(super) async fn prepare_saved(
 ) -> Prepared {
     view.preparing_saved_chat = true;
     let result = async {
-        let mode = match view.thread_read(child, /*include_turns*/ false).await {
+        let mode = match view.read_target_metadata(child).await {
             Ok(thread) if thread.status == ThreadStatus::NotLoaded => {
                 ResumeModelSettings::PreserveSideConversation
             }
