@@ -797,7 +797,10 @@ async fn saved_chats(
     let mut named = HashSet::new();
     let mut ids = HashSet::new();
     loop {
-        let page=peer.call("thread/list",json!({"attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],"useStateDbOnly":true,"sortDirection":direction,"cursor":cursor,"limit":limit})).await?;
+        let page = peer.list_thread_metadata(json!({
+            "attachedToThreadId":parent,"currentAccountOnly":true,"archived":false,"modelProviders":[],
+            "useStateDbOnly":true,"sortDirection":direction,"cursor":cursor,"limit":limit
+        })).await?;
         let rows = page["data"]
             .as_array()
             .context("Invalid attached session list")?;
@@ -909,13 +912,10 @@ async fn saved_side(
 ) -> anyhow::Result<Option<(Value, String)>> {
     let archived = matches!(query, SavedSideQuery::Archive { archived: true });
     let page = peer
-        .call(
-            "thread/list",
-            json!({
-                "attachedToThreadId":parent,"includedThreadIds":[child],"archived":archived,
-                "currentAccountOnly":true,"modelProviders":[],"useStateDbOnly":true,"limit":1
-            }),
-        )
+        .list_thread_metadata(json!({
+            "attachedToThreadId":parent,"includedThreadIds":[child],"archived":archived,
+            "currentAccountOnly":true,"modelProviders":[],"useStateDbOnly":true,"limit":1
+        }))
         .await?;
     let rows = page["data"]
         .as_array()
@@ -1127,12 +1127,7 @@ pub(super) async fn run(
     let (mut peer, initialized) =
         super::DaemonRpc::initialized(&service.socket, "codex_agents_web_side", !reads_saved)
             .await?;
-    let read = peer
-        .call(
-            "thread/read",
-            json!({"threadId":parent,"includeTurns":false}),
-        )
-        .await?;
+    let read = peer.read_thread_metadata(parent).await?;
     let meta = &read["thread"];
     ensure!(
         meta["id"] == parent.to_string()

@@ -331,7 +331,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         peer.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
                         continue;
                     }
-                    Some("thread/list") => {
+                    Some(method @ ("thread/list" | "thread/list/metadata")) => {
                         assert_eq!(params["currentAccountOnly"], true);
                         assert_eq!(params["archived"], false);
                         assert_eq!(params["useStateDbOnly"], true);
@@ -345,6 +345,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                             }
                         } else {
                             assert!(visible);
+                            assert_eq!(method == "thread/list/metadata", stamp.is_some());
                             assert_eq!(params["attachedToThreadId"], parent.to_string());
                             assert_eq!(params["includedThreadIds"], json!([child]));
                             child_reads += 1;
@@ -429,6 +430,7 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                 let mut peer = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
                 let mut pages = 0;
                 let mut probes = 0;
+                let same_build = commit.is_some() && commit == ours.as_deref();
                 while let Some(Ok(DaemonMessage::Text(frame))) = peer.next().await {
                     let req: Value = serde_json::from_str(&frame)?;
                     let params = &req["params"];
@@ -437,7 +439,13 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                             json!({"userAgent":if indexed {"codex/0.180.0"} else {"codex/0.170.0"}, "buildCommit": commit})
                         }
                         Some("initialized") => continue,
-                        Some("thread/read") => {
+                        Some(method @ ("thread/read" | "thread/readMetadata")) => {
+                            assert_eq!(method == "thread/readMetadata", same_build);
+                            assert_eq!(params["threadId"], parent.to_string());
+                            assert_eq!(
+                                params.get("includeTurns").and_then(Value::as_bool),
+                                (!same_build).then_some(false)
+                            );
                             json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated","canAcceptDirectInput":false}})
                         }
                         Some("experimentalFeature/list") => {
@@ -449,7 +457,8 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                             peer.send(DaemonMessage::text(json!({"id":req["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
                             continue;
                         }
-                        Some("thread/list") => {
+                        Some(method @ ("thread/list" | "thread/list/metadata")) => {
+                            assert_eq!(method == "thread/list/metadata", same_build);
                             assert_eq!(params["currentAccountOnly"], true);
                             assert_eq!(params["attachedToThreadId"], parent.to_string());
                             assert_eq!(params["includedThreadIds"].is_array(), indexed);
@@ -485,7 +494,6 @@ async fn side_recent_link_from_read_only_parent_opens_only_its_verified_child() 
                     Some(_) => 3,
                 };
                 assert_eq!(pages, expected);
-                let same_build = commit.is_some() && commit == ours.as_deref();
                 assert_eq!(probes, usize::from(!same_build && target != Some(local)));
             }
         }
