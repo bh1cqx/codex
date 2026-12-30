@@ -135,6 +135,26 @@ async function check(browser, touch) {
         undefined,
         { timeout: 4000 },
       );
+      await page.locator("#switch-session").click();
+      const field = page.locator("#navigator-search");
+      await field.fill("Review");
+      const finalOption = page.locator(`#navigator-session-${ids.at(-1)}`);
+      await finalOption.waitFor({ state: "attached" });
+      await page.waitForFunction(() => {
+        const title = document.querySelector("#navigator-list > :last-child strong");
+        return title && !title.checkVisibility({ contentVisibilityAuto: true });
+      });
+      await finalOption.scrollIntoViewIfNeeded();
+      await page.waitForFunction(({ id, title }) =>
+        document.getElementById(`navigator-session-${id}`)?.querySelector("strong").innerText === title,
+      { id: ids.at(-1), title: rows.at(-1).name });
+      await field.fill(rows.at(-1).name);
+      await page.waitForFunction(() => document.querySelectorAll("#navigator-list .navigator-option").length === 1);
+      assert(await finalOption.evaluate((node) => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }));
+      await field.press("Escape");
     }
     if (touch && (await page.evaluate(() => CSS.supports("content-visibility", "auto")))) {
       const face = last.locator(":scope > .session-face");

@@ -1224,6 +1224,7 @@ export function installSessionFinder({
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
+    list.toggleAttribute("data-session-results", sessions);
     const parents = sessions && rows.length ? finderParents(rows) : null;
     const keyedMode =
       savedSearch ||
@@ -1583,7 +1584,11 @@ export function installSessionFinder({
       wrapper.append(cell);
       return wrapper;
     };
-    if (renderedKeyedMode && renderedKeyedMode !== keyedMode) reconcile(list, []);
+    if (renderedKeyedMode && renderedKeyedMode !== keyedMode) {
+      // Detach obsolete options in one DOM operation before clearing their keys.
+      list.replaceChildren();
+      reconcile(list, []);
+    }
     if (keyedMode) {
       if (!renderedKeyedMode) list.replaceChildren();
       reconcile(

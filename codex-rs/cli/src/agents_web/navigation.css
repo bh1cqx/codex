@@ -261,6 +261,12 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+@media screen {
+  #navigator-list[data-session-results] > :nth-child(n + 26) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 64px;
+  }
+}
 #navigator-list[tabindex="0"] {
   margin-block-start: 6px;
 }
