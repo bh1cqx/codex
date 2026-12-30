@@ -1,8 +1,7 @@
 use super::SavedSessionRow;
 use crate::app_server_session::AppServerSession;
-use crate::named_session_lookup::SessionCollection;
-use crate::named_session_lookup::lookup_saved_label;
 use crate::named_session_lookup::saved_side_of;
+use crate::named_session_lookup::side_chat_parent;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -14,7 +13,6 @@ use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::OptionExt;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
-use color_eyre::eyre::ensure;
 use futures::StreamExt;
 use futures::TryStreamExt;
 
@@ -27,25 +25,7 @@ pub async fn list_saved_side_chats(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    let parent = match ThreadId::from_string(parent) {
-        Ok(id) => id,
-        Err(_) => {
-            let thread = lookup_saved_label(
-                &mut server,
-                home.as_path(),
-                parent,
-                &[SessionCollection::ActiveAccount],
-                Some(Vec::new()),
-            )
-            .await?
-            .ok_or_eyre("No active session matches the parent name.")?;
-            ensure!(
-                !thread.ephemeral && thread.attached_to_thread_id.is_none(),
-                "Choose a saved parent session."
-            );
-            ThreadId::from_string(&thread.id)?
-        }
-    };
+    let parent = side_chat_parent(&mut server, home.as_path(), parent).await?;
     side_chat_rows(&mut server, parent).await
 }
 
@@ -99,6 +79,38 @@ mod tests {
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::ClientRequest;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn side_chat_listing_scopes_parent_name_lookup_to_the_active_account() -> Result<()> {
+        let home = tempfile::TempDir::new()?;
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut session = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let peer = tokio::spawn(async move {
+            let req = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = req.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadList { params, .. } = *rpc else {
+                panic!("expected parent lookup")
+            };
+            assert!(params.current_account_only);
+            assert_eq!(params.archived, Some(false));
+            assert!(!params.include_attached_threads);
+            req.response
+                .send(Ok(Ok(json!({"data":[],"nextCursor":null}))))
+                .unwrap();
+        });
+        let error = side_chat_parent(&mut session, home.path(), "Shared name")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("No active session"));
+        peer.await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn side_chat_listing_requires_parent_membership_and_an_enforced_parent_filter()

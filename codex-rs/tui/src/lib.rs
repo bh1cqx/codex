@@ -1903,20 +1903,21 @@ async fn run_ratatui_app(
         };
         let lookup = startup_draft
             .run_until(&mut tui, async {
-                let target = lookup_startup_session_target(
-                    resume_picker::SessionPickerAction::Resume,
-                    startup_app_server,
-                    &config,
-                    id_str,
-                )
-                .await?;
-                if let Some(parent) = &target
-                    && let Some(selector) = &cli.resume_side_chat
-                {
+                if let Some(selector) = &cli.resume_side_chat {
+                    let home = config.codex_home.as_path();
+                    let parent =
+                        named_session_lookup::side_chat_parent(startup_app_server, home, id_str)
+                            .await?;
+                    session_turn_command::check_active_link_target(
+                        startup_app_server,
+                        parent,
+                        None,
+                    )
+                    .await?;
                     let child = named_session_lookup::lookup_saved_side_chat(
                         startup_app_server,
-                        config.codex_home.as_path(),
-                        parent.thread_id,
+                        home,
+                        parent,
                         selector,
                     )
                     .await?;
@@ -1925,10 +1926,16 @@ async fn run_ratatui_app(
                         child,
                     )
                     .ok_or_else(|| color_eyre::eyre::eyre!("Invalid saved side-chat ID."))?;
-                    resume_link = Some((parent.thread_id, Some(target.thread_id)));
+                    resume_link = Some((parent, Some(target.thread_id)));
                     return Ok(Some(target));
                 }
-                Ok(target)
+                lookup_startup_session_target(
+                    resume_picker::SessionPickerAction::Resume,
+                    startup_app_server,
+                    &config,
+                    id_str,
+                )
+                .await
             })
             .await;
         let target_session = match lookup.map_err(color_eyre::Report::from).flatten() {

@@ -156,6 +156,31 @@ pub(super) async fn read_saved_session(
     Ok(metadata)
 }
 
+/// Resolve the active account's parent before listing or opening its saved side chats.
+pub(super) async fn side_chat_parent(
+    server: &mut AppServerSession,
+    home: &Path,
+    parent: &str,
+) -> Result<ThreadId> {
+    if let Ok(id) = ThreadId::from_string(parent) {
+        return Ok(id);
+    }
+    let thread = lookup_saved_label(
+        server,
+        home,
+        parent,
+        &[SessionCollection::ActiveAccount],
+        Some(Vec::new()),
+    )
+    .await?
+    .ok_or_else(|| eyre!("No active session matches parent '{parent}'."))?;
+    ensure!(
+        !thread.ephemeral && thread.attached_to_thread_id.is_none(),
+        "Choose a saved parent session."
+    );
+    Ok(ThreadId::from_string(&thread.id)?)
+}
+
 pub(super) async fn lookup_saved_side_chat(
     server: &mut AppServerSession,
     home: &Path,
