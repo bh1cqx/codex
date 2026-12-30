@@ -2766,12 +2766,13 @@ export function createAgentClient({
           const old = previous.get(item.id);
           if (old && sameCatalogData(old, item)) rows[i] = old;
         }
-        state.queued = rows;
+        if (rows.length !== state.queued.length || rows.some((row, i) => row !== state.queued[i]))
+          state.queued = rows;
         state.queueStartingId = startingId;
         queueSupportsExpectedInput = guarded;
-        reportQueue(threadId, rows);
+        reportQueue(threadId, state.queued);
         changed();
-        return rows;
+        return state.queued;
       } while (read.current());
     } catch {
       if (read.current() && queueRead === read) reportQueue(threadId, null);

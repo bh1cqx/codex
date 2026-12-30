@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000001";
 const retryId = "11111111-1111-4111-8111-111111111111";
@@ -25,6 +26,7 @@ async function verify(browser, touch) {
       item("C", "Third"),
     ];
     rows[2].input.push({ type: "image", url: "data:image/png;base64,AA==" });
+    let lists = 0;
     const peers = new Set(),
       writes = [], deletes = [];
     const notify = () => {
@@ -57,9 +59,10 @@ async function verify(browser, touch) {
             data: [{ id: "turn", status: "inProgress", items: [] }],
           },
         };
-      else if (method === "thread/queue/list")
+      else if (method === "thread/queue/list") {
+        lists++;
         result = { data: rows, nextCursor: null };
-      else if (method === "thread/queue/reorder") {
+      } else if (method === "thread/queue/reorder") {
         assert.deepEqual(Object.keys(params).sort(), [
           "queuedSubmissionIds",
           "threadId",
@@ -125,6 +128,22 @@ async function verify(browser, touch) {
         params: { threadId: id, turnId: "turn", itemId: "reply", delta: "Still working" } }));
     await p.locator('[data-item-id="reply"]').getByText("Still working", { exact: true }).waitFor();
     assert.equal(await p.evaluate(() => window.queueChanges), 0);
+    const before = lists;
+    notify();
+    await expect.poll(() => lists).toBe(before + pages.length);
+    await p.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await p.evaluate(() => window.queueChanges), 0);
+    rows.push(item("D", "Fourth"));
+    notify();
+    await order(p, ["First", "Second image", "Third", "Fourth"]);
+    assert.equal(await p.evaluate(() => window.queueChanges), 2);
+    await hit(button(p, "later", "First"));
+    await order(p, ["Second image", "First", "Third", "Fourth"]);
+    assert.deepEqual(writes.splice(0), [["B", retryId, "A", "C", "D"]]);
+    [rows[0], rows[2]] = [rows[2], rows[0]];
+    rows.pop();
+    notify();
+    await order(p, ["First", "Second image", "Third"]);
     const longPrompts = ["Alder", "Birch", "Cedar"].map(
       (word) => `Check ${word} cabinet labels against the inventory before the next count.`,
     );

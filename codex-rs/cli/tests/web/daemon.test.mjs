@@ -8423,6 +8423,20 @@ test("a burst of queue changes discards obsolete pages and publishes the latest 
   assert.deepEqual(client.state.queued.map(item => item.id), ["first", "second"]);
   assert.equal(client.state.queueStartingId, "first");
   assert.deepEqual(snapshots, [["a", ["first", "second"]]]);
+  const snapshot = client.state.queued;
+  const observing = client.refreshQueue("a");
+  await until(() => reads.length === 5);
+  peer.respond(reads[4], { ...page([{ id: "first" }, { id: "second" }]), webStartingId: "second" });
+  assert.equal(await observing, snapshot);
+  assert.equal(client.state.queued, snapshot);
+  assert.equal(client.state.queueStartingId, "second");
+  assert.equal(snapshots.length, 2);
+  const reordered = client.refreshQueue("a");
+  await until(() => reads.length === 6);
+  peer.respond(reads[5], page([{ id: "second" }, { id: "first" }]));
+  assert.notEqual(await reordered, snapshot);
+  assert.equal(client.state.queued[0], snapshot[1]);
+  assert.equal(client.state.queueStartingId, null);
 });
 
 test("compact queue rows retain receipts and load inline media only for the requested action", async t => {

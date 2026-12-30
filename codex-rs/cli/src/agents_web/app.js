@@ -24209,6 +24209,12 @@ function renderQueue() {
           return row;
         },
         update(row) {
+          const before = queued[index - 1], after = queued[index + 1];
+          const starting = state.queueStartingId;
+          const controls = [writable, editable, state.movingQueue, before, after,
+            starting === item.id, starting === before?.id, starting === after?.id];
+          if (sameRowVersion(row.queueControls, controls)) return;
+          row.queueControls = controls;
           const edit = row.querySelector(".queue-edit");
           edit.hidden = !editable || !input.some(editableQueueText);
           edit.disabled = state.queueStartingId === item.id;
@@ -24238,7 +24244,7 @@ function renderQueue() {
               try {
                 await client.moveQueued(
                   threadId,
-                  snapshot.map((entry) => entry.id),
+                  renderedQueueSummary.snapshot.map((entry) => entry.id),
                   item.id,
                   target.id,
                   step,
