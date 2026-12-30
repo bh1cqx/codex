@@ -407,7 +407,7 @@ To save a conversation, choose **Session actions → Export conversation** or en
 
 From a shell, run `ccx sessions` to list the 25 most recently updated saved sessions. Use `--search TEXT` to filter by title, `--archived` to browse archived sessions, and `--limit N` or `--all` to change how many rows you get. `--json` writes an array of session IDs, names, previews, creation and update times, working directories and sources. The `createdAt` and `updatedAt` fields are in Unix seconds.
 
-Use `ccx sessions --search invoice --ignore-case` to find a literal substring in saved session names and first-prompt previews regardless of capitalization. The CLI checks catalog pages in order until it finds the requested number of matches or exhausts the list. Plain `--search` uses the server’s case-sensitive search, which also checks stored title metadata.
+Use `ccx sessions --search invoice --ignore-case` to find a literal substring in saved session names and first-prompt previews regardless of capitalization. The CLI checks catalog pages in order until it finds the requested number of matches or exhausts the list. Plain `--search` uses the server’s case-sensitive search, which also checks stored title metadata. For an older session whose displayed name comes solely from the rename index, add `--ignore-case` to search that name.
 
 Use `ccx sessions --source exec --source app-server` to find sessions from either source. Choose `cli` or `vscode` for one client, or `interactive` for CLI, VS Code, Atlas and ChatGPT sessions. Source filters also work with archived sessions, title searches and message searches.
 
