@@ -802,15 +802,16 @@ test("combined creation pages use exact timestamps and legacy pages retain their
 });
 
 test("a reconnect only requests startup pages that match the current catalog", async t => {
-  for (const view of ["recent", "creation", "expanded"]) {
+  for (const [view, reconnectRoute] of [["empty", "catalog-budget"], ["populated", "catalog"], ["creation"], ["expanded"]]) {
     const routes = [], peers = [];
     const client = createAgentClient({
       handshake, pinnedSectionId: "pins", onChange() {},
       connect(route) {
         routes.push(route);
         const peer = new Peer((p, q) => {
-          if (q.method !== "initialize") return;
-          p.respond(q, { userAgent: "codex/0.181.0" });
+          if (q.method === "initialize") p.respond(q, { userAgent: "codex/0.181.0" });
+          else if (view === "populated" && q.method === "thread/list" && !q.params.sectionId) p.respond(q, page([projectRow(1)]));
+          else return;
           return true;
         });
         peers.push(peer);
@@ -826,9 +827,12 @@ test("a reconnect only requests startup pages that match the current catalog", a
     peers[0].close();
     client.retryConnection();
     await until(() => client.state.catalogStatus === "ready");
-    assert.deepEqual(routes, ["catalog", view === "recent" ? "catalog" : undefined]);
+    assert.deepEqual(routes, ["catalog-budget", reconnectRoute]);
+    assert.equal(peers[0].messages.find(q => q.method === "initialize").params.webBoundedCatalogPages, true);
     const calls = peers[1].messages;
-    assert.equal(calls.find(q => q.method === "initialize").params.webCatalogPages, view === "recent" ? true : undefined);
+    const { webCatalogPages, webBoundedCatalogPages } = calls.find(q => q.method === "initialize").params;
+    assert.equal(webCatalogPages, reconnectRoute ? true : undefined);
+    assert.equal(webBoundedCatalogPages, reconnectRoute === "catalog-budget" ? true : undefined);
     const firstPages = calls.filter(q => q.method === "thread/list" && q.params.cursor === null && q.params.sourceKinds.includes("interactive"));
     assert(firstPages.some(q => q.params.sectionId === "pins"));
     assert(firstPages.some(q => !q.params.sectionId && q.params.limit === (view === "expanded" ? 51 : 26) &&

@@ -13158,8 +13158,9 @@ export function createAgentClient({
     changed();
     const startupCatalog = !state.mainId && !singleThreadId && !filePreviewOnly && pinnedSectionId &&
       !catalogCreationOrder && visible === THREAD_PAGE;
+    const catalogRoute = state.threads.length ? "catalog" : "catalog-budget";
     try {
-      socket = connect(startupCatalog ? "catalog" : undefined);
+      socket = connect(startupCatalog ? catalogRoute : undefined);
     } catch (error) {
       report(error);
       disconnected(socket);
@@ -13227,7 +13228,10 @@ export function createAgentClient({
         const started = buffered || (handshake.startupProtocol && peer.protocol === handshake.startupProtocol);
         const requestPages = !started && startupCatalog;
         let initParams = handshake.params;
-        if (requestPages) initParams = { ...initParams, webCatalogPages: true };
+        if (requestPages) initParams = {
+          ...initParams, webCatalogPages: true,
+          ...(catalogRoute === "catalog-budget" && { webBoundedCatalogPages: true }),
+        };
         else if (!started && openingThread)
           initParams = { ...initParams, webInitialOpening: { threadId: openingThread, preview: false } };
         const initialized = await request("initialize", initParams, result => {
