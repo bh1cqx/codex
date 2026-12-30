@@ -32,7 +32,9 @@ enum QueueResponse {
         json: bool,
     },
     SameIdDifferentInput,
-    ResumeRejected,
+    ResumeRejected {
+        matched_build: bool,
+    },
     MethodNotFound,
     #[cfg(unix)]
     UnknownMethodVariant,
@@ -67,11 +69,23 @@ where
         initialize["params"]["capabilities"]["experimentalApi"],
         true
     );
+    let commit = if matches!(
+        response,
+        QueueResponse::ResumeRejected {
+            matched_build: true
+        }
+    ) {
+        codex_build_info::initialize!();
+        codex_build_info::BuildInfo::get().git_commit()
+    } else {
+        None
+    };
     let initialized_response = json!({
         "id": initialize["id"],
         "result": {
             "userAgent": "codex_cli_rs/0.0.0-test",
             "codexHome": codex_home,
+            "buildCommit": commit,
         },
     });
     websocket
@@ -113,7 +127,7 @@ where
             ]}
         }),
         QueueResponse::Success
-        | QueueResponse::ResumeRejected
+        | QueueResponse::ResumeRejected { .. }
         | QueueResponse::SameIdDifferentInput => json!({
             "id": request["id"],
             "result": {
@@ -175,10 +189,14 @@ where
             }
         }
     }
-    if matches!(response, QueueResponse::ResumeRejected) {
+    if matches!(response, QueueResponse::ResumeRejected { .. }) {
         for (method, mut reply) in [
             (
-                "thread/read",
+                if commit.is_some() {
+                    "thread/readMetadata"
+                } else {
+                    "thread/read"
+                },
                 json!({"result": {"thread": {"status": {"type": "notLoaded"}, "cwd": r"C:\workspace"}}}),
             ),
             (
@@ -335,17 +353,20 @@ async fn queue_stdin_uses_the_session_shell_target_and_preserves_utf8() -> Resul
 
 #[tokio::test]
 async fn queue_prints_receipt_before_another_server_rejects_resume() -> Result<()> {
-    let (output, _) = run_remote_queue_command(QueueResponse::ResumeRejected, None).await?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout)?,
-        format!("Queued message queued-submission-id for thread {THREAD_ID}.\n")
-    );
-    assert!(String::from_utf8(output.stderr)?.contains("thread already has an active writer"));
+    for matched_build in [false, true] {
+        let (output, _) =
+            run_remote_queue_command(QueueResponse::ResumeRejected { matched_build }, None).await?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout)?,
+            format!("Queued message queued-submission-id for thread {THREAD_ID}.\n")
+        );
+        assert!(String::from_utf8(output.stderr)?.contains("thread already has an active writer"));
+    }
     Ok(())
 }
 
@@ -464,7 +485,7 @@ async fn run_remote_queue_command(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("ws://{}", listener.local_addr()?);
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
-    let resume = matches!(response, QueueResponse::ResumeRejected);
+    let resume = matches!(response, QueueResponse::ResumeRejected { .. });
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
     let read = matches!(response, QueueResponse::Read { .. });
     let list = read || matches!(response, QueueResponse::List { .. });

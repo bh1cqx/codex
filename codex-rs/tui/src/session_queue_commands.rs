@@ -2,6 +2,7 @@
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup_saved_label;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -21,6 +22,7 @@ use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
 use codex_app_server_protocol::ThreadQueueReadTextResponse;
+use codex_app_server_protocol::ThreadReadMetadataParams;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadStatus;
@@ -517,16 +519,33 @@ async fn resume_if_unloaded(app_server: &mut AppServerSession, thread_id: Thread
     }
 
     let handle = app_server.request_handle();
-    let response: ReadResponse = handle
-        .request_typed(ClientRequest::ThreadRead {
-            request_id: app_server.next_request_id(),
-            params: ThreadReadParams {
-                thread_id: thread_id.to_string(),
-                include_turns: false,
-            },
-        })
-        .await
-        .wrap_err_with(|| format!("failed to read thread {thread_id}"))?;
+    let mut compact =
+        LabelVerification::for_session_target(app_server) == LabelVerification::ReadMetadata;
+    let response: ReadResponse = loop {
+        let request_id = app_server.next_request_id();
+        let request = if compact {
+            ClientRequest::ThreadReadMetadata {
+                request_id,
+                params: ThreadReadMetadataParams {
+                    thread_id: thread_id.to_string(),
+                    expected_label: None,
+                },
+            }
+        } else {
+            ClientRequest::ThreadRead {
+                request_id,
+                params: ThreadReadParams {
+                    thread_id: thread_id.to_string(),
+                    include_turns: false,
+                },
+            }
+        };
+        match handle.request_typed(request).await {
+            Err(err) if compact && is_method_not_found(&err) => compact = false,
+            result => break result,
+        }
+    }
+    .wrap_err_with(|| format!("failed to read thread {thread_id}"))?;
     if response.thread.status != ThreadStatus::NotLoaded {
         // A fresh loaded thread can accept input before it has any history to resume.
         return Ok(());
