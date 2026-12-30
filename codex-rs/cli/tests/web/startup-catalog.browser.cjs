@@ -554,6 +554,8 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
   const row = (id, name, pinned) => ({ id, name, cwd: "/work", source: "cli", updatedAt: 99,
     historyMode: "paginated", status: { type: "idle" }, ...(pinned && { section: { id: section } }) });
   const recent = row(ids[0], "Recent session", unorderedPins), pin = row(ids[1], "First pin", true);
+  const unpinned = row("00000000-0000-4000-8000-000000000003", "Ordinary session");
+  const recentPage = unorderedPins === true ? [recent, unpinned] : [recent];
   const pushed = (index, data) => peer.send(JSON.stringify({ id: "web-boot-catalog-" + index,
     result: { data, nextCursor: null, readStates: {} } }));
   try {
@@ -577,7 +579,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
           peer.send(JSON.stringify({ id, result: { userAgent: legacy ? "codex/0.179.0" : "codex/0.181.0", webCatalogBoot: !regular,
             webCatalogPages: !regular, webSavedOpening: true, webBootResume: true, webSavedOpeningResume: true } }));
           if (early && holdFrame) pushed(1, []);
-          if (!regular) pushed(0, [recent]);
+          if (!regular) pushed(0, recentPage);
         });
         return true;
       }
@@ -590,7 +592,7 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
           return true;
         }
         respond(newAccount ? (params.sectionId ? [] : [row(ids[1], "Other account")]) :
-          params.sectionId ? [pin] : [recent]);
+          params.sectionId ? [pin] : recentPage);
         return true;
       }
       if (method === "web/session/opening" && params.resumeId) {
@@ -613,17 +615,20 @@ async function adoptPushedPages(browser, { early, click, press, losePins, change
     const rows = page.locator("#session-list .session-row");
     const first = rows.filter({ hasText: recent.name });
     if (unorderedPins) {
-      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-      assert.equal(await rows.count(), 0);
       if (unorderedPins === "failed") {
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        assert.equal(await rows.count(), 0);
         peer.send(JSON.stringify({ id: "web-boot-catalog-1", error: { code: -32000, message: "Pin order unavailable" } }));
         await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
         assert.equal(await rows.count(), 0);
         return;
       }
+      await expect.poll(() => rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([unpinned.id]);
+      const ordinary = rows.filter({ hasText: unpinned.name });
+      await ordinary.focus();
       pushed(1, [pin, recent]);
-      await expect(rows).toHaveCount(2);
-      assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId)), [ids[1], ids[0]]);
+      await expect.poll(() => rows.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0], unpinned.id]);
+      await expect(ordinary).toBeFocused();
       return;
     }
     await first.waitFor();

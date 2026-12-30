@@ -518,7 +518,7 @@ const ccxBoot = (() => {
               seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
               row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
           // A recent row identifies a pin but does not give its section position.
-          if (!pinnedRows && row.section?.id === catalog[1].params.sectionId) return hideCatalog();
+          if (!pinnedRows && row.section?.id === catalog[1].params.sectionId) continue;
           seen.add(row.id);
           group.push(row);
         }

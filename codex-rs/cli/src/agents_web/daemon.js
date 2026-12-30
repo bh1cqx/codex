@@ -7559,12 +7559,11 @@ export function createAgentClient({
       }
       if (!page.size) return;
       if (pinned) firstPins = [...page.values()];
-      else {
-        firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
-        if (!firstPins.length && firstRecent.some(row => row.isPinned)) return;
-      }
+      else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
       const pins = new Set(firstPins.map(row => row.id));
-      batch.initialRows = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id))];
+      const rows = [...firstPins, ...firstRecent.filter(row => firstPins.length ? !pins.has(row.id) : !row.isPinned)];
+      if (!rows.length) return;
+      batch.initialRows = rows;
       replaceCatalogRows(batch.initialRows);
       changed();
       onInitialCatalogPages?.(batch.initialRows);
