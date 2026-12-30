@@ -744,16 +744,11 @@ struct StaticAsset {
     zstd: (&'static [u8], &'static str),
 }
 
-// The HTML parser reaches the asset tags after the inline boot script.
-static HTML_PRELOADS: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let urls = &ASSET_MANIFEST.urls;
+// The document's module tags let browsers stream-compile the scripts as modules.
+static STYLESHEET_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
     HeaderValue::from_str(&format!(
-        concat!(
-            "<{}>; rel=preload; as=style, ",
-            "<{}>; rel=preload; as=script; crossorigin=anonymous, ",
-            "<{}>; rel=preload; as=script; crossorigin=anonymous; fetchpriority=low"
-        ),
-        urls["/style.css"], urls["/app.js"], urls["/daemon.js"]
+        "<{}>; rel=preload; as=style",
+        ASSET_MANIFEST.urls["/style.css"]
     ))
     .expect("bundled asset URLs are valid header values")
 });
@@ -952,7 +947,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     if path == "/" {
         response
             .headers_mut()
-            .insert(header::LINK, HTML_PRELOADS.clone());
+            .insert(header::LINK, STYLESHEET_PRELOAD.clone());
     }
     let coding = match encoding {
         AssetEncoding::Brotli => Some("br"),
