@@ -2074,13 +2074,16 @@ pub struct ThreadListCompressedParams {
 pub enum ThreadListCompressedResponse {
     /// The first row exceeds the budget. Retry the same query without a byte limit.
     Deferred {
+        #[serde(rename = "webCatalogDeferred")]
         #[ts(rename = "webCatalogDeferred")]
         web_catalog_deferred: bool,
     },
     Page(#[schemars(schema_with = "ThreadListResponse::json_schema")] ThreadListResponse),
     Gzip {
+        #[serde(rename = "decodedBytes")]
         #[ts(rename = "decodedBytes")]
         decoded_bytes: u32,
+        #[serde(rename = "webCatalogGzip")]
         #[ts(rename = "webCatalogGzip")]
         web_catalog_gzip: String,
     },
