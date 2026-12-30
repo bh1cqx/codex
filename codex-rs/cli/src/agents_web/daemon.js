@@ -23,15 +23,25 @@ const promptUploadMethod = "web/promptAttachment/upload";
 const longestWebRequestId = "web-" + Number.MAX_SAFE_INTEGER;
 const attachedFilePrefix = "Attached file ";
 
+function fitsWebFrame(text, bodyBytes = 0) {
+  const spare = MAX_WEB_FRAME_BYTES - bodyBytes - text.length;
+  if (!(spare >= 0)) return false;
+  if (2 * text.length <= spare) return true;
+  // Each UTF-16 code unit in this window can add at most two bytes.
+  const nonAscii = /[^\x00-\x7f]/;
+  const start = text.search(nonAscii);
+  if (start < 0 || !nonAscii.test(text.slice(start + Math.floor(spare / 2)))) return true;
+  const buffer = new Uint8Array(MAX_WEB_FRAME_BYTES - bodyBytes);
+  return new TextEncoder().encodeInto(text, buffer).read === text.length;
+}
+
 export function promptUploadFits(threadId, file) {
   const dataBytes = 4 * Math.ceil(file.size / 3);
   if (dataBytes >= MAX_WEB_FRAME_BYTES) return false;
   // The request ID can grow between selection and Send.
   const params = { threadId, name: file.name, dataBase64: "" };
   const envelope = JSON.stringify({ id: longestWebRequestId, method: promptUploadMethod, params });
-  // Each UTF-16 code unit takes at most three UTF-8 bytes.
-  if (dataBytes + 3 * envelope.length <= MAX_WEB_FRAME_BYTES) return true;
-  return dataBytes + new TextEncoder().encode(envelope).byteLength <= MAX_WEB_FRAME_BYTES;
+  return fitsWebFrame(envelope, dataBytes);
 }
 
 // Browser-only ordering stays out of tool payloads displayed as JSON.
@@ -3193,7 +3203,7 @@ export function createAgentClient({
         const message = JSON.stringify({ id, method, params });
         if (
           (Array.isArray(params?.input) || method === "web/queue/edit" || method === promptUploadMethod) &&
-          new Blob([message]).size > MAX_WEB_FRAME_BYTES
+          !fitsWebFrame(message)
         ) {
           throw new Error(method === promptUploadMethod
             ? `“${params.name}” exceeds the 16 MiB encoded upload limit. Choose a smaller file.`

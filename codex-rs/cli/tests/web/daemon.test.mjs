@@ -6881,13 +6881,34 @@ test("delivers native image inputs for new turns, steering, and queued follow-up
 });
 
 test("fits file uploads using the UTF-8 bytes of the JSON envelope", () => {
-  for (const name of ["note", 'Résumé "集".docx', "📄".repeat(40)]) {
+  for (const name of ["note", 'Résumé "集".docx', "📄".repeat(40), "📄" + "a".repeat(80) + "\u2028é"]) {
     const params = { threadId: sideParent, name, dataBase64: "" };
     const envelope = JSON.stringify({ id: "web-" + Number.MAX_SAFE_INTEGER, method: "web/promptAttachment/upload", params });
     const max = 3 * Math.floor((MAX_WEB_FRAME_BYTES - Buffer.byteLength(envelope)) / 4);
     assert(promptUploadFits(sideParent, { name, size: max }));
     assert(!promptUploadFits(sideParent, { name, size: max + 1 }));
   }
+});
+
+test("sends a mixed-script frame at the byte limit and rejects one extra byte", async t => {
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.respond(q, { thread: row("one"), initialTurnsPage: page([]) });
+    else if (q.method === "turn/start") p.respond(q, {});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const suffix = "é\u2028集📄";
+  await client.send(suffix);
+  const sample = peer.messages.at(-1);
+  const next = { ...sample, id: `web-${Number(sample.id.slice(4)) + 1}` };
+  const padding = "x".repeat(MAX_WEB_FRAME_BYTES - Buffer.byteLength(JSON.stringify(next)));
+  await client.send(padding + suffix);
+  assert.equal(Buffer.byteLength(JSON.stringify(peer.messages.at(-1))), MAX_WEB_FRAME_BYTES);
+  const sent = peer.messages.length;
+  await assert.rejects(client.send(suffix + padding + "x"), /16 MiB encoded message/);
+  assert.equal(peer.messages.length, sent);
 });
 
 test("uploads prompt files on the selected thread and delivers their paths", async t => {
