@@ -262,7 +262,7 @@
   overscroll-behavior: contain;
 }
 @media screen {
-  #navigator-list[data-session-results] > :nth-child(n + 26) {
+  #navigator-list[data-defer-layout] > :nth-child(n + 26) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 64px;
   }

@@ -1225,7 +1225,7 @@ export function installSessionFinder({
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
-    list.toggleAttribute("data-session-results", sessions);
+    list.toggleAttribute("data-defer-layout", sessions);
     const parents = sessions && rows.length ? finderParents(rows) : null;
     const keyedMode =
       savedSearch ||
@@ -3563,6 +3563,8 @@ export function installSessionFinder({
         return;
       event.preventDefault();
       const step = event.key === "PageDown" ? 1 : -1;
+      // Page navigation measures row heights before choosing its destination.
+      list.removeAttribute("data-defer-layout");
       const next = scrollByPage(list, selected, step, (i) => list.children[i]);
       if (next !== selected) moveHighlight(next);
       else highlightedOption?.scrollIntoView({ block: "nearest" });
