@@ -259,8 +259,7 @@ impl TurnRequestProcessor {
                 root_evidence: params.root_evidence,
             }
         };
-        let result = thread
-            .review_recorded_call(&params.tool_call, mode, cancellation)
+        let result = Box::pin(thread.review_recorded_call(&params.tool_call, mode, cancellation))
             .await
             .map_err(|err| match err.details() {
                 CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
