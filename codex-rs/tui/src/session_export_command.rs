@@ -103,6 +103,16 @@ pub async fn export_linked_turn(
 ) -> Result<String> {
     let selection =
         SavedTranscriptSelection::new(None, Some(turn)).map_err(|message| eyre!(message))?;
+    export_linked_session(main, side, selection, options).await
+}
+
+/// Export the selected history from a linked main session or its saved side chat.
+pub async fn export_linked_session(
+    main: ThreadId,
+    side: Option<ThreadId>,
+    selection: SavedTranscriptSelection<'_>,
+    options: SessionArchiveCommandOptions,
+) -> Result<String> {
     let (home, mut server) = export_server(options).await?;
     let parent = read_saved_session(&mut server, &home, &main.to_string()).await?;
     ensure!(

@@ -81,10 +81,10 @@ mod remote_control_cmd;
 #[cfg(target_os = "windows")]
 mod sandbox_setup;
 mod sandbox_uninstall;
+mod session_link;
 mod sessions_cmd;
 mod standalone_update;
 mod state_db_recovery;
-mod turn_link;
 mod turns_cmd;
 mod worktree_cmd;
 #[cfg(not(windows))]
@@ -451,8 +451,8 @@ struct SessionExportCommand {
     )]
     target: Option<String>,
 
-    /// Export the turn named by a copied CCX web link using the selected daemon.
-    #[arg(long, value_name = "URL", conflicts_with_all = ["last_turns", "turn_id"])]
+    /// Use a copied CCX session, saved side-chat or turn link on the selected daemon.
+    #[arg(long, value_name = "URL")]
     from_link: Option<String>,
 
     #[clap(flatten)]
@@ -1842,9 +1842,12 @@ async fn dispatch_cli(
         Some(Subcommand::Export(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
             let markdown = if let Some(url) = cmd.from_link {
-                let link = turn_link::parse(&url)
-                    .ok_or_else(|| anyhow::anyhow!("Expected a copied CCX web turn link."))?;
-                codex_tui::export_linked_turn(link.main, link.side, &link.turn, options).await
+                let link = session_link::parse(&url)
+                    .ok_or_else(|| anyhow::anyhow!("Expected a copied CCX session or turn link."))?;
+                let selection = link
+                    .selection(cmd.last_turns, cmd.turn_id.as_deref())
+                    .unwrap_or_else(|error| error.exit());
+                codex_tui::export_linked_session(link.main, link.side, selection, options).await
             } else {
                 let selection = codex_tui::SavedTranscriptSelection::new(
                     cmd.last_turns,
@@ -3508,18 +3511,19 @@ enabled = true
             panic!("expected export");
         };
         assert_eq!(selected.turn_id.as_deref(), Some("turn-1"));
-        for extra in [
-            &["session"][..],
-            &["--turn", "turn-1"],
-            &["--last-turns", "1"],
-        ] {
+        let link = "https://ccx.example/?thread=00000000-0000-4000-8000-000000000001";
+        assert!(
+            MultitoolCli::try_parse_from(["ccx", "export", "--from-link", link, "session"])
+                .is_err()
+        );
+        for extra in [&["--turn", "turn-1"][..], &["--last-turns", "1"]] {
             assert!(
                 MultitoolCli::try_parse_from(
-                    ["ccx", "export", "--from-link", "link"]
+                    ["ccx", "export", "--from-link", link]
                         .into_iter()
                         .chain(extra.iter().copied())
                 )
-                .is_err()
+                .is_ok()
             );
         }
         assert!(

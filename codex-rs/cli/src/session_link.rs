@@ -1,10 +1,30 @@
+use std::num::NonZeroUsize;
+
 use codex_protocol::ThreadId;
+use codex_tui::SavedTranscriptSelection;
 use url::Url;
 
-pub(super) struct TurnLink {
+pub(super) struct SessionLink {
     pub(super) main: ThreadId,
     pub(super) side: Option<ThreadId>,
-    pub(super) turn: String,
+    turn: Option<String>,
+}
+
+impl SessionLink {
+    pub(super) fn selection<'a>(
+        &'a self,
+        last_turns: Option<NonZeroUsize>,
+        turn: Option<&'a str>,
+    ) -> Result<SavedTranscriptSelection<'a>, clap::Error> {
+        if self.turn.is_some() && (last_turns.is_some() || turn.is_some()) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "The copied link already selects a turn. Omit --last-turns and --turn.",
+            ));
+        }
+        SavedTranscriptSelection::new(last_turns, self.turn.as_deref().or(turn))
+            .map_err(|message| clap::Error::raw(clap::error::ErrorKind::InvalidValue, message))
+    }
 }
 
 fn session_id(value: &str) -> Option<ThreadId> {
@@ -12,7 +32,7 @@ fn session_id(value: &str) -> Option<ThreadId> {
     id.to_string().eq_ignore_ascii_case(value).then_some(id)
 }
 
-pub(super) fn parse(text: &str) -> Option<TurnLink> {
+pub(super) fn parse(text: &str) -> Option<SessionLink> {
     let (scheme, _) = text.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || text.contains(['#', '\\'])
@@ -36,15 +56,15 @@ pub(super) fn parse(text: &str) -> Option<TurnLink> {
         }
     }
     let main = main?;
-    let turn = turn?;
     if side == Some(main)
-        || turn
-            .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-            .is_empty()
+        || turn.as_deref().is_some_and(|id| {
+            id.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .is_empty()
+        })
     {
         return None;
     }
-    Some(TurnLink { main, side, turn })
+    Some(SessionLink { main, side, turn })
 }
 
 #[cfg(test)]
@@ -68,7 +88,42 @@ mod tests {
             let link = parse(&url).expect("turn link");
             assert_eq!(link.main.to_string(), MAIN);
             assert_eq!(link.side.map(|id| id.to_string()).as_deref(), side);
-            assert_eq!(link.turn, "turn 04/notes?tag=one&next#read+λ");
+            assert_eq!(
+                link.selection(None, None).unwrap(),
+                SavedTranscriptSelection::Turn("turn 04/notes?tag=one&next#read+λ"),
+            );
+            for (last, turn) in [(NonZeroUsize::new(1), None), (None, Some("other"))] {
+                assert_eq!(
+                    link.selection(last, turn).unwrap_err().kind(),
+                    clap::error::ErrorKind::ArgumentConflict,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_links_accept_the_usual_export_selection() {
+        for (suffix, side) in [
+            ("".to_string(), None),
+            (format!("&side={SIDE}&view=session"), Some(SIDE)),
+        ] {
+            let url = format!("https://ccx.example/?thread={MAIN}{suffix}");
+            let link = parse(&url).expect("session link");
+            assert_eq!(link.main.to_string(), MAIN);
+            assert_eq!(link.side.map(|id| id.to_string()).as_deref(), side);
+            assert_eq!(
+                link.selection(None, None).unwrap(),
+                SavedTranscriptSelection::All
+            );
+            let count = NonZeroUsize::new(2).unwrap();
+            assert_eq!(
+                link.selection(Some(count), None).unwrap(),
+                SavedTranscriptSelection::Last(count)
+            );
+            assert_eq!(
+                link.selection(None, Some("t1")).unwrap(),
+                SavedTranscriptSelection::Turn("t1")
+            );
         }
     }
 
@@ -88,7 +143,8 @@ mod tests {
         for url in [
             good.replace("localhost", "user:sample@localhost"),
             good.replace("http://", "file://"),
-            good.replace("&focusTurn=one", ""),
+            format!("http://localhost/?side={SIDE}"),
+            format!("http://localhost/?thread={MAIN}&thread={MAIN}"),
             good.replace("focusTurn=one", "focusTurn="),
             good.replace("focusTurn=one", "focusTurn=+%EF%BB%BF+"),
             good.replace(MAIN, "label"),
