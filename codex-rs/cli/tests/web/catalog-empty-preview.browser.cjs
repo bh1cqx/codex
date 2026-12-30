@@ -87,6 +87,14 @@ async function verify(browser) {
     );
     const populated = row(otherId);
     await populated.locator(".snippet").getByText(outcome).waitFor();
+    for (const role of ["user", "agent"]) {
+      const label = populated.locator(`.snippet-line.${role} b`);
+      assert(
+        await label.evaluate(
+          (el) => getComputedStyle(el).color === getComputedStyle(el.parentElement).color,
+        ),
+      );
+    }
     const name = empty.locator(".row-title");
     assert(
       await name.evaluate((n) => {

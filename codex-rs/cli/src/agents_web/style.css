@@ -609,6 +609,13 @@ h2:focus {
     [data-palette="classic"],
     [data-palette="bright"]
   ) {
+  & .session-face:not([data-color]) {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--accent) 4%, transparent),
+      transparent min(24rem, 65%)
+    );
+  }
   & .appbar {
     --bar-muted: color-mix(in srgb, var(--on-bar) 60%, var(--muted));
     background-image: linear-gradient(
@@ -1356,7 +1363,7 @@ kbd {
   }
 }
 .session-face:has(> .session-row > .pill[data-status="working"]) {
-  background-color: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
+  background: color-mix(in srgb, var(--working-badge) 8%, var(--surface));
 }
 #session-list .session-row {
   padding-inline-end: calc(36px + var(--row-terminal-space, 0px));
@@ -1961,19 +1968,17 @@ kbd {
 }
 .row-title {
   text-align: start;
-  color: color-mix(in srgb, var(--accent) 40%, var(--ink));
-  font-family: "Spectral", Charter, Georgia, serif;
+  color: color-mix(in srgb, var(--accent) 65%, light-dark(var(--ink), white));
   font-size: calc(var(--other-font-size, 14px) + 2px);
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: -0.015em;
   line-height: 1.25;
-}
-.session-row[aria-current="true"] .row-title {
-  color: color-mix(in srgb, var(--accent) 55%, var(--ink));
 }
 .session-row[aria-current="true"] {
   --row-status-text: var(--catalog-selected-muted, var(--muted));
 }
 :root[data-palette="github-contrast"] .row-title,
+.session-row[aria-current="true"] .row-title,
 .session-entry[data-selected] > .session-face .row-title,
 :root[data-session-color-style="background"] .session-face[data-color] .row-title {
   color: var(--ink);
@@ -2261,7 +2266,6 @@ kbd {
   color: var(--request-ink, var(--input));
 }
 .snippet-line b {
-  color: var(--ink);
   font-size: var(--other-font-size, 12px);
   font-weight: 580;
   margin-right: 5px;
@@ -5809,11 +5813,9 @@ approval-command[data-wrap] code {
     min-height: 44px;
   }
 }
-.snippet .user b,
 .message.user .speaker {
   color: var(--user);
 }
-.snippet .agent b,
 .message[data-item-type="agentMessage"] .speaker {
   color: var(--agent);
 }
