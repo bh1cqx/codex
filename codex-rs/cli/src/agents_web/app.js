@@ -2181,8 +2181,8 @@ function selectedSideTitle() {
   // A fork can inherit its parent's name before the child's own history starts.
   const name = chat?.name || recent?.name;
   if (name) return name;
-  if (state.thread?.name && state.thread.name !== state.mainThread?.name) return state.thread.name;
   if (chat?.preview || recent?.preview) return sideTitle(chat?.preview ? chat : recent);
+  if (state.thread?.name && state.thread.name !== state.mainThread?.name) return state.thread.name;
   if (state.hasOlderTurns) return "Side conversation";
   const first = state.turns[0]?.items?.find(
     (item) => item.type === "userMessage" && !isStreamRetry(item),

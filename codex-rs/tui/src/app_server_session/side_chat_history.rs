@@ -118,7 +118,7 @@ pub(crate) fn side_chat_prompt_preview(content: &[UserInput]) -> Option<Cow<'_, 
                 .map(str::trim)
         }
         if text_elements.is_empty()
-            && let Cow::Owned(name) = codex_protocol::queue_display::file_preview_label(text)
+            && let Some(name) = codex_protocol::queue_display::file_preview_alias(text)
         {
             return Some(Cow::Owned(name));
         }

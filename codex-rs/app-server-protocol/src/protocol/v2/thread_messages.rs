@@ -10,7 +10,6 @@ use crate::TS;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
-use std::borrow::Cow;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -106,11 +105,10 @@ pub struct ThreadFirstPromptResponse {
 
 impl ThreadFirstPromptResponse {
     pub fn text_preview(text: &str) -> Option<String> {
-        let label = codex_protocol::queue_display::file_preview_label(text);
-        let text = match &label {
-            Cow::Owned(name) => name.as_str(),
-            Cow::Borrowed(raw) => codex_protocol::protocol::strip_user_message_prefix(raw),
-        };
+        let label = codex_protocol::queue_display::file_preview_alias(text);
+        let text = label
+            .as_deref()
+            .unwrap_or_else(|| codex_protocol::protocol::strip_user_message_prefix(text));
         Some(text.lines().next()?.chars().take(240).collect())
     }
 
