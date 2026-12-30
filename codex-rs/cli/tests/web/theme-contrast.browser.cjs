@@ -305,12 +305,11 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "groups",
             )),
           );
-          // Measure both ends of the title gradient against each row background.
-          const titleWash = await page.addStyleTag({
-            content: ".row-title { background-color: var(--title-wash); }",
-          });
-          all.push(...await renderedContrast(page, [".session-entry .row-title"], "title wash"));
-          await titleWash.evaluate((node) => node.remove());
+          const idle = `.session-row[data-thread-id="${selected.id}"]`;
+          const [name, directory] = await renderedContrast(
+            page, [idle + " .row-title", idle + " .row-project"], "idle session",
+          );
+          assert(name.ratio > directory.ratio, `${theme}/${scheme} emphasizes the session name`);
           all.push(
             ...(await renderedContrast(
               page,
