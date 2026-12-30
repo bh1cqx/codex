@@ -10,6 +10,23 @@ pub(super) struct SessionLink {
     turn: Option<String>,
 }
 
+pub(super) fn resume_target(
+    url: Option<&str>,
+    session: &mut Option<String>,
+    prompt: &mut Option<String>,
+) -> anyhow::Result<Option<(ThreadId, Option<ThreadId>)>> {
+    let Some(url) = url else { return Ok(None) };
+    let link = from_url(url)?;
+    if let Some(first) = session.replace(link.side.unwrap_or(link.main).to_string()) {
+        anyhow::ensure!(
+            prompt.is_none(),
+            "Resume with --from-link accepts one initial prompt."
+        );
+        *prompt = Some(first);
+    }
+    Ok(Some((link.main, link.side)))
+}
+
 impl SessionLink {
     pub(super) fn selected_turn<'a>(
         &'a self,
@@ -131,6 +148,40 @@ mod tests {
 
     const MAIN: &str = "00000000-0000-4000-8000-000000000001";
     const SIDE: &str = "00000000-0000-4000-8000-000000000002";
+
+    #[test]
+    fn linked_resume_selects_the_conversation_and_keeps_one_prompt() {
+        for (params, target, side) in [
+            (format!("thread={MAIN}"), MAIN, None),
+            (
+                format!("thread={MAIN}&side={SIDE}&focusTurn=old"),
+                SIDE,
+                Some(SIDE),
+            ),
+        ] {
+            let url = format!("https://ccx.example/?{params}");
+            let mut session = Some("Continue the review".into());
+            let mut prompt = None;
+            let (main, child) = resume_target(Some(&url), &mut session, &mut prompt)
+                .unwrap()
+                .unwrap();
+            assert_eq!(main.to_string(), MAIN);
+            assert_eq!(child.map(|id| id.to_string()).as_deref(), side);
+            assert_eq!(session.as_deref(), Some(target));
+            assert_eq!(prompt.as_deref(), Some("Continue the review"));
+        }
+        let url = format!("https://ccx.example/?thread={MAIN}");
+        assert!(
+            resume_target(Some(&url), &mut Some("one".into()), &mut Some("two".into())).is_err()
+        );
+        let mut literal = Some(url.clone());
+        assert!(
+            resume_target(None, &mut literal, &mut None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(literal.as_deref(), Some(url.as_str()));
+    }
 
     #[test]
     fn generated_turn_urls_round_trip_without_page_state() {

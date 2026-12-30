@@ -122,6 +122,19 @@ async fn read_legacy_link_ids(
     Ok(selected)
 }
 
+pub(crate) async fn check_resume_web_link(
+    server: &mut AppServerSession,
+    main: ThreadId,
+    side: Option<ThreadId>,
+    selected: &crate::resume_picker::SessionSelection,
+) -> Result<()> {
+    ensure!(
+        matches!(selected, crate::resume_picker::SessionSelection::Resume(target) if target.thread_id == side.unwrap_or(main)),
+        "The linked conversation is no longer selected."
+    );
+    check_active_link_target(server, main, side).await
+}
+
 async fn check_active_link_target(
     server: &mut AppServerSession,
     main: ThreadId,
@@ -158,12 +171,12 @@ async fn check_active_link_target(
     };
     ensure!(
         visible,
-        "The session must be in the active Command Center catalog. Restore an archived session before printing links."
+        "The session must be in the active Command Center catalog. Restore an archived session before using a web link."
     );
     if let Some(child) = side {
         ensure!(
             active_link_row(server, child, Some(main)).await?,
-            "The side chat must be in the active Command Center catalog. Restore an archived side chat before printing links."
+            "The side chat must be in the active Command Center catalog. Restore an archived side chat before using a web link."
         );
     }
     Ok(())

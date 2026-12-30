@@ -407,6 +407,10 @@ struct ResumeCommand {
     #[arg(value_name = "SESSION_ID")]
     session_id: Option<String>,
 
+    /// Resume the conversation in a copied CCX web link. A positional argument becomes the initial prompt.
+    #[arg(long, value_name = "URL", conflicts_with = "last")]
+    from_link: Option<String>,
+
     /// Continue the most recent session without showing the picker.
     #[arg(long = "last", default_value_t = false)]
     last: bool,
@@ -1787,14 +1791,20 @@ async fn dispatch_cli(
             app_cmd::run_app(app_cli).await?;
         }
         Some(Subcommand::Resume(ResumeCommand {
-            session_id,
+            mut session_id,
+            from_link,
             last,
             all,
             include_non_interactive,
             remote,
             config_overrides,
         })) => {
-            let SessionTuiCli(config_overrides) = config_overrides;
+            let SessionTuiCli(mut config_overrides) = config_overrides;
+            interactive.resume_web_link = session_link::resume_target(
+                from_link.as_deref(),
+                &mut session_id,
+                &mut config_overrides.prompt,
+            )?;
             interactive = finalize_resume_interactive(
                 interactive,
                 root_config_overrides.clone(),
@@ -3225,14 +3235,15 @@ enabled = true
     fn finalize_resume_from_args(args: &[&str]) -> TuiCli {
         let cli = MultitoolCli::try_parse_from(args).expect("parse");
         let MultitoolCli {
-            interactive,
+            mut interactive,
             config_overrides: root_overrides,
             subcommand,
             feature_toggles: _,
             remote: _,
         } = cli;
         let Subcommand::Resume(ResumeCommand {
-            session_id,
+            mut session_id,
+            from_link,
             last,
             all,
             include_non_interactive,
@@ -3242,7 +3253,13 @@ enabled = true
         else {
             unreachable!()
         };
-        let SessionTuiCli(resume_cli) = resume_cli;
+        let SessionTuiCli(mut resume_cli) = resume_cli;
+        interactive.resume_web_link = session_link::resume_target(
+            from_link.as_deref(),
+            &mut session_id,
+            &mut resume_cli.prompt,
+        )
+        .expect("valid resume target");
 
         finalize_resume_interactive(
             interactive,
@@ -3253,6 +3270,24 @@ enabled = true
             include_non_interactive,
             resume_cli,
         )
+    }
+
+    #[test]
+    fn resume_from_link_uses_normal_uuid_startup() {
+        let main = "00000000-0000-4000-8000-000000000001";
+        let url = format!("https://ccx.example/?thread={main}");
+        let opts = finalize_resume_from_args(&["codex", "resume", "--from-link", &url, "Continue"]);
+        assert_eq!(opts.resume_session_id.as_deref(), Some(main));
+        assert_eq!(opts.prompt.as_deref(), Some("Continue"));
+        assert_eq!(
+            opts.resume_web_link,
+            Some((codex_protocol::ThreadId::from_string(main).unwrap(), None))
+        );
+        assert!(!opts.resume_picker && !opts.resume_last);
+        assert!(
+            MultitoolCli::try_parse_from(["codex", "resume", "--last", "--from-link", &url])
+                .is_err()
+        );
     }
 
     fn finalize_fork_from_args(args: &[&str]) -> TuiCli {

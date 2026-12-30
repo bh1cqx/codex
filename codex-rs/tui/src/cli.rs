@@ -44,6 +44,10 @@ pub struct Cli {
     #[clap(skip)]
     pub resume_session_id: Option<String>,
 
+    /// Main session and optional saved side chat from a copied Command Center link.
+    #[clap(skip)]
+    pub resume_web_link: Option<(codex_protocol::ThreadId, Option<codex_protocol::ThreadId>)>,
+
     /// Launch overrides including the approval preset, scoped to the initial thread.
     #[clap(skip)]
     pub initial_approval_preset: Option<InitialApprovalPreset>,

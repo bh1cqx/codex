@@ -2559,6 +2559,24 @@ async fn run_ratatui_app(
         Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
     };
 
+    if let Some((main, side)) = cli.resume_web_link {
+        let proof = boxed_future!(session_turn_command::check_resume_web_link(
+            &mut app_server,
+            main,
+            side,
+            &session_selection,
+        ));
+        if let Err(err) = startup_draft
+            .run_until(&mut tui, proof)
+            .await
+            .map_err(color_eyre::Report::from)
+            .flatten()
+        {
+            shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
+            return Err(err);
+        }
+    }
+
     let mut initial_backends = app::backend_sessions::InitialBackendSessions::singleton(app_server);
     if cfg!(any(target_os = "macos", target_os = "linux", windows))
         && config.features.enabled(Feature::TuiMultiBackend)
