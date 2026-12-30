@@ -30,6 +30,7 @@ use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchSortKey;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
+use codex_protocol::queue_display::file_preview_alias;
 use codex_thread_store::LiteralMatcher;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
@@ -1121,6 +1122,8 @@ impl SourcePages {
                                 .as_deref()
                                 .is_some_and(|name| matcher.is_match(name))
                                 || matcher.is_match(&thread.preview)
+                                || file_preview_alias(&thread.preview)
+                                    .is_some_and(|label| matcher.is_match(&label))
                         });
                     }
                     self.missing_cwd_confirmation = self.unscoped;

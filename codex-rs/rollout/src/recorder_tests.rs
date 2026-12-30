@@ -2261,6 +2261,29 @@ fn fill_missing_thread_item_metadata_preserves_identity_and_prefers_state_git_fi
 }
 
 #[tokio::test]
+async fn file_preview_title_search_matches_displayed_and_raw_text_without_sqlite()
+-> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let prefix = format!("/home/attachments/prompt-{}", "c".repeat(64));
+    let path = |name: &str| serde_json::json!(format!("{prefix}/{name}"));
+    let preview = format!(
+        "Attached file {}Attached file {}",
+        path(r#"July "plan""#),
+        path("notes")
+    );
+    for term in [r#"July "plan", notes"#, prefix.as_str(), "no match"] {
+        let mut entries = vec![ThreadItem {
+            thread_id: Some(ThreadId::new()),
+            preview: Some(preview.clone()),
+            ..Default::default()
+        }];
+        filter_thread_items_by_search_term(home.path(), &mut entries, Some(term)).await?;
+        assert_eq!(entries.len(), usize::from(term != "no match"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn list_threads_search_repairs_stale_state_db_hits_before_returning() -> std::io::Result<()> {
     let home = TempDir::new().expect("temp dir");
     let config = test_config(home.path());

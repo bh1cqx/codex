@@ -1868,7 +1868,11 @@ fn push_thread_filters_with_preview<'a>(
         builder.push_bind(search_term);
         builder.push(") > 0 OR instr(threads.preview, ");
         builder.push_bind(search_term);
-        builder.push(") > 0)");
+        builder.push(
+            r#") > 0 OR (threads.preview GLOB 'Attached file "*' AND instr(ccx_file_preview(threads.preview), "#,
+        );
+        builder.push_bind(search_term);
+        builder.push(") > 0))");
     }
     if let Some(anchor) = anchor {
         let anchor_ts = datetime_to_epoch_millis(anchor.ts);

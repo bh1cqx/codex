@@ -14,18 +14,19 @@ pub fn file_label(text: String) -> String {
 
 /// Label a saved prompt whose concatenated text inputs are all uploaded files.
 pub fn file_preview_label(text: &str) -> Cow<'_, str> {
-    let Some((mut label, mut remaining)) = take_file_label(text) else {
-        return Cow::Borrowed(text);
-    };
+    file_preview_alias(text).map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// Alternate searchable title for a first prompt composed entirely of uploads.
+pub fn file_preview_alias(text: &str) -> Option<String> {
+    let (mut label, mut remaining) = take_file_label(text)?;
     while !remaining.is_empty() {
-        let Some((name, rest)) = take_file_label(remaining) else {
-            return Cow::Borrowed(text);
-        };
+        let (name, rest) = take_file_label(remaining)?;
         label.push_str(", ");
         label.push_str(&name);
         remaining = rest;
     }
-    Cow::Owned(label)
+    Some(label)
 }
 
 fn take_file_label(text: &str) -> Option<(String, &str)> {

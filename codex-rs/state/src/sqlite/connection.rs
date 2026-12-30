@@ -40,6 +40,7 @@ pub(super) async fn connect_once(
     options: &SqliteConnectOptions,
     journal_mode_policy: JournalModePolicy,
     kind: DatabaseKind,
+    register_file_preview: bool,
 ) -> Result<SqlitePool, Error> {
     // SQLx retries after_connect errors, eventually replacing them with PoolTimedOut.
     // Return the first initialization error directly while opening this pool.
@@ -62,6 +63,9 @@ pub(super) async fn connect_once(
         let init_error_tx = init_error_tx.clone();
         Box::pin(async move {
             let result = async {
+                if register_file_preview {
+                    super::file_preview::register(connection).await?;
+                }
                 let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
                     .fetch_one(&mut *connection)
                     .await?;

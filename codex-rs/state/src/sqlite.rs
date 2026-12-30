@@ -36,6 +36,7 @@ use tokio::sync::OnceCell;
 
 mod busy_retry;
 mod connection;
+mod file_preview;
 mod nfs;
 mod private;
 pub mod rollout_images;
@@ -611,9 +612,14 @@ impl SqliteConfig {
             .log_statements(LevelFilter::Off);
         // Each failed attempt closes its pool before initialization is retried.
         let connect = || async {
-            connect_once(&options, journal_mode_policy, kind)
-                .await
-                .map_err(anyhow::Error::from)
+            connect_once(
+                &options,
+                journal_mode_policy,
+                kind,
+                recover_spec.is_some_and(|spec| matches!(spec.kind, DbKind::State)),
+            )
+            .await
+            .map_err(anyhow::Error::from)
         };
         let pool = retry_on_busy(connect).await?;
         let validation_result = self

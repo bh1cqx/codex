@@ -1936,9 +1936,6 @@ async fn filter_thread_items_by_search_term(
         return Ok(());
     };
 
-    // The file-backed fallback only has the thread title in the sidecar session index.
-    // Match the SQLite path's title substring filter so search pagination behaves the same
-    // whether the state DB is available or not.
     let thread_ids = items
         .iter()
         .filter_map(|item| item.thread_id)
@@ -1948,6 +1945,11 @@ async fn filter_thread_items_by_search_term(
         item.thread_id
             .and_then(|thread_id| thread_names.get(&thread_id))
             .is_some_and(|title| title.contains(search_term))
+            || item.preview.as_deref().is_some_and(|preview| {
+                preview.contains(search_term)
+                    || codex_protocol::queue_display::file_preview_alias(preview)
+                        .is_some_and(|label| label.contains(search_term))
+            })
     });
     Ok(())
 }
