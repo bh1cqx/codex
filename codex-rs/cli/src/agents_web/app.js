@@ -2188,7 +2188,7 @@ function updateRecentSideTitle(button, chat, siblings, match = null) {
   const found = match?.exec(label);
   const end = found && found.index + found[0].length;
   const nameMatch = found && found.index < text.length
-    ? matchAt(text, found.index, Math.min(end, text.length), true).parts : null;
+    ? matchAt(text, found.index, Math.min(end, text.length), text.length > ccxBoot.catalogLabelLength).parts : null;
   renderCatalogMatch(name, text, nameMatch);
   if (identity) {
     if (!button.sideIdentity) {
