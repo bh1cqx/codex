@@ -97,10 +97,7 @@ async fn saved_parents(
             break;
         }
         let page = peer
-            .call(
-                "thread/list",
-                catalog_membership::indexed_params(&missing, sources, true),
-            )
+            .list_thread_metadata(catalog_membership::indexed_params(&missing, sources, true))
             .await?;
         let mut found = HashSet::new();
         for row in page["data"].as_array().context("Invalid session page")? {
@@ -335,10 +332,13 @@ async fn saved_recent(
     let all: Vec<_> = owners.keys().copied().collect();
     let batched = all.len() > 1;
     let first = peer
-        .call(
-            "thread/list",
-            list_params(&all, batched, None, None, first_page_size(all.len())),
-        )
+        .list_thread_metadata(list_params(
+            &all,
+            batched,
+            None,
+            None,
+            first_page_size(all.len()),
+        ))
         .await;
     let (batched, groups, mut initial) = match first {
         Ok(page) => (batched, vec![all], Some(page)),
@@ -371,11 +371,8 @@ async fn saved_recent(
         let mut page = match initial.take() {
             Some(page) => page,
             None => {
-                peer.call(
-                    "thread/list",
-                    list_params(&group, batched, None, None, limit),
-                )
-                .await?
+                peer.list_thread_metadata(list_params(&group, batched, None, None, limit))
+                    .await?
             }
         };
         let rows = page["data"]
@@ -411,7 +408,7 @@ async fn saved_recent(
             for ids in unseen.chunks(MAX_IDS) {
                 let params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
                               "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
-                let active = peer.call("thread/list", params).await?;
+                let active = peer.list_thread_metadata(params).await?;
                 let rows = active["data"]
                     .as_array()
                     .context("Invalid loaded side chat page")?;
@@ -471,10 +468,7 @@ async fn saved_recent(
                 None
             };
             page = peer
-                .call(
-                    "thread/list",
-                    list_params(&group, batched, Some(since), cursor, limit),
-                )
+                .list_thread_metadata(list_params(&group, batched, Some(since), cursor, limit))
                 .await?;
         }
     }
@@ -488,13 +482,7 @@ async fn active_parent(
     child: ThreadId,
     watched: &[ThreadId],
 ) -> Option<ThreadId> {
-    let reply = peer
-        .call(
-            "thread/read",
-            json!({"threadId":child,"includeTurns":false}),
-        )
-        .await
-        .ok()?;
+    let reply = peer.read_thread_metadata(child).await.ok()?;
     let row = &reply["thread"];
     let parent = id(&row["attachedToThreadId"])?;
     (id(&row["id"]) == Some(child)
@@ -571,13 +559,14 @@ pub(super) async fn list(
         *count += 1;
         chat.active || *count <= RECENT_SLOTS
     });
+    let native_preview = peer.matching_build;
     side::fill_prompt_previews(
         &mut peer,
         chats
             .iter_mut()
             .filter(|chat| chat.storage == "attached" && chat.name.is_none())
             .map(|chat| (chat.id, &mut chat.preview)),
-        side::matching_build(&info),
+        native_preview,
     )
     .await;
     Ok(Page {

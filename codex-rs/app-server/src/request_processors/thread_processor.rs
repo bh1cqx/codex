@@ -113,6 +113,7 @@ const MAX_STREAM_SEARCH_TERM_BYTES: usize = 64 * 1024;
 pub(crate) enum ThreadListDelivery {
     Rows,
     Table,
+    Metadata,
     ByLabel,
     LabelMetadata,
     SavedIds,
@@ -4011,7 +4012,10 @@ impl ThreadRequestProcessor {
             |thread| thread,
         )
         .await;
-        if matches!(delivery, ThreadListDelivery::LabelMetadata) {
+        if matches!(
+            delivery,
+            ThreadListDelivery::Metadata | ThreadListDelivery::LabelMetadata
+        ) {
             for thread in &mut data {
                 omit_unneeded_preview(thread, label.as_deref());
             }
@@ -4031,6 +4035,7 @@ impl ThreadRequestProcessor {
         };
         Ok(Some(match delivery {
             ThreadListDelivery::Table => ClientResponsePayload::ThreadListTable(response),
+            ThreadListDelivery::Metadata => ClientResponsePayload::ThreadListMetadata(response),
             ThreadListDelivery::ByLabel => ClientResponsePayload::ThreadListByLabel(response),
             ThreadListDelivery::LabelMetadata => {
                 ClientResponsePayload::ThreadListLabelMetadata(response)

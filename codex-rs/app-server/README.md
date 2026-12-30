@@ -202,6 +202,11 @@ and read receipts. Continue a short page with its `nextCursor`. A result with
 Retry the original query without the budget when ready. Set `allowGzip: false`
 to receive plain JSON pages.
 
+The experimental `thread/list/metadata` method accepts the same filters and
+cursors as `thread/list`. It returns an empty `preview` on each row, including
+unnamed sessions. Side-chat discovery uses the names, relationships and status
+from these rows and reads a child’s own first prompt when it needs a label.
+
 Clients with `experimentalApi: true` can use `thread/list/savedIds` or
 `thread/search/savedIds` to page through saved root session IDs. They accept the
 same parameters and forward cursors as `thread/list` and `thread/search`.

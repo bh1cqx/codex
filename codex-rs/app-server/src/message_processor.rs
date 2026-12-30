@@ -1882,6 +1882,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::Table)
                     .await
             }
+            ClientRequest::ThreadListMetadata { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::Metadata)
+                    .await
+            }
             ClientRequest::ThreadListByLabel { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::ByLabel)

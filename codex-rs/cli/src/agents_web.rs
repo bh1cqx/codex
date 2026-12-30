@@ -2871,6 +2871,7 @@ struct DaemonRpc {
     socket: WebSocketStream<UnixStream>,
     id: u32,
     account_lookup: catalog_membership::AccountLookup,
+    matching_build: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -2987,9 +2988,11 @@ impl DaemonRpc {
             socket,
             id: 0,
             account_lookup: Default::default(),
+            matching_build: false,
         };
         let initialized = peer.call("initialize",json!({"clientInfo":{"name":client_name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":required_human_approval}})).await?;
         peer.account_lookup = catalog_membership::account_lookup(&initialized);
+        peer.matching_build = side::matching_build(&initialized);
         peer.socket
             .send(DaemonMessage::text(r#"{"method":"initialized"}"#))
             .await?;
@@ -3008,6 +3011,28 @@ impl DaemonRpc {
         .await
         .context("The daemon request timed out")?
     }
+    async fn list_thread_metadata(
+        &mut self,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let method = if self.matching_build {
+            "thread/list/metadata"
+        } else {
+            "thread/list"
+        };
+        self.call(method, params).await
+    }
+
+    async fn read_thread_metadata(&mut self, id: ThreadId) -> anyhow::Result<serde_json::Value> {
+        if self.matching_build {
+            self.call("thread/readMetadata", json!({"threadId":id}))
+                .await
+        } else {
+            self.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+                .await
+        }
+    }
+
     async fn read_catalog_pages(
         &mut self,
         method: &str,

@@ -897,6 +897,14 @@ client_request_definitions! {
         manual_payload_conversion: manual,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/metadata")]
+    /// Return the usual catalog page with an empty first-prompt preview on each row.
+    ThreadListMetadata => "thread/list/metadata" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/compressed")]
     /// List the same rows and cursors, with optional lossless gzip encoding for large pages.
     ThreadListCompressed => "thread/list/compressed" {

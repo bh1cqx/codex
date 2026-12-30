@@ -868,6 +868,7 @@ async fn pipelined_side_previews_match_their_replies_and_continuations() -> anyh
         socket: client,
         id: 0,
         account_lookup: Default::default(),
+        matching_build: false,
     };
     let mut previews: [String; 4] = Default::default();
     fill_prompt_previews(&mut peer, children.into_iter().zip(&mut previews), false).await;
@@ -895,6 +896,7 @@ async fn preview_deadlines_cover_blocked_writes_and_preserve_received_labels() -
             socket,
             id: 0,
             account_lookup: Default::default(),
+            matching_build: false,
         };
         let mut label = String::new();
         fill_prompt_previews(
@@ -916,6 +918,7 @@ async fn preview_deadlines_cover_blocked_writes_and_preserve_received_labels() -
             socket,
             id: 0,
             account_lookup: Default::default(),
+            matching_build: false,
         };
         let mut labels: [String; 2] = Default::default();
         let read = fill_prompt_previews(

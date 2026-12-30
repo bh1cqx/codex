@@ -314,6 +314,7 @@ mod tests {
             socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
             id: 0,
             account_lookup: Default::default(),
+            matching_build: false,
         };
         let mut socket = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         let daemon = tokio::spawn(async move {

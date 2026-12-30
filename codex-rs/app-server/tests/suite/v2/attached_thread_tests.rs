@@ -161,16 +161,22 @@ async fn saved_attached_thread_upgrade_restart_and_delete(recovery: Recovery) ->
     let mut cursor = None;
     let mut found = Vec::new();
     loop {
+        let params = json!({"attachedToThreadId": parent, "limit": 1, "cursor": cursor});
         let id = mcp
-            .send_raw_request(
-                "thread/list",
-                Some(json!({
-                    "attachedToThreadId": parent, "limit": 1, "cursor": cursor
-                })),
-            )
+            .send_raw_request("thread/list", Some(params.clone()))
             .await?;
         let page: ThreadListResponse = mcp.read_response(id).await?;
         assert_eq!(page.data.len(), 1);
+        let id = mcp
+            .send_raw_request("thread/list/metadata", Some(params))
+            .await?;
+        let metadata: ThreadListResponse = mcp.read_response(id).await?;
+        let mut expected = page.clone();
+        expected.data[0].preview.clear();
+        assert_eq!(
+            serde_json::to_value(metadata)?,
+            serde_json::to_value(expected)?
+        );
         found.push(page.data[0].id.clone());
         cursor = page.next_cursor;
         if cursor.is_none() {
@@ -302,6 +308,18 @@ async fn saved_attached_thread_upgrade_restart_and_delete(recovery: Recovery) ->
             .send_raw_request("thread/list", Some(params.clone()))
             .await?;
         let by_title: ThreadListResponse = mcp.read_response(id).await?;
+        let id = mcp
+            .send_raw_request("thread/list/metadata", Some(params.clone()))
+            .await?;
+        let metadata: ThreadListResponse = mcp.read_response(id).await?;
+        let mut expected = by_title.clone();
+        for thread in &mut expected.data {
+            thread.preview.clear();
+        }
+        assert_eq!(
+            serde_json::to_value(metadata)?,
+            serde_json::to_value(expected)?
+        );
         let id = mcp.send_raw_request("thread/search", Some(params)).await?;
         let by_content: ThreadSearchResponse = mcp.read_response(id).await?;
         for results in [
