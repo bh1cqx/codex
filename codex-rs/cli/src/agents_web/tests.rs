@@ -853,6 +853,45 @@ fn initial_catalog_reads_require_a_request_and_supported_daemon() -> anyhow::Res
     Ok(())
 }
 
+#[test]
+fn bounded_catalog_pages_are_scoped_to_the_negotiated_startup_read() -> anyhow::Result<()> {
+    for (requested, matching, gzip) in [
+        (true, true, false),
+        (true, true, true),
+        (false, true, false),
+        (true, false, true),
+    ] {
+        let mut tab = BrowserTab::default();
+        let init = json!({"id":1,"method":"initialize","params":{
+            "webCatalogPages":true, "webBoundedCatalogPages":requested,"webCatalogGzip":gzip
+        }});
+        let Ok(Some(BrowserRequest::Forward(to_daemon))) =
+            client_message(&init.to_string(), &mut tab, "/test")
+        else {
+            panic!("expected initialize");
+        };
+        assert!(!to_daemon.contains("webBoundedCatalogPages"));
+        tab.matching_daemon_build = matching;
+        for mut first in initial_catalog_pages() {
+            let mut ordinary = first.clone();
+            tab.prepare_boot_catalog_page(&mut first)
+                .map_err(anyhow::Error::msg)?;
+            tab.prepare_request(&mut ordinary)
+                .map_err(anyhow::Error::msg)?;
+            let bounded = requested && matching;
+            assert_eq!(
+                first.method == "thread/list/compressed",
+                bounded || (matching && gzip)
+            );
+            let params = first.params.unwrap();
+            assert_eq!(params.get("maxPageBytes").is_some(), bounded);
+            assert_eq!(params["allowGzip"].as_bool(), bounded.then_some(gzip));
+            assert!(ordinary.params.unwrap().get("maxPageBytes").is_none());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1552,6 +1591,11 @@ fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
     assert_eq!(catalog["id"], "web-boot-init");
     assert_eq!(catalog["method"], "initialize");
     assert_eq!(catalog["params"]["webCatalogPages"], true);
+    assert!(catalog["params"].get("webBoundedCatalogPages").is_none());
+    let bounded =
+        parse(&format!("{startup}, codex-route.catalog-budget"))?.context("bounded catalog")?;
+    assert_eq!(bounded["params"]["webCatalogPages"], true);
+    assert_eq!(bounded["params"]["webBoundedCatalogPages"], true);
     for (kind, preview) in [("session", true), ("turn", false)] {
         let params =
             parse(&format!("{startup}, codex-route.{kind}.{thread}"))?.context("direct")?;

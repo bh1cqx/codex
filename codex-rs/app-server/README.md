@@ -194,6 +194,14 @@ completion races cancellation. Unknown or finished IDs are no-ops. `thread/searc
 targets `thread/search`, `thread/search/savedIds`, and `thread/search/savedCount`. A JavaScript client can connect an
 `AbortSignal` listener to the corresponding cancel RPC.
 
+The Command Center can request a bounded first catalog page from a matching daemon
+with the experimental `thread/list/compressed` method. `maxPageBytes` limits the
+UTF-8 JSON size of the page before compression. Complete rows retain their previews
+and read receipts. Continue a short page with its `nextCursor`. A result with
+`webCatalogDeferred: true` means the page envelope or its first row did not fit.
+Retry the original query without the budget when ready. Set `allowGzip: false`
+to receive plain JSON pages.
+
 Clients with `experimentalApi: true` can use `thread/list/savedIds` or
 `thread/search/savedIds` to page through saved root session IDs. They accept the
 same parameters and forward cursors as `thread/list` and `thread/search`.

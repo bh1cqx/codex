@@ -1062,8 +1062,11 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
     if browser_protocols(headers).any(|p| p == "codex-catalog-gzip") {
         params["webCatalogGzip"] = true.into();
     }
-    if route == "catalog" {
+    if matches!(route, "catalog" | "catalog-budget") {
         params["webCatalogPages"] = true.into();
+        if route == "catalog-budget" {
+            params["webBoundedCatalogPages"] = true.into();
+        }
     } else {
         let (kind, id) = route.split_once('.')?;
         if !matches!(kind, "session" | "turn") {
@@ -2439,7 +2442,7 @@ async fn relay(
                             && tab.supports_catalog_boot()
                         {
                             for mut page in initial_catalog_pages() {
-                                tab.prepare_request(&mut page).map_err(anyhow::Error::msg)?;
+                                tab.prepare_boot_catalog_page(&mut page).map_err(anyhow::Error::msg)?;
                                 daemon.send(DaemonMessage::text(serde_json::to_string(&page)?)).await?;
                             }
                         }
@@ -3784,6 +3787,11 @@ fn client_message(
                     .params
                     .as_ref()
                     .is_some_and(|p| p["webCatalogPages"] == true);
+            tab.bounded_catalog_pages = tab.requested_catalog_pages
+                && req
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["webBoundedCatalogPages"] == true);
             tab.initial_opening = if first && !tab.requested_catalog_pages {
                 req.params
                     .as_ref()
@@ -4563,6 +4571,7 @@ struct BrowserTab {
     requested_catalog_items: bool,
     initial_opening: Option<InitialOpening>,
     requested_catalog_pages: bool,
+    bounded_catalog_pages: bool,
     requested_idle_restart: bool,
     catalog_refreshes: HashSet<RequestId>,
     requested_drain: bool,
@@ -5079,6 +5088,21 @@ impl BrowserTab {
             Some("paginated") if self.daemon_release >= Some((0, 146, 0, true)) => Ok(()),
             _ => Err("This Codex daemon does not support forking this session through a turn."),
         }
+    }
+
+    fn prepare_boot_catalog_page(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
+        self.prepare_request(req)?;
+        if self.bounded_catalog_pages && self.matching_daemon_build {
+            // Share the 1 MiB boot buffer between recent rows, pins and other startup frames.
+            let params = req
+                .params
+                .as_mut()
+                .expect("boot catalog request has parameters");
+            params["maxPageBytes"] = ((1_u32 << 20) / 3).into();
+            params["allowGzip"] = self.requested_catalog_gzip.into();
+            req.method = "thread/list/compressed".into();
+        }
+        Ok(())
     }
 
     fn prepare_request(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {

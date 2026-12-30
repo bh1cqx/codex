@@ -273,7 +273,8 @@ const ccxBoot = (() => {
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
-  let recentRows, pinnedRows, catalogFocus, titleGraphemes, catalogFrame;
+  let recentRows, pinnedRows, pinOrderComplete = false, catalogFocus, titleGraphemes, catalogFrame;
+  let pendingCatalogPages;
   let rowPress, openCatalogRow, syncOpeningSelection;
   function clearRowPress() {
     rowPress?.abort();
@@ -518,7 +519,7 @@ const ccxBoot = (() => {
               seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
               row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
           // A recent row identifies a pin but does not give its section position.
-          if (!pinnedRows && row.section?.id === catalog[1].params.sectionId) continue;
+          if (group === recent && !pinOrderComplete && row.section?.id === catalog[1].params.sectionId) continue;
           seen.add(row.id);
           group.push(row);
         }
@@ -592,15 +593,30 @@ const ccxBoot = (() => {
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64) return discard();
     if (data.length > 1024 * 1024 - frameSize) {
+      for (const [id, page] of pendingCatalogPages ?? []) {
+        if (event.catalogMessage?.id === id || data.startsWith(`{"id":${JSON.stringify(id)},"result":`)) {
+          page.deferred = true;
+          pendingCatalogPages.delete(id);
+          return;
+        }
+      }
       // A matching gateway starts this response with its ID. Leave large turns for the normal read.
       if (!turnCursor || !data.startsWith('{"id":"web-boot-turn","result":')) return discard();
       turnCursor = undefined;
       return;
     }
-    frameSize += data.length;
     let msg;
     try { msg = event.catalogMessage ?? JSON.parse(data); } catch { return discard(); }
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
+    if (msg.method === undefined && pendingCatalogPages?.has(msg.id)) {
+      const page = pendingCatalogPages.get(msg.id);
+      pendingCatalogPages.delete(msg.id);
+      if (msg.result?.webCatalogDeferred === true) {
+        page.deferred = true;
+        return;
+      }
+    }
+    frameSize += data.length;
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
@@ -620,8 +636,10 @@ const ccxBoot = (() => {
             (!pins || (page.data.every(row => row?.section?.id === catalog[1].params.sectionId) &&
               new Set(page.data.map(row => row.id)).size === page.data.length))) {
           const firstPins = pins && !pinnedRows;
-          if (pins) pinnedRows = page.data;
-          else recentRows = page.data.slice(0, 25);
+          if (pins) {
+            pinnedRows = page.data;
+            pinOrderComplete = page.nextCursor == null;
+          } else recentRows = page.data.slice(0, 25);
           // Show the first rows as soon as their markup exists. Batch later page updates.
           if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
             (refreshCatalog ?? watchCatalog)();
@@ -651,7 +669,9 @@ const ccxBoot = (() => {
           const combined = canOpenAndResume && Boolean(window.navigation);
           openSavedSession(combined, combined && msg.result.webInitialOpening === direct);
         } else if (ordinaryCatalog && msg.result?.webCatalogBoot === true) {
-          catalog = [...catalogPages(), ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
+          const pages = catalogPages();
+          pendingCatalogPages = new Map(pages.map(q => [q.id, q]));
+          catalog = [...pages, ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
             ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
           // A supporting gateway already sent both list requests when its daemon initialized.
           for (const request of catalog.slice(msg.result.webCatalogPages === true ? 2 : 0))
@@ -712,7 +732,7 @@ const ccxBoot = (() => {
       pending.send(JSON.stringify({ id: handshake.id, method: "initialize",
         params: direct && window.navigation && sameVisit()
           ? { ...handshake.params, webInitialOpening: { threadId: direct, preview: wantsPreview } }
-          : ordinaryCatalog ? { ...handshake.params, webCatalogPages:true } : handshake.params }));
+          : ordinaryCatalog ? { ...handshake.params, webCatalogPages:true, webBoundedCatalogPages:true } : handshake.params }));
     } catch {
       discard();
     }
@@ -722,7 +742,8 @@ const ccxBoot = (() => {
     startupVisit?.abort();
     openingRow = undefined;
     if (!catalogPeer) hideCatalog(true);
-    recentRows = pinnedRows = undefined;
+    recentRows = pinnedRows = pendingCatalogPages = undefined;
+    pinOrderComplete = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
         try { if (invalidatesOpening(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
@@ -748,7 +769,7 @@ const ccxBoot = (() => {
   // Leave the fragment for any launcher that runs before app.js takes the socket.
   if (canConnect(initialToken)) {
     try {
-      const startupRoute = ordinaryCatalog ? "catalog" : direct && window.navigation &&
+      const startupRoute = ordinaryCatalog ? "catalog-budget" : direct && window.navigation &&
         `${wantsPreview ? "session" : "turn"}.${direct}`;
       pending = orderedCatalogSocket(connect(initialToken, startupRoute));
       pending.addEventListener("open", initialize, { once: true });

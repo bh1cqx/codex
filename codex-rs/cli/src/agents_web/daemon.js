@@ -3168,7 +3168,16 @@ export function createAgentClient({
   function request(method, params, applyResult, signal, adoptId) {
     if (bootCatalog && !applyResult && !signal && adoptId === undefined) {
       const match = bootCatalog.pages.findIndex(q => q.method === method && sameCatalogData(q.params, params));
-      if (match !== -1) return bootCatalog.pages.splice(match, 1)[0].promise;
+      if (match !== -1) {
+        const page = bootCatalog.pages.splice(match, 1)[0].promise;
+        if (method !== "thread/list") return page;
+        const peer = socket, account = catalogAccount;
+        return page.then(result => {
+          if (result?.webCatalogDeferred !== true) return result;
+          if (socket !== peer || catalogAccount !== account) throw new Error("The session catalog changed.");
+          return request(method, params);
+        });
+      }
     }
     if (!signal && method === "thread/list" && params?.sectionId)
       signal = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -5470,11 +5479,11 @@ export function createAgentClient({
     tryCombinedCatalog = false;
   }
 
-  async function listCatalog(limit, recentOnly) {
+  async function listCatalog(limit, recentOnly, onPrefix) {
     const peer = socket;
     if (tryCombinedCatalog) {
       try {
-        return [await listSource(CATALOG_SOURCES, limit, false, recentOnly)];
+        return [await listSource(CATALOG_SOURCES, limit, false, recentOnly, onPrefix)];
       } catch (error) {
         checkCombinedSourceError(error, peer);
       }
@@ -5487,6 +5496,7 @@ export function createAgentClient({
     limit,
     pinned = false,
     recentOnly = false,
+    onPrefix,
   ) {
     const rows = [];
     let missingReceipts = false;
@@ -5527,6 +5537,11 @@ export function createAgentClient({
           }),
           readState: readReceipt(page.readStates?.[row.id]),
         });
+      if (onPrefix && !cursor && page.nextCursor && page.data.length && rows.length < readLimit) {
+        // Later pages can still reorder recent rows tied at the cursor.
+        const end = orderTime(page.data.at(-1));
+        onPrefix(pinned ? checkedPinRows(rows) : rows.filter(row => orderTime(row) !== end), pinned, false);
+      }
       // Reuse older pages for one minute while the newest page has the same members and boundary.
       if (
         !cursor &&
@@ -5729,17 +5744,18 @@ export function createAgentClient({
     return ids.map(id => stored.get(id) ?? found.get(id)).filter(row => row && visibleThread(row) && row.archived !== true);
   }
 
-  async function listPins() {
+  function checkedPinRows(rows) {
+    if (new Set(rows.map(row => row.id)).size !== rows.length ||
+        rows.some(row => row.section?.id !== pinnedSectionId)) throw new Error(PINS_CHANGED);
+    return rows.filter(visibleThread);
+  }
+  async function listPins(onPrefix) {
     if (!pinnedSectionId) return [];
     if (tryCombinedCatalog) {
       const peer = socket;
       try {
-        const ordered = await listSource(CATALOG_SOURCES, Infinity, true);
-        if (!ordered) return null;
-        const rows = ordered.rows;
-        if (new Set(rows.map(row => row.id)).size !== rows.length ||
-            rows.some(row => row.section?.id !== pinnedSectionId)) throw new Error(PINS_CHANGED);
-        return rows.filter(visibleThread);
+        const ordered = await listSource(CATALOG_SOURCES, Infinity, true, false, onPrefix);
+        return ordered && checkedPinRows(ordered.rows);
       } catch (error) {
         checkCombinedSourceError(error, peer);
       }
@@ -7547,8 +7563,8 @@ export function createAgentClient({
     listing = batch;
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     // Show confirmed roots as either first page arrives, until the complete batch takes over.
-    let firstPins = [], firstRecent = [];
-    function showFirstPage(source, pinned) {
+    let firstPins = [], firstRecent = [], completePins = false;
+    function showFirstPage(source, pinned, complete = true) {
       if (!currentListing() || state.catalogStatus !== "loading" || batch.previous.length ||
           batch.filterPage !== filterPage || batch.pinRevision !== pinRevision ||
           state.threads !== (batch.initialRows ?? batch.previous)) return;
@@ -7558,24 +7574,27 @@ export function createAgentClient({
           page.set(row.id, { ...row, isPinned: pinned || threadIsPinned(row), ...batch.patches.get(row.id) });
       }
       if (!page.size) return;
-      if (pinned) firstPins = [...page.values()];
-      else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
+      if (pinned) {
+        firstPins = [...page.values()];
+        completePins = complete;
+      } else firstRecent = [...page.values()].sort(byCatalogOrder).slice(0, visible);
       const pins = new Set(firstPins.map(row => row.id));
-      const rows = [...firstPins, ...firstRecent.filter(row => firstPins.length ? !pins.has(row.id) : !row.isPinned)];
+      const rows = [...firstPins, ...firstRecent.filter(row => !pins.has(row.id) && (completePins || !row.isPinned))];
       if (!rows.length) return;
       batch.initialRows = rows;
       replaceCatalogRows(batch.initialRows);
       changed();
       onInitialCatalogPages?.(batch.initialRows);
     }
+    const onPrefix = state.catalogStatus === "loading" && !batch.previous.length ? showFirstPage : undefined;
     batch.promise = Promise.all([
-      listCatalog(visible, reuseOlder).then(pages => {
+      listCatalog(visible, reuseOlder, onPrefix).then(pages => {
         if (state.catalogStatus === "loading" && !batch.previous.length)
           showFirstPage(pages.flatMap(page => page.rows), false);
         return pages;
       }),
       loadedIds(),
-      listPins().then(rows => {
+      listPins(onPrefix).then(rows => {
         if (rows?.length) showFirstPage(rows, true);
         return rows;
       }),
@@ -13153,7 +13172,7 @@ export function createAgentClient({
     }
     const adoptCatalog = pages => pages && ({
       patches: new Map(),
-      pages: pages.map(q => {
+      pages: pages.filter(q => !q.deferred).map(q => {
         const promise = request(q.method, null, undefined, AbortSignal.timeout(READ_TIMEOUT_MS), q.id);
         promise.catch(() => {});
         return { ...q, promise };
