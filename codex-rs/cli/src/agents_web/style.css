@@ -72,7 +72,7 @@
   color: var(--ink);
   background: var(--canvas);
 }
-#catalog, #navigator, #catalog-preview, #archive-preview {
+#catalog, #navigator, #catalog-preview, #archive-preview, .theme-preview-head {
   --mono: var(--list-font-family, var(--general-font-family, var(--font-mono)));
   font-family: var(--list-font-family, inherit);
 }
@@ -93,9 +93,6 @@
 #catalog-preview-title, #archive-preview-name, .finder-session-title, .menu-session-title,
 .catalog-side-chat > bdi {
   font-family: var(--title-font-family, inherit);
-}
-.theme-preview-head strong {
-  font-family: var(--title-font-family, var(--general-font-family, var(--font-palatino)));
 }
 @media (max-width: 760px) {
   :root {
@@ -1993,7 +1990,8 @@ kbd {
   border-radius: 50%;
   background: var(--accent);
 }
-.row-title {
+.row-title,
+.theme-preview-head strong {
   text-align: start;
   color: color-mix(in srgb, var(--accent) 55%, var(--ink));
   font-family: var(--title-font-family, var(--list-font-family, var(--general-font-family, var(--font-palatino))));
@@ -2009,7 +2007,7 @@ kbd {
 .session-row[aria-current="true"] {
   --row-status-text: var(--catalog-selected-muted, var(--muted));
 }
-:root[data-palette="github-contrast"] .row-title,
+:root[data-palette="github-contrast"] :is(.row-title, .theme-preview-head strong),
 .session-row[aria-current="true"] .row-title,
 .session-entry[data-selected] > .session-face .row-title,
 :root[data-session-color-style="background"] .session-face[data-color] .row-title {
@@ -2372,18 +2370,13 @@ kbd {
   #workspace[data-connected] {
     & :is(#session-list, #thread-status) .pill[data-status="working"]::before,
     & #turn-status[data-status="working"] #turn-state-label::before {
-      --working-halo: light-dark(rgb(255 255 255 / 42%), rgb(16 22 36 / 42%));
       animation: working-breathe 2.8s ease-in-out infinite;
     }
   }
 }
 @keyframes working-breathe {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 var(--working-halo);
-  }
   50% {
-    box-shadow: 0 0 2px 3px var(--working-halo);
+    transform: scale(1.4);
   }
 }
 .pill[data-status="idle"] {

@@ -73,8 +73,11 @@ async function verify(browser) {
     await family(tab, "#catalog", /Georgia/);
     await family(tab, "#font-families", /Georgia/);
     await family(tab, ".theme-preview-row code", /monospace/);
-    await choose("Session titles", "palatino");
     await choose("Session list", "verdana");
+    await family(tab, ".row-title", /Verdana/);
+    await family(tab, ".theme-preview-head strong", /Verdana/);
+    await family(tab, ".theme-preview-head .pill", /Verdana/);
+    await choose("Session titles", "palatino");
     await choose("Conversation", "inter");
     await choose("Code", "georgia");
     await family(tab, ".row-title", /Palatino/);
