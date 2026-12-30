@@ -16378,10 +16378,15 @@ test("opening an attached side loads its shortcuts alongside the child from one 
 
 test("a direct side link uses the verified parent or resumes it when the lookup lacks a usable parent", async t => {
   const parent = row(sideParent, 1, {canAcceptDirectInput:true, ephemeral:false});
-  for (const [attachedToThreadId, parentThread, reusesParent] of [
+  const stored = {...parent, source:"cli", status:{type:"notLoaded"}, canAcceptDirectInput:null};
+  const build = "c".repeat(40);
+  for (const [attachedToThreadId, parentThread, reusesParent, matching] of [
     [sideParent, parent, true],
     [sideParent, undefined, false],
-    [sideParent, {...parent, status:{type:"notLoaded"}}, false],
+    [sideParent, stored, false],
+    [sideParent, stored, true, true],
+    [sideParent, {...stored, source:{subAgent:{thread_spawn:{}}}}, false, true],
+    [sideParent, {...stored, historyMode:"legacy"}, false, true],
     [otherMain, parent, false],
   ]) {
     let verify, resume, switched = false;
@@ -16389,7 +16394,7 @@ test("a direct side link uses the verified parent or resumes it when the lookup 
     const {client, peer} = await fixture(t, (p,q) => {
       if (q.method === "initialize") {
         assert.equal(q.params.webSideLinkOpen, true);
-        p.respond(q, {userAgent:"codex/0.181.0",webSideLinkOpen:true});
+        p.respond(q, {userAgent:"codex/0.181.0",webSideLinkOpen:true,buildCommit:build,webServerBuildCommit:matching ? build : null});
       } else if (q.method === "thread/resume" && q.params.threadId === sideParent) resume=q;
       else if (q.method === "web/catalog/linkedSide") verify=q;
       else {

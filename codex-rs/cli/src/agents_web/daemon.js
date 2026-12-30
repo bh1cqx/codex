@@ -8932,8 +8932,13 @@ export function createAgentClient({
         ensureCurrent();
         try {
           const parentView = saved?.parentThread;
-          if (parentView?.id === parent && activeOriginSession(parentView) &&
-              ["idle", "active"].includes(parentView.status?.type) && typeof parentView.canAcceptDirectInput === "boolean") {
+          const loaded = ["idle", "active"].includes(parentView?.status?.type) &&
+            typeof parentView.canAcceptDirectInput === "boolean";
+          // The matching bridge verifies the saved parent's workspace and the child's attachment.
+          const stored = matchingBuilds && parentView?.status?.type === "notLoaded" &&
+            parentView.ephemeral === false && parentView.historyMode === "paginated" &&
+            ["cli", "vscode", "appServer", "exec"].includes(parentView.source);
+          if (parentView?.id === parent && activeOriginSession(parentView) && (loaded || stored)) {
             thread = parentView;
           } else {
             ({ thread } = await request("thread/resume", { threadId: parent, excludeTurns: true }));

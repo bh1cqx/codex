@@ -1574,6 +1574,8 @@ async fn archive_validates_saved_membership_and_confirms_external_or_repeated_ar
         let (stream, _) = server.accept().await?;
         let mut peer = tokio_tungstenite::accept_async(stream).await?;
         let mut moves = 0;
+        let mut workspaces = 0;
+        let mut resumes = 0;
         while let Some(frame) = peer.next().await {
             let frame = frame?;
             if frame.is_close() {
@@ -1584,6 +1586,25 @@ async fn archive_validates_saved_membership_and_confirms_external_or_repeated_ar
             let result = match q["method"].as_str() {
                 Some("initialize") => json!({}),
                 Some("initialized") => continue,
+                Some("thread/savedMembership") => {
+                    assert_eq!(
+                        params,
+                        &json!({"threadId":parent,"includeSideWorkspace":true})
+                    );
+                    workspaces += 1;
+                    json!({"visible":workspaces > 1,"sideWorkspaceEnabled":true})
+                }
+                Some("thread/resume") => {
+                    assert_eq!(params, &json!({"threadId":parent,"excludeTurns":true}));
+                    resumes += 1;
+                    if resumes == 1 {
+                        peer.send(DaemonMessage::text(json!({"id":q["id"],"error":{
+                            "code":-32600,"message":format!("thread {parent} already has an active writer")
+                        }}).to_string())).await?;
+                        continue;
+                    }
+                    json!({"thread":{"id":parent,"ephemeral":false,"canAcceptDirectInput":resumes > 2}})
+                }
                 Some("thread/list") => {
                     assert_eq!(params["attachedToThreadId"], parent.to_string());
                     assert_eq!(params["currentAccountOnly"], true);
@@ -1631,22 +1652,33 @@ async fn archive_validates_saved_membership_and_confirms_external_or_repeated_ar
             ))
             .await?;
         }
-        anyhow::Ok(moves)
+        anyhow::Ok((workspaces, resumes, moves))
     });
     let mut peer = DaemonRpc::new(&socket, "codex_agents_web_side").await?;
     for rejected in [other, in_progress, ThreadId::new(), parent] {
         assert!(
-            archive_saved_side(&mut peer, temp.path(), parent, rejected)
+            archive_saved_side(&mut peer, temp.path(), parent, rejected, true)
                 .await
                 .is_err()
         );
     }
-    for _ in 0..2 {
+    for reason in [
+        "saved parent workspace",
+        "already has an active writer",
+        "cannot archive",
+    ] {
+        let error = archive_saved_side(&mut peer, temp.path(), parent, child, true)
+            .await
+            .err()
+            .context("Archive should reject this parent")?;
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+    }
+    for resume in [true, false] {
         assert!(
-            matches!(archive_saved_side(&mut peer,temp.path(),parent,child).await?,ResultView::Reply(v) if v==json!({}))
+            matches!(archive_saved_side(&mut peer,temp.path(),parent,child,resume).await?,ResultView::Reply(v) if v==json!({}))
         );
     }
     peer.socket.close(None).await?;
-    assert_eq!(fake.await??, 1);
+    assert_eq!(fake.await??, (4, 3, 1));
     Ok(())
 }

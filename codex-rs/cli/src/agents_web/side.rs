@@ -1053,8 +1053,32 @@ async fn archive_saved_side(
     home: &Path,
     parent: ThreadId,
     child: ThreadId,
+    resume_parent: bool,
 ) -> anyhow::Result<ResultView> {
-    if has_saved_side(peer, home, parent, child, false).await? {
+    let mut active = has_saved_side(peer, home, parent, child, false).await?;
+    if active && resume_parent {
+        ensure!(
+            saved_workspace(peer, parent).await?,
+            "The saved parent workspace is unavailable."
+        );
+        let resumed = peer
+            .call(
+                "thread/resume",
+                json!({"threadId":parent,"excludeTurns":true}),
+            )
+            .await?;
+        let thread = &resumed["thread"];
+        ensure!(
+            thread["id"] == parent.to_string()
+                && thread["ephemeral"] == false
+                && thread["attachedToThreadId"].is_null()
+                && thread["threadSource"] != SOURCE
+                && thread["canAcceptDirectInput"] == true,
+            "This session cannot archive side conversations."
+        );
+        active = has_saved_side(peer, home, parent, child, false).await?;
+    }
+    if active {
         if let Err(error) = peer.call("thread/archive", json!({"threadId":child})).await {
             // A native client may have archived the same child after our active check.
             if !has_saved_side(peer, home, parent, child, true)
@@ -1117,15 +1141,24 @@ pub(super) async fn run(
         "Open the main conversation before starting a side chat."
     );
     if let Request::Archive { child, .. } = request {
+        let resume_parent = matching_build(&initialized)
+            && meta["status"]["type"] == "notLoaded"
+            && meta["canAcceptDirectInput"].is_null()
+            && meta["historyMode"] == "paginated"
+            && meta["ephemeral"] == false
+            && matches!(
+                meta["source"].as_str(),
+                Some("cli" | "vscode" | "appServer" | "exec")
+            );
         ensure!(
-            meta["canAcceptDirectInput"] == true,
+            meta["canAcceptDirectInput"] == true || resume_parent,
             "This session cannot archive side conversations."
         );
         ensure!(
             temporary.as_ref().is_none_or(|chat| chat.id != child),
             "Temporary side conversations cannot be archived."
         );
-        return archive_saved_side(&mut peer, &home, parent, child).await;
+        return archive_saved_side(&mut peer, &home, parent, child, resume_parent).await;
     }
     if details == Read::Availability
         && let Some(chat) = &temporary
