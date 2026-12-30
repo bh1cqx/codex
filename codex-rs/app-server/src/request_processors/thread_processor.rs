@@ -3848,7 +3848,7 @@ impl ThreadRequestProcessor {
         });
         let model_provider_filter_applied =
             model_providers.as_ref().is_some_and(|ids| !ids.is_empty());
-        let filters = ThreadListFilters {
+        let mut filters = ThreadListFilters {
             git_branch,
             update_window: codex_state::ThreadUpdateWindow {
                 since: updated_since,
@@ -3905,6 +3905,28 @@ impl ThreadRequestProcessor {
             )));
         }
         let page_size = limit.map_or(THREAD_LIST_DEFAULT_LIMIT, |n| n as usize);
+        // A bounded root set fills one compact page. The general byLabel route keeps catalog cursors.
+        if matches!(delivery, ThreadListDelivery::LabelMetadata)
+            && cursor.is_none()
+            && page_size > 0
+            && filters.use_state_db_only
+            && filters.relation_filter.is_none()
+            && filters.included_thread_ids.is_none()
+            && store_sort_key != StoreThreadSortKey::SectionPosition
+            && self.thread_store.as_any().is::<LocalThreadStore>()
+            && let (Some(label), Some(db)) = (label.as_deref(), &self.state_db)
+            && label != codex_state::GUARDIAN_THREAD_TITLE
+        {
+            filters.included_thread_ids = db
+                .saved_label_candidates(
+                    label,
+                    filters.archived,
+                    filters.archived || matches!(filters.section_id, Some(Some(_))),
+                    page_size.min(THREAD_LIST_MAX_FILTER_IDS),
+                )
+                .await
+                .map_err(|err| internal_error(format!("failed to check saved labels: {err}")))?;
+        }
         if matches!(delivery, ThreadListDelivery::SavedIds) {
             let (ids, next_cursor) = self
                 .list_threads_common(

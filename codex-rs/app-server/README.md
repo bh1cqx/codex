@@ -206,6 +206,8 @@ attached threads.
 unnamed thread. Both cursors refer to the underlying catalog page. Follow
 `nextCursor` even when a page has no matches.
 
+`thread/list/labelMetadata` returns compact metadata for exact labels. On local SQLite catalogs it can return sparse matches in one page. A continuation cursor means the client must keep checking for other sessions with the same label.
+
 Use `thread/list/savedCount` or `thread/search/savedCount` with the same filters
 and starting cursor to receive a single `{"count": N}` response. The count includes
 each matching saved root session once. An explicit `limit` caps the total, including

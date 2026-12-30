@@ -455,6 +455,40 @@ ON CONFLICT(child_thread_id) DO NOTHING
         Ok(row.map(|(source, path)| (source, PathBuf::from(path))))
     }
 
+    /// Narrow a single-page label lookup. Legacy names can come from the rename journal.
+    pub async fn saved_label_candidates(
+        &self,
+        label: &str,
+        archived: bool,
+        include_drafts: bool,
+        limit: usize,
+    ) -> anyhow::Result<Option<Vec<ThreadId>>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM threads WHERE archived = ? AND attached_thread_parent_id IS NULL
+             AND (? OR preview <> '')
+             AND (history_mode <> 'paginated' OR
+                  ccx_exact_label(name, COALESCE(NULLIF(preview, ''), first_user_message), ?))
+             LIMIT ?",
+        )
+        .bind(archived)
+        .bind(include_drafts)
+        .bind(label)
+        .bind(i64::try_from(limit)?.saturating_add(1))
+        .fetch_all(self.pool.as_ref())
+        .await?;
+        if ids.len() > limit {
+            return Ok(None);
+        }
+        // Keep legacy key spellings and invalid IDs subject to the ordinary scope filters.
+        Ok(ids
+            .into_iter()
+            .map(|raw| {
+                let id = ThreadId::from_string(&raw).ok()?;
+                (id.to_string() == raw).then_some(id)
+            })
+            .collect())
+    }
+
     /// Read the indexed rollout path and the history mode that controls filesystem fallback.
     pub async fn thread_rollout_location(
         &self,
@@ -3126,6 +3160,77 @@ mod tests {
             vec![first_id]
         );
         assert_eq!(page.next_anchor, None);
+    }
+
+    #[tokio::test]
+    async fn saved_label_candidates_keep_aliases_and_unresolved_legacy_names() -> Result<()> {
+        let home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(home.as_path().abs()),
+            "test-provider".into(),
+        )
+        .await?;
+        let id = ThreadId::new();
+        let mut file = test_thread_metadata(&home, id, home.clone());
+        file.history_mode = ThreadHistoryMode::Paginated;
+        file.name = None;
+        file.first_user_message = Some(format!(
+            r#"Attached file "/tmp/attachments/prompt-{}/A\u2028B.docx""#,
+            "aa".repeat(32)
+        ));
+        file.preview = None;
+        runtime.upsert_thread(&file).await?;
+        sqlx::query("UPDATE threads SET preview = '' WHERE id = ?")
+            .bind(id.to_string())
+            .execute(runtime.pool.as_ref())
+            .await?;
+        assert_eq!(
+            runtime
+                .saved_label_candidates("A B.docx", false, false, 1)
+                .await?,
+            Some(vec![])
+        );
+        let legacy = ThreadId::new();
+        let mut row = test_thread_metadata(&home, legacy, home.clone());
+        row.history_mode = ThreadHistoryMode::Legacy;
+        runtime.upsert_thread(&row).await?;
+        assert_eq!(
+            runtime
+                .saved_label_candidates("A B.docx", false, true, 1)
+                .await?,
+            None
+        );
+        let ids = runtime
+            .saved_label_candidates("A B.docx", false, true, 2)
+            .await?
+            .unwrap();
+        assert_eq!(
+            ids.into_iter().collect::<std::collections::HashSet<_>>(),
+            [id, legacy].into_iter().collect()
+        );
+        assert_eq!(
+            runtime
+                .saved_label_candidates("different", false, true, 1)
+                .await?,
+            Some(vec![legacy])
+        );
+        assert_eq!(
+            runtime
+                .saved_label_candidates("A B.docx", true, true, 2)
+                .await?,
+            Some(vec![])
+        );
+        sqlx::query("UPDATE threads SET id = 'invalid' WHERE id = ?")
+            .bind(legacy.to_string())
+            .execute(runtime.pool.as_ref())
+            .await?;
+        assert_eq!(
+            runtime
+                .saved_label_candidates("A B.docx", false, true, 2)
+                .await?,
+            None
+        );
+        Ok(())
     }
 
     #[tokio::test]
