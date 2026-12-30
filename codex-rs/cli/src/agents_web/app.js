@@ -686,7 +686,7 @@ const client = createAgentClient({
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
-    } else if (!diffWindow && client.openingSavedSide && messageBox.disabled && !draftScope.pending) {
+    } else if (!diffWindow && sideSelected() && !draftScope.pending && messageBox.disabled !== messageBoxDisabled()) {
       composerState();
     }
     schedule();
@@ -18776,6 +18776,11 @@ function canDraftWhileWaiting() {
     (client.openingSavedSide || (client.waitingForWriter && state.thread?.id === state.selectedId &&
       !state.creatingSide && !state.loadingThread));
 }
+function messageBoxDisabled(waitingDraft = canDraftWhileWaiting()) {
+  if (!state.selectedId || (pendingSideRoute && pendingSideRoute !== state.selectedId)) return true;
+  return !waitingDraft && ((state.thread?.canAcceptDirectInput === false && !client.queueDuringDrain) ||
+    (sideSelected() && !state.thread));
+}
 function terminalDraftTarget(writable = state && canCompose(true)) {
   const id = state?.selectedId;
   if (!writable || !id || state.sessionUnavailable || state.thread?.id !== id ||
@@ -18844,9 +18849,7 @@ function composerState() {
   const writable = canCompose(true);
   const queueOnly = client.queueDuringDrain;
   const waitingDraft = canDraftWhileWaiting();
-  $("message").disabled =
-    (pendingSideRoute && pendingSideRoute !== state.selectedId) ||
-    !state.selectedId || (!waitingDraft && ((readOnly && !queueOnly) || (sideSelected() && !state.thread)));
+  messageBox.disabled = messageBoxDisabled(waitingDraft);
   messageBox.readOnly = draftScope.pending || sending.get(state.selectedId) === "retained";
   if (composerEdit && !composerEdit.available()) clearComposerEdit();
   const messageLabel = sideSelected() ? "Message side conversation" : "Message Codex";

@@ -1283,14 +1283,15 @@ async function readOnlySideTitle(browser) {
   }
 }
 async function draftBeforeSideResume(browser) {
-  for (const writable of [true, false]) {
-    const page = await browser.newPage(), api = backend(writable);
+  for (const outcome of ["writable", "read only", "archived"]) {
+    const page = await browser.newPage(), api = backend(outcome !== "read only");
     let confirm, resume;
     try {
       await page.addInitScript(() => {
         const frame = requestAnimationFrame;
         window.requestAnimationFrame = cb => frame.call(window, time => {
-          if (!window.holdSideFrames || cb.name !== "render") cb(time);
+          if (window.holdSideFrames && cb.name === "render") window.sideRender = cb;
+          else cb(time);
         });
       });
       await fixture([main, other], request => {
@@ -1325,11 +1326,25 @@ async function draftBeforeSideResume(browser) {
       await message.press("Enter");
       await expect(submit).toBeDisabled();
       assert(!api.rpc.some(q => ["turn/start", "thread/queue/add", "web/promptAttachment/upload"].includes(q.method)));
+      if (outcome === "archived") {
+        api.announceArchive(saved);
+        await expect(message).toBeDisabled();
+        await expect(attach).toBeDisabled();
+        resume();
+        await page.evaluate(() => {
+          window.holdSideFrames = false;
+          if (window.sideRender) requestAnimationFrame(window.sideRender);
+        });
+        await expect(page.locator("#conversation-empty")).toContainText("was archived");
+        await expect(submit).toBeDisabled();
+        await expect(message).toHaveValue("Keep this side draft");
+        continue;
+      }
       resume();
       await body(page, "Saved side response");
       await expect(message).toHaveValue("Keep this side draft");
       await expect(file).toBeVisible();
-      if (writable) {
+      if (outcome === "writable") {
         await expect(submit).toBeEnabled();
         await expect(message).toBeFocused();
       } else {
