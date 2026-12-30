@@ -46,6 +46,7 @@ impl From<LocalThreadsPage> for codex_rollout::ThreadsPage {
 pub(super) async fn list_threads(
     store: &LocalThreadStore,
     params: ListThreadsParams,
+    resolve_names: bool,
 ) -> ThreadStoreResult<ThreadPage> {
     if params.sort_key == ThreadSortKey::SectionPosition {
         return list_section_threads(store, params).await;
@@ -93,7 +94,7 @@ pub(super) async fn list_threads(
             let name_ids = page
                 .items
                 .iter()
-                .filter(|row| needs_indexed_name(row.history_mode, row))
+                .filter(|row| resolve_names && needs_indexed_name(row.history_mode, row))
                 .map(|row| row.id)
                 .collect();
             let indexed_names =
@@ -120,14 +121,16 @@ pub(super) async fn list_threads(
         })
         .collect::<Vec<_>>();
 
-    let thread_history_modes = items
-        .iter()
-        .map(|thread| (thread.thread_id, thread.history_mode))
-        .collect::<HashMap<_, _>>();
-    let names = resolve_thread_names(store, &thread_history_modes).await;
-    for thread in &mut items {
-        if let Some(name) = names.get(&thread.thread_id).cloned() {
-            set_thread_name(thread, name);
+    if resolve_names {
+        let thread_history_modes = items
+            .iter()
+            .map(|thread| (thread.thread_id, thread.history_mode))
+            .collect::<HashMap<_, _>>();
+        let names = resolve_thread_names(store, &thread_history_modes).await;
+        for thread in &mut items {
+            if let Some(name) = names.get(&thread.thread_id).cloned() {
+                set_thread_name(thread, name);
+            }
         }
     }
     if let Some(state_db) = state_db {
@@ -498,26 +501,27 @@ mod tests {
             .await
             .expect("state db upsert should succeed");
 
+        let params = ListThreadsParams {
+            git_branch: None,
+            update_window: Default::default(),
+            creation_window: Default::default(),
+            included_thread_ids: None,
+            page_size: 10,
+            cursor: None,
+            sort_key: ThreadSortKey::CreatedAt,
+            sort_direction: SortDirection::Desc,
+            allowed_sources: Vec::new(),
+            model_providers: None,
+            cwd_filters: None,
+            section: None,
+            project_id: None,
+            archived: false,
+            search_term: Some("needle".to_string()),
+            relation_filter: None,
+            use_state_db_only: true,
+        };
         let page = store
-            .list_threads(ListThreadsParams {
-                git_branch: None,
-                update_window: Default::default(),
-                creation_window: Default::default(),
-                included_thread_ids: None,
-                page_size: 10,
-                cursor: None,
-                sort_key: ThreadSortKey::CreatedAt,
-                sort_direction: SortDirection::Desc,
-                allowed_sources: Vec::new(),
-                model_providers: None,
-                cwd_filters: None,
-                section: None,
-                project_id: None,
-                archived: false,
-                search_term: Some("needle".to_string()),
-                relation_filter: None,
-                use_state_db_only: true,
-            })
+            .list_threads(params.clone())
             .await
             .expect("thread listing");
 
@@ -532,6 +536,28 @@ mod tests {
             ),
             (thread_id, Some("needle title"), Some("plain preview"))
         );
+        fs::remove_dir(home.path().join("session_index.jsonl")).expect("remove unreadable index");
+        metadata.title = "plain preview".to_string();
+        runtime.upsert_thread(&metadata).await.expect("reset title");
+        codex_rollout::append_thread_name(home.path(), thread_id, "indexed rename")
+            .await
+            .expect("write indexed name");
+        let params = ListThreadsParams {
+            search_term: Some("preview".to_string()),
+            ..params
+        };
+        let named = store
+            .list_threads(params.clone())
+            .await
+            .expect("named page");
+        let compact = store
+            .list_threads_for_saved_ids(params)
+            .await
+            .expect("ID candidates");
+        assert_eq!(named.items[0].name.as_deref(), Some("indexed rename"));
+        assert_eq!(compact.items[0].name, None);
+        assert_eq!(compact.items[0].thread_id, named.items[0].thread_id);
+        assert_eq!(compact.next_cursor, named.next_cursor);
     }
 
     #[tokio::test]

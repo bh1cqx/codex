@@ -748,6 +748,14 @@ impl LocalThreadStore {
             .await
     }
 
+    /// Load candidates for saved IDs and counts without reading the legacy rename index.
+    pub async fn list_threads_for_saved_ids(
+        &self,
+        params: ListThreadsParams,
+    ) -> ThreadStoreResult<ThreadPage> {
+        list_threads::list_threads(self, params, /*resolve_names*/ false).await
+    }
+
     /// Lists items with all image references resolved.
     pub async fn list_items(&self, params: ListItemsParams) -> ThreadStoreResult<ItemPage> {
         self.list_items_with_images(params, ImageHydration::Eager)
@@ -1026,7 +1034,9 @@ impl ThreadStore for LocalThreadStore {
     }
 
     fn list_threads(&self, params: ListThreadsParams) -> ThreadStoreFuture<'_, ThreadPage> {
-        Box::pin(async move { list_threads::list_threads(self, params).await })
+        Box::pin(list_threads::list_threads(
+            self, params, /*resolve_names*/ true,
+        ))
     }
 
     fn supports_thread_sections(&self) -> bool {

@@ -208,6 +208,7 @@ async fn remove_pending_thread_metadata(
 }
 
 struct ThreadListFilters {
+    resolve_names: bool,
     git_branch: Option<String>,
     update_window: codex_state::ThreadUpdateWindow,
     creation_window: codex_state::ThreadTimeWindow,
@@ -3849,6 +3850,10 @@ impl ThreadRequestProcessor {
         let model_provider_filter_applied =
             model_providers.as_ref().is_some_and(|ids| !ids.is_empty());
         let mut filters = ThreadListFilters {
+            resolve_names: !matches!(
+                delivery,
+                ThreadListDelivery::SavedIds | ThreadListDelivery::SavedCount
+            ),
             git_branch,
             update_window: codex_state::ThreadUpdateWindow {
                 since: updated_since,
@@ -7703,6 +7708,7 @@ impl ThreadRequestProcessor {
         project: impl Fn(StoredThread) -> Option<T>,
     ) -> Result<(Vec<T>, Option<String>), JSONRPCErrorError> {
         let ThreadListFilters {
+            resolve_names,
             git_branch,
             update_window,
             creation_window,
@@ -7754,38 +7760,45 @@ impl ThreadRequestProcessor {
             SortDirection::Desc => StoreSortDirection::Desc,
         };
 
-        // Each local indexed page resolves legacy names from the same rename journal.
-        let store_limit =
-            if *use_state_db_only && self.thread_store.as_any().is::<LocalThreadStore>() {
-                ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize
-            } else {
-                THREAD_LIST_MAX_LIMIT
-            };
+        let indexed_store = self
+            .thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>()
+            .filter(|_| *use_state_db_only);
+        let store_limit = if indexed_store.is_some() {
+            ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize
+        } else {
+            THREAD_LIST_MAX_LIMIT
+        };
         while remaining > 0 {
             let page_size = remaining.min(store_limit);
-            let page = self
-                .thread_store
-                .list_threads(StoreListThreadsParams {
-                    git_branch: git_branch.clone(),
-                    update_window: *update_window,
-                    creation_window: *creation_window,
-                    page_size,
-                    included_thread_ids: included_thread_ids.clone(),
-                    cursor: cursor_obj.clone(),
-                    sort_key,
-                    sort_direction: store_sort_direction,
-                    allowed_sources: allowed_sources.to_vec(),
-                    model_providers: model_provider_filter.clone(),
-                    cwd_filters: cwd_filters.clone(),
-                    archived: *archived,
-                    section: section_id.clone(),
-                    project_id: project_id.clone(),
-                    search_term: search_term.clone(),
-                    use_state_db_only: *use_state_db_only,
-                    relation_filter: relation_filter.clone(),
-                })
-                .await
-                .map_err(thread_store_list_error)?;
+            let params = StoreListThreadsParams {
+                git_branch: git_branch.clone(),
+                update_window: *update_window,
+                creation_window: *creation_window,
+                page_size,
+                included_thread_ids: included_thread_ids.clone(),
+                cursor: cursor_obj.clone(),
+                sort_key,
+                sort_direction: store_sort_direction,
+                allowed_sources: allowed_sources.to_vec(),
+                model_providers: model_provider_filter.clone(),
+                cwd_filters: cwd_filters.clone(),
+                archived: *archived,
+                section: section_id.clone(),
+                project_id: project_id.clone(),
+                search_term: search_term.clone(),
+                use_state_db_only: *use_state_db_only,
+                relation_filter: relation_filter.clone(),
+            };
+            let page = if let Some(store) = indexed_store
+                && !resolve_names
+            {
+                store.list_threads_for_saved_ids(params).await
+            } else {
+                self.thread_store.list_threads(params).await
+            }
+            .map_err(thread_store_list_error)?;
 
             let mut filtered: Vec<_> = page
                 .items
