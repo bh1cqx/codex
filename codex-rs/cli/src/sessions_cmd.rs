@@ -96,6 +96,10 @@ pub(crate) struct ListOptions {
     #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
     git_branch: Option<String>,
 
+    /// Show the recorded Git branch beside the directory in the session table.
+    #[arg(long, conflicts_with_all = ["ids", "count", "json", "jsonl"])]
+    show_branch: bool,
+
     /// Include sessions updated at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     since: Option<TimeBound>,
@@ -211,7 +215,7 @@ pub(crate) async fn run(
         } else {
             Style::new()
         };
-        let mut table = SessionTable::new(list.sort, title_style);
+        let mut table = SessionTable::new(list.sort, title_style, list.show_branch);
         let requested_retry = Cell::new(false);
         scope
             .visit_table(
@@ -250,7 +254,7 @@ pub(crate) async fn run(
             scope.collect_table(query, limit, options).await
         }.map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
-        write_rows(out, &rows, list.output.json, list.sort)
+        write_rows(out, &rows, list.output.json, list.sort, list.show_branch)
     };
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
@@ -456,6 +460,7 @@ pub(super) fn stream_result(result: std::io::Result<()>) -> std::io::Result<Cont
 struct SessionTable {
     sort: SavedSessionSort,
     title_style: Style,
+    show_branch: bool,
     shown: usize,
     buffer: Vec<u8>,
     prefix: Sha256,
@@ -463,10 +468,11 @@ struct SessionTable {
 }
 
 impl SessionTable {
-    fn new(sort: SavedSessionSort, title_style: Style) -> Self {
+    fn new(sort: SavedSessionSort, title_style: Style, show_branch: bool) -> Self {
         Self {
             sort,
             title_style,
+            show_branch,
             shown: 0,
             buffer: Vec::new(),
             prefix: Sha256::new(),
@@ -484,7 +490,14 @@ impl SessionTable {
             .replay
             .as_ref()
             .map_or(self.shown == 0, |(left, _)| *left == self.shown);
-        write_table_row(&mut self.buffer, row, self.sort, first, self.title_style)?;
+        write_table_row(
+            &mut self.buffer,
+            row,
+            self.sort,
+            first,
+            self.title_style,
+            self.show_branch,
+        )?;
         if let Some((remaining, hash)) = &mut self.replay {
             hash.update(&self.buffer);
             *remaining -= 1;
@@ -508,6 +521,7 @@ fn write_rows(
     rows: &[SavedSessionRow],
     json: bool,
     sort: SavedSessionSort,
+    show_branch: bool,
 ) -> std::io::Result<()> {
     if json {
         serde_json::to_writer(&mut out, rows)?;
@@ -516,7 +530,7 @@ fn write_rows(
         writeln!(out, "No matching sessions.")?;
     } else {
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut out, row, sort, index == 0, Style::new())?;
+            write_table_row(&mut out, row, sort, index == 0, Style::new(), show_branch)?;
         }
     }
     out.flush()
@@ -528,14 +542,16 @@ fn write_table_row(
     sort: SavedSessionSort,
     first: bool,
     title_style: Style,
+    show_branch: bool,
 ) -> std::io::Result<()> {
     if first {
         let label = match sort {
             SavedSessionSort::Updated => "UPDATED",
             SavedSessionSort::Created => "CREATED",
         };
+        let branch_column = if show_branch { "\tBRANCH" } else { "" };
         let match_column = if row.snippet.is_some() { "\tMATCH" } else { "" };
-        writeln!(out, "ID\t{label} (UTC)\tTITLE\tDIRECTORY{match_column}")?;
+        writeln!(out, "ID\t{label} (UTC)\tTITLE\tDIRECTORY{branch_column}{match_column}")?;
     }
     let timestamp = match sort {
         SavedSessionSort::Updated => row.updated_at,
@@ -555,6 +571,14 @@ fn write_table_row(
         single_line(&title).style(title_style),
         single_line(&row.cwd)
     )?;
+    if show_branch {
+        let branch = row
+            .git_branch
+            .as_deref()
+            .filter(|name| !name.trim().is_empty() && *name != "HEAD")
+            .unwrap_or("-");
+        write!(out, "\t{}", single_line(branch))?;
+    }
     if let Some(snippet) = &row.snippet {
         write!(out, "\t{}", single_line(snippet))?;
     }
@@ -596,9 +620,10 @@ mod tests {
             created_at: 3,
             updated_at: 4,
             cwd: "/work".into(),
+            git_branch: None,
             source: SessionSource::Cli,
         };
-        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new().bold());
+        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new().bold(), false);
         let mut output = Vec::new();
         table.write(&mut output, &row)?;
         assert_eq!(
@@ -612,6 +637,7 @@ mod tests {
         table.restart();
         row.preview = "another preview".into();
         row.created_at += 1;
+        row.git_branch = Some("hidden".into());
         table.write(&mut output, &row)?;
         assert!(table.replay.is_none());
         assert_eq!(output, original);
@@ -635,6 +661,7 @@ mod tests {
             created_at: 7,
             updated_at: 9,
             cwd: "/work".into(),
+            git_branch: None,
             source: SessionSource::Cli,
         };
         for snippets in [false, true] {
@@ -644,11 +671,11 @@ mod tests {
             ];
             for sort in [SavedSessionSort::Updated, SavedSessionSort::Created] {
                 let mut streamed = Vec::new();
-                write_table_row(&mut streamed, &rows[0], sort, true, Style::new())?;
+                write_table_row(&mut streamed, &rows[0], sort, true, Style::new(), false)?;
                 assert_eq!(streamed.iter().filter(|&&b| b == b'\n').count(), 2);
-                write_table_row(&mut streamed, &rows[1], sort, false, Style::new())?;
+                write_table_row(&mut streamed, &rows[1], sort, false, Style::new(), false)?;
                 let mut buffered = Vec::new();
-                write_rows(&mut buffered, &rows, false, sort)?;
+                write_rows(&mut buffered, &rows, false, sort, false)?;
                 assert_eq!(streamed, buffered);
                 assert_eq!(String::from_utf8(streamed)?.matches("ID\t").count(), 1);
             }
@@ -734,11 +761,12 @@ mod tests {
             created_at: -2,
             updated_at: 1,
             cwd: "/my  work\tfolder".into(),
+            git_branch: Some("feature/one\ttwo".into()),
             source: SessionSource::Cli,
             snippet: None,
         }];
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false, SavedSessionSort::Updated)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, false)?;
         assert_eq!(
             String::from_utf8(text)?.lines().nth(1),
             Some(
@@ -746,7 +774,7 @@ mod tests {
             )
         );
         let mut created = Vec::new();
-        write_rows(&mut created, &rows, false, SavedSessionSort::Created)?;
+        write_rows(&mut created, &rows, false, SavedSessionSort::Created, false)?;
         let created = String::from_utf8(created)?;
         assert_eq!(
             created.lines().next(),
@@ -754,7 +782,7 @@ mod tests {
         );
         assert!(created.contains("\t1969-12-31 23:59:58\t"));
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, false)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(
             result,
@@ -766,13 +794,38 @@ mod tests {
         let snippet = "a\tmatching\n\x1b[31mphrase\x1b[0m";
         rows[0].snippet = Some(snippet.to_owned());
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false, SavedSessionSort::Updated)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, false)?;
         let text = String::from_utf8(text)?;
         assert_eq!(text.lines().count(), 2);
         assert!(text.lines().next().unwrap().ends_with("\tMATCH"));
         assert!(text.ends_with("\ta matching phrase\n"));
+        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new(), true);
+        let mut branches = Vec::new();
+        table.write(&mut branches, &rows[0])?;
+        assert!(std::str::from_utf8(&branches)?.contains("\tDIRECTORY\tBRANCH\tMATCH\n"));
+        assert!(
+            std::str::from_utf8(&branches)?.ends_with("\tfeature/one two\ta matching phrase\n")
+        );
+        let mut buffered = Vec::new();
+        write_rows(&mut buffered, &rows, false, SavedSessionSort::Updated, true)?;
+        assert_eq!(buffered, branches);
+        table.restart();
+        rows[0].git_branch = None;
+        assert_eq!(
+            table
+                .write(&mut branches, &rows[0])
+                .unwrap_err()
+                .to_string(),
+            CHANGED_SESSION_LIST
+        );
+        for branch in [None, Some("HEAD"), Some(" \t ")] {
+            rows[0].git_branch = branch.map(str::to_owned);
+            buffered.clear();
+            write_rows(&mut buffered, &rows, false, SavedSessionSort::Updated, true)?;
+            assert!(std::str::from_utf8(&buffered)?.ends_with("\t-\ta matching phrase\n"));
+        }
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, false)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(result[0]["snippet"], snippet);
         assert_eq!(result[0]["preview"], rows[0].preview);

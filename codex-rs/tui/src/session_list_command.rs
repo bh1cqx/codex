@@ -53,6 +53,8 @@ pub struct SavedSessionRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub cwd: String,
+    #[serde(skip)]
+    pub git_branch: Option<String>,
     pub source: SessionSource,
 }
 
@@ -92,6 +94,7 @@ impl From<Thread> for SavedSessionRow {
             created_at: thread.created_at,
             updated_at: thread.updated_at,
             cwd: thread.cwd.into_string(),
+            git_branch: thread.git_info.and_then(|git| git.branch),
             source: thread.source,
         }
     }

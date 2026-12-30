@@ -405,6 +405,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id, thread_id(3));
             assert_eq!(rows[0].snippet.as_deref(), content.then_some("notes"));
+            assert_eq!(rows[0].git_branch.as_deref(), Some(BRANCH));
             drop(server);
             task.await?;
         }
