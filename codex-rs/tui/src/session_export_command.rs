@@ -253,12 +253,13 @@ async fn paged_turns(
         _ if target.is_some() => 1,
         _ => usize::MAX,
     };
-    // This build exposes one visible turn per ID across paginated fork segments.
     if same_build
-        && !legacy
+        && (!legacy || initial.next_cursor.is_some())
         && let Some(target) = target.filter(|id| !id.trim().is_empty())
     {
-        let location = if initial.data.first().is_some_and(|turn| turn.id == target)
+        // Legacy attempts can reuse the newest ID. Let the daemon check uniqueness.
+        let location = if !legacy
+            && initial.data.first().is_some_and(|turn| turn.id == target)
             && let Some(cursor) = initial.backwards_cursor.as_ref().filter(|s| !s.is_empty())
         {
             Ok(Some(cursor.clone()))
@@ -904,6 +905,13 @@ mod tests {
 
     #[tokio::test]
     async fn located_export_checks_the_turn_anchor_and_revision() -> Result<()> {
+        for mode in [ThreadHistoryMode::Paginated, ThreadHistoryMode::Legacy] {
+            check_located_export(mode).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_located_export(mode: ThreadHistoryMode) -> Result<()> {
         let id = ThreadId::new();
         for (latest, cursor, returned_id, backwards, revision, succeeds) in [
             (
@@ -941,7 +949,12 @@ mod tests {
                 false,
             ),
             ("latest", Some("old"), "chosen", "old", "changed", false),
+            ("chosen", None, "chosen", "newest", "current", true),
         ] {
+            let single = latest == "chosen" && cursor.is_none();
+            if single && mode != ThreadHistoryMode::Legacy {
+                continue;
+            }
             let (client, mut requests, _events) = CloudClient::channel(1);
             let mut server = AppServerSession::new(
                 crate::backend_id::BackendId::new(),
@@ -950,6 +963,7 @@ mod tests {
             );
             let worker = tokio::spawn(async move {
                 let mut locates = 0;
+                let mut pages = 0;
                 while let Some(request) = requests.recv().await {
                     let CloudOperation::Request(rpc) = request.operation else {
                         panic!("expected request")
@@ -965,17 +979,21 @@ mod tests {
                         }
                         ClientRequest::ThreadTurnsList { params, .. } => {
                             assert_eq!(params.limit, Some(1));
-                            if params.cursor.is_none() {
-                                json!({"data":[{"id":latest,"status":"completed"}],"nextCursor":"untouched","backwardsCursor":"newest",
+                            pages += 1;
+                            if params.cursor.is_none()
+                                && params.items_view != Some(TurnItemsView::Full)
+                            {
+                                json!({"data":[{"id":latest,"status":"completed"}],"nextCursor":(!single).then_some("untouched"),"backwardsCursor":"newest",
                                     "itemsRevision":"current","hasReviewHistory":false})
                             } else {
                                 assert_eq!(params.cursor.as_deref(), cursor);
-                                json!({"data":[{"id":returned_id,"status":"completed","items":[],"itemsView":"notLoaded"}],
+                                json!({"data":[{"id":returned_id,"status":"completed","items":[],"itemsView":params.items_view}],
                                     "backwardsCursor":backwards,"itemsRevision":revision})
                             }
                         }
                         ClientRequest::ThreadItemsList { params, .. } => {
                             assert!(succeeds);
+                            assert_eq!(mode, ThreadHistoryMode::Paginated);
                             assert_eq!(params.turn_id.as_deref(), Some("chosen"));
                             json!({"data":[]})
                         }
@@ -983,13 +1001,21 @@ mod tests {
                     };
                     request.response.send(Ok(Ok(reply))).unwrap();
                 }
-                assert_eq!(locates, usize::from(latest != "chosen"));
+                assert_eq!(
+                    locates,
+                    usize::from(
+                        !single && (mode == ThreadHistoryMode::Legacy || latest != "chosen")
+                    )
+                );
+                if single {
+                    assert_eq!(pages, 3);
+                }
             });
             let result = paged_turns(
                 &mut server,
                 id,
                 true,
-                ThreadHistoryMode::Paginated,
+                mode,
                 SavedTranscriptSelection::Turn("chosen"),
             )
             .await;
