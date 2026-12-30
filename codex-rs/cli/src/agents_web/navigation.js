@@ -2953,7 +2953,9 @@ export function catalogMatchParts(text, match, excerpt) {
   return catalogMatch(text, match, excerpt)?.parts ?? null;
 }
 export function markCatalogMatch(parent, text, match, excerpt = false) {
-  const parts = catalogMatchParts(text, match, excerpt);
+  return renderCatalogMatch(parent, text, catalogMatchParts(text, match, excerpt));
+}
+export function renderCatalogMatch(parent, text, parts) {
   if (!parts) {
     if (parent.childNodes.length !== 1 || parent.firstChild.nodeValue !== text)
       parent.textContent = text;

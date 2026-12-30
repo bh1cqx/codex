@@ -108,6 +108,7 @@ import {
   catalogMatch as catalogTextMatch,
   catalogMatchParts,
   markCatalogMatch,
+  renderCatalogMatch,
   catalogColorLabel,
   showSessionColor,
   catalogRowTop,
@@ -7352,7 +7353,6 @@ function updateCatalogRowSearch(node, thread, search) {
     previous.match === match &&
     previous.title === title &&
     previous.fullTitle === search.fullTitle &&
-    previous.titlePattern === search.titlePattern &&
     previous.branch === search.branch &&
     previous.preview === search.preview &&
     previous.operation === operation &&
@@ -7420,11 +7420,10 @@ function updateCatalogRowSearch(node, thread, search) {
   const failure = node.firstElementChild.querySelector(".row-last-failure");
   const failureMatches =
     failure && markCatalogMatch(failure, failedTurnLabel, match);
-  const titleMatches = markCatalogMatch(
+  const titleMatches = renderCatalogMatch(
     node.querySelector(".row-title > bdi"),
     title,
-    search.titlePattern,
-    true,
+    search.titleParts,
   );
   const project = node.querySelector(".row-project");
   const path = project.lastElementChild;
@@ -9645,13 +9644,13 @@ function renderCatalog(calendarChanged = false) {
         : branch;
     const title = (child && agentName(thread)) || threadTitle(thread);
     const rowMatch = outsideSearch ? null : match;
-    // Only a title match needs text beyond the catalog label.
-    const titlePattern = title.length > ccxBoot.catalogLabelLength && !rowMatch?.test(title) ? null : rowMatch;
+    const longTitle = title.length > ccxBoot.catalogLabelLength;
+    const titleParts = rowMatch ? catalogMatchParts(title, rowMatch, true) : null;
     const search = {
       match: rowMatch,
-      title: titlePattern ? title : ccxBoot.catalogLabel(title),
+      title: longTitle && titleParts ? titleParts.join("") : ccxBoot.catalogLabel(title),
       fullTitle: title,
-      titlePattern,
+      titleParts,
       preview: savedMatch === "title" && thread.preview,
       operation,
       ...catalogSnippet(thread, key, draft, lastTurnFailed, match, title),

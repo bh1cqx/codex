@@ -590,8 +590,29 @@ async function verify(browser, width) {
     const hiddenRow = await row(4).elementHandle();
     await query.fill("cedar [v2]");
     assert.equal(await label.locator("mark").innerText(), "Cedar [v2]");
-    assert.equal(await label.getAttribute("title"), longName);
+    const excerpt = await label.innerText();
+    assert(excerpt.length < 240 && excerpt.includes("Cedar [v2]"));
+    await expect(label).toHaveAttribute("title", excerpt);
+    const entry = page.locator(`#session-entry-${ids[0]}`);
+    await expect(entry.locator(".row-more")).toHaveAttribute("aria-label", "Actions for " + excerpt);
+    assert((await entry.locator(".row-pin").getAttribute("aria-label")).includes(excerpt));
+    if (!phone) {
+      await label.hover();
+      await expect(label).toHaveAttribute("title", longName);
+      await query.hover();
+      await expect(label).toHaveAttribute("title", excerpt);
+    }
+    await entry.locator(".row-more").click();
+    await expect(page.locator("#row-menu")).toHaveAttribute("aria-label", "Actions for " + longName);
+    await page.keyboard.press("Escape");
     assert(!await hiddenRow.evaluate(node => node.isConnected));
+    announce("thread/name/updated", { threadId: ids[0], threadName: longName + " actual … observation" });
+    await query.fill("…");
+    const mark = label.locator("mark");
+    await expect(mark).toHaveText("…");
+    await expect.poll(() => mark.evaluate(el => el.previousSibling.textContent)).toBe("…ctual ");
+    assert.equal(await mark.evaluate(el => el.nextSibling.textContent), " observation");
+    await query.fill("cedar [v2]");
     announce("thread/name/updated", { threadId: ids[4], threadName: "Updated while filtering" });
     announce("thread/name/updated", { threadId: ids[0], threadName: "Cedar [v2] checked" });
     await page.waitForFunction(() => document.querySelector(".row-title")?.title === "Cedar [v2] checked");
