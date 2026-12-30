@@ -87,6 +87,8 @@ async function draftFile(key, action, data) {
     } else if (action === "remove") {
       store.delete(key);
     } else if (action === "read") {
+      // A failed file can fall back while its siblings finish reading.
+      tx.onerror = event => event.preventDefault();
       value = new Map();
       for (const { id } of data) {
         if (typeof id !== "string") continue;

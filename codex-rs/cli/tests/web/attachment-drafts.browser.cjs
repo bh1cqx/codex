@@ -793,9 +793,16 @@ async function saveTextUnderQuota(browser) {
       ]));
       for (const id of ["small", "fallback"]) sessionStorage.setItem(key(id), data);
       const get = IDBObjectStore.prototype.get, put = Storage.prototype.setItem, reads = [], transactions = new Set();
+      let failRead = true, failure;
       IDBObjectStore.prototype.get = function (id) {
         reads.push(id.at(-1));
         transactions.add(this.transaction);
+        if (id.at(-1) === "fallback" && failRead) {
+          failRead = false;
+          const request = this.add(null, [...id.slice(0, -1), "indexed"]);
+          request.addEventListener("error", () => { failure = request.error.name; });
+          return request;
+        }
         return get.call(this, id);
       };
       Storage.prototype.setItem = function (id, value) {
@@ -823,7 +830,7 @@ async function saveTextUnderQuota(browser) {
       const flushed = ["small", "fallback"].every(id => sessionStorage.getItem(key(id)) === data);
       retained = false;
       drafts.releaseFile("other", queued);
-      return { wrote, quotaReads, held, contents, data, reads, transactions: transactions.size, flushed, queued: queued.part.url,
+      return { wrote, quotaReads, held, contents, data, reads, failure, transactions: transactions.size, flushed, queued: queued.part.url,
         released: !sessionStorage.getItem(key("fallback")), volatile: drafts.hasVolatileFiles() };
     });
     assert(result.wrote && result.flushed && result.released && !result.volatile);
@@ -832,6 +839,7 @@ async function saveTextUnderQuota(browser) {
     assert.deepEqual(result.contents, ["indexed bytes", result.data, result.data]);
     assert.deepEqual(result.reads, ["indexed", "fallback", "fallback"]);
     assert.equal(result.transactions, 2);
+    assert.equal(result.failure, "ConstraintError");
     assert.equal(result.queued, result.data);
   } finally {
     await page.close();
