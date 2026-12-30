@@ -58,8 +58,8 @@
   --modal-shadow: 0 8px 48px #1f232829;
   --backdrop: #10151b80;
   --font-system: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-inter: Inter, var(--font-system);
-  --font-verdana: Verdana, Geneva, "DejaVu Sans", sans-serif;
+  --font-inter: Inter, "Helvetica Neue", Arial, "Nimbus Sans", sans-serif;
+  --font-verdana: Verdana, Geneva, "DejaVu Sans", "Droid Sans", sans-serif;
   --font-georgia: Georgia, "Liberation Serif", serif;
   --font-palatino: "Palatino Linotype", Palatino, "Book Antiqua", P052, Georgia, serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -67,7 +67,7 @@
   --prompt-font-size: var(--desktop-prompt-font-size);
   --reply-font-size: var(--desktop-reply-font-size);
   --other-font-size: var(--desktop-other-font-size);
-  font-family: var(--general-font-family, var(--font-inter));
+  font-family: var(--general-font-family, Inter, var(--font-system));
   font-size: 16px;
   color: var(--ink);
   background: var(--canvas);
