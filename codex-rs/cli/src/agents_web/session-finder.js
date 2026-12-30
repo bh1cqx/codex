@@ -555,13 +555,19 @@ export function installSessionFinder({
       }
     }
     if (refreshLocalSessions) {
+      if (!current(generation)) return;
       // A catalog notification can remove the clicked row before the next paint.
-      refreshLocalSessions();
-      if (!matches.some((row) => row.id === item.id)) return;
+      if (!refreshLocalSessions(item.id)) {
+        refreshLocalSessions();
+        return;
+      }
     } else if (sessionSearch?.saved) {
       if (!activeSessionSearch(sessionSearch)) return;
-      refreshMetadataMatches(sessionSearch, true);
-      if (!matches.some((row) => row.id === item.id)) return;
+      const saved = sessionSearch.saved.get(item.id);
+      if (!saved || !savedSessionEntry(sessionSearch, saved, item, agentOutcomes())) {
+        refreshMetadataMatches(sessionSearch, true);
+        if (!matches.some((row) => row.id === item.id)) return;
+      }
     }
     if (destinationTab) {
       if (matches.some((row) => row.id === item.id))
@@ -2354,12 +2360,12 @@ export function installSessionFinder({
         exact: chat.id === exactId, link: { main: parent.id, side: chat.id }, sideChat: chat };
   }
 
-  function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes()) {
+  function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes(), threads = client.state.threads) {
     if (searchDirectory || (query && author.value !== "all")) return [];
     const rows = [];
     const search = { query, match, exactId };
     const showSides = scope === "active" || (!scope && !dateRange && !searchBranch && !catalogLinkScope);
-    for (const thread of client.state.threads) {
+    for (const thread of threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
       if (!withinSessionDateRange(thread, dateRange)) continue;
       const siblings = showSides && client.state.recentSideChats.get(thread.id);
@@ -2395,6 +2401,7 @@ export function installSessionFinder({
   }
 
   function savedSessionEntry(search, thread, known, agentState) {
+    if (client.savedSearchRowRemoved?.(thread.id)) return;
     const merged = { ...known?.thread, ...thread };
     const renamed = client.savedSearchName(thread.id);
     if (search.titles && renamed !== undefined && thread.name?.includes(search.query) &&
@@ -2955,12 +2962,17 @@ export function installSessionFinder({
     const exactId = searchDirectory || searchBranch || messageAuthor ? null : exactSessionId(query);
     const localOnly = scope || (!query && !dateRange && !searchBranch);
     if (localOnly || client.state.connection !== "connected") {
-      refreshLocalSessions = () => {
+      refreshLocalSessions = (target) => {
         if (!localOnly && client.state.connection === "connected")
           return update("", matches[selected]?.id);
+        const confirmed = exactId && client.catalogSessionById(exactId);
+        if (target) {
+          const thread = catalogRow(target);
+          return thread && localSessionMatches(query, match, exactId, confirmed, agentOutcomes(), [thread])
+            .some(row => row.id === target);
+        }
         updateHeader();
         if (match && !exactId) client.loadProjectNames();
-        const confirmed = exactId && client.catalogSessionById(exactId);
         const rows = localSessionMatches(query, match, exactId, confirmed);
         if (hasVisitOrder()) {
           const recent = visitedIds();

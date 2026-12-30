@@ -9,12 +9,17 @@ async function verifySavedResultRename(browser) {
       cwd: "/project", updatedAt: 10, status: { type: "idle" }, historyMode: "paginated" };
     const saved = { ...listed, id: "a2000000-0000-4000-8000-000000000002", name: "Distant coast" };
     let socket;
+    const resumes = [];
     await fixture([listed.id], ({ peer, id, method, params }) => {
       socket = peer;
       const send = data => peer.send(JSON.stringify({ id, result: { data, nextCursor: null } }));
       if (method === "initialize") peer.send(JSON.stringify({ id, result: { userAgent: "codex/0.177.0" } }));
       else if (method === "thread/list") send(params.sectionId || params.sourceKinds.length ? [] : [listed]);
       else if (method === "thread/search") send([{ thread: saved, snippet: "Notes from the coast." }]);
+      else if (method === "thread/resume") {
+        resumes.push(params.threadId);
+        peer.send(JSON.stringify({ id, result: { thread: saved, initialTurnsPage: { data: [], nextCursor: null } } }));
+      }
       else return false;
       return true;
     })(page);
@@ -28,6 +33,27 @@ async function verifySavedResultRename(browser) {
     socket.send(JSON.stringify({ method: "thread/name/updated",
       params: { threadId: saved.id, threadName: "Renamed coast" } }));
     await title.filter({ hasText: "Renamed coast" }).waitFor({ timeout: 2000 });
+    await page.evaluate(() => {
+      const schedule = window.requestAnimationFrame.bind(window), callbacks = [];
+      window.requestAnimationFrame = callback => callbacks.push(callback);
+      window.hasFinderFrame = () => callbacks.length > 0;
+      window.releaseFinderFrames = () => {
+        window.requestAnimationFrame = schedule;
+        callbacks.forEach(schedule);
+      };
+    });
+    socket.send(JSON.stringify({ method: "thread/archived", params: { threadId: saved.id } }));
+    await page.waitForFunction(() => window.hasFinderFrame(), null, { polling: 10 });
+    await page.locator("#navigator-search").press("Enter");
+    await page.evaluate(() => window.releaseFinderFrames());
+    await title.waitFor({ state: "detached" });
+    assert(await page.locator("#navigator").isVisible());
+    assert.deepEqual(resumes, []);
+    socket.send(JSON.stringify({ method: "thread/unarchived", params: { threadId: saved.id } }));
+    await title.filter({ hasText: "Renamed coast" }).waitFor();
+    socket.send(JSON.stringify({ method: "thread/deleted", params: { threadId: saved.id } }));
+    socket.send(JSON.stringify({ method: "thread/unarchived", params: { threadId: saved.id } }));
+    await title.waitFor({ state: "detached" });
   } finally {
     await page.close();
   }

@@ -1872,6 +1872,7 @@ export function createAgentClient({
   }
   const pending = new Map();
   let savedSearchVisit, savedSearchRenames, savedFinder, childAgentVisit;
+  let removedSavedSearchRows;
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
   let listing, catalogPeer, sessionBatch;
@@ -4850,6 +4851,7 @@ export function createAgentClient({
     savedSearchVisit?.abort();
     savedSearchVisit = null;
     savedSearchRenames = null;
+    removedSavedSearchRows = null;
     savedFinder?.controller.abort();
     savedFinder = null;
     if (archiveFilter?.range || archiveFilter?.gitBranch || archiveFilter?.searchTerm !== undefined)
@@ -12228,6 +12230,10 @@ export function createAgentClient({
     recentSideEvent(method, p);
     if (id && method === "serverRequest/resolved") onRequestResolved?.(id, p.requestId);
     if (id && (method === "thread/archived" || method === "thread/deleted")) {
+      if (savedSearchRenames) {
+        (removedSavedSearchRows ??= new Map()).set(id, method);
+        state.catalogMetadataRevision++;
+      }
       catalogAgents?.removed.add(id);
       catalogAgents?.rows.delete(id);
       if (
@@ -12241,6 +12247,10 @@ export function createAgentClient({
       if (id === sessionOrigin("parent")) unavailableParent = id;
       if (id === previousAttachedId) previousAttachedId = null;
     } else if (id && method === "thread/unarchived") {
+      if (removedSavedSearchRows?.get(id) === "thread/archived") {
+        removedSavedSearchRows.delete(id);
+        state.catalogMetadataRevision++;
+      }
       if (id === unavailableParent) unavailableParent = null;
       if (catalogAgents?.roots || catalogAgents?.removed.has(id)) {
         catalogAgents.expires = 0;
@@ -13944,6 +13954,9 @@ export function createAgentClient({
     },
     savedSearchName(id) {
       return savedSearchRenames?.get(id);
+    },
+    savedSearchRowRemoved(id) {
+      return removedSavedSearchRows?.has(id);
     },
     async searchSessions(searchTerm, cursor = null, sortKey = "recency_at", directory = "", bounds, gitBranch, author) {
       savedSearchRenames ??= new Map();
