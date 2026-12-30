@@ -1,6 +1,7 @@
 //! Read saved turn headers without opening a session or fetching its messages.
 
 mod links;
+pub(crate) use links::check_active_link_target;
 pub(crate) use links::check_resume_web_link;
 pub use links::visit_filtered_saved_turn_targets;
 

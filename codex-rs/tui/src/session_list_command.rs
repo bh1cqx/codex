@@ -1,5 +1,8 @@
 //! List and search saved sessions without opening their threads.
 
+mod side_chats;
+pub use side_chats::list_saved_side_chats;
+
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;

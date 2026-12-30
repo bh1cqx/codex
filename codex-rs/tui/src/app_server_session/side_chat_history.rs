@@ -186,6 +186,13 @@ impl AppServerSession {
         if self.uses_remote_workspace() {
             return Ok(None);
         }
+        self.active_side_chat_query(parent).await
+    }
+
+    pub(crate) async fn active_side_chat_query(
+        &mut self,
+        parent: ThreadId,
+    ) -> Result<Option<ThreadListParams>> {
         let query = ThreadListParams {
             updated_since: None,
             updated_before: None,
@@ -317,7 +324,10 @@ impl AppServerSession {
         self.delete_thread(parent, children).await
     }
 
-    async fn list_attached_threads(&mut self, mut query: ThreadListParams) -> Result<Vec<Thread>> {
+    pub(crate) async fn list_attached_threads(
+        &mut self,
+        mut query: ThreadListParams,
+    ) -> Result<Vec<Thread>> {
         let mut threads = Vec::new();
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();

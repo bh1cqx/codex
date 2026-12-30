@@ -135,7 +135,7 @@ pub(crate) async fn check_resume_web_link(
     check_active_link_target(server, main, side).await
 }
 
-async fn check_active_link_target(
+pub(crate) async fn check_active_link_target(
     server: &mut AppServerSession,
     main: ThreadId,
     side: Option<ThreadId>,
@@ -161,7 +161,7 @@ async fn check_active_link_target(
                         .server_version()
                         .and_then(|version| semver::Version::parse(version).ok())
                         .is_some_and(|version| version >= semver::Version::new(0, 170, 0)),
-                "This daemon cannot verify the saved session’s account for a web link."
+                "This daemon cannot verify the saved session’s account."
             );
             active_link_row(server, main, None).await?
         }
@@ -171,7 +171,7 @@ async fn check_active_link_target(
     };
     ensure!(
         visible,
-        "The session must be in the active Command Center catalog. Restore an archived session before using a web link."
+        "The session must be in the active Command Center catalog. Restore an archived session to continue."
     );
     if let Some(child) = side {
         ensure!(

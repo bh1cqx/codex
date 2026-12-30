@@ -34,6 +34,7 @@ use color_eyre::eyre::eyre;
 #[derive(Clone, Copy)]
 pub(super) enum SessionCollection {
     Active,
+    ActiveAccount,
     Archived,
     SideChats(ThreadId),
 }
@@ -184,7 +185,7 @@ pub(super) async fn lookup_saved_side_chat(
     Ok(child)
 }
 
-fn saved_side_of(thread: &Thread, parent: &str) -> bool {
+pub(super) fn saved_side_of(thread: &Thread, parent: &str) -> bool {
     !thread.ephemeral
         && thread.attached_to_thread_id.as_deref() == Some(parent)
         && matches!(&thread.thread_source, Some(ThreadSource::Feature(source)) if source == crate::app_server_session::SIDE_CHAT_SOURCE)
@@ -299,7 +300,8 @@ pub(super) async fn lookup(
                     created_before: None,
                     git_branch: None,
                     include_attached_threads: false,
-                    current_account_only: side_parent.is_some(),
+                    current_account_only: side_parent.is_some()
+                        || matches!(collection, SessionCollection::ActiveAccount),
                     included_thread_ids: None,
                     excluded_thread_ids: None,
                     attached_to_thread_id: side_parent.clone().map(Into::into),
@@ -403,9 +405,9 @@ pub(super) async fn lookup(
                     }
                     if !remote && let Some(path) = thread.path.as_ref() {
                         let expected_root = codex_home.join(match collection {
-                            SessionCollection::Active | SessionCollection::SideChats(_) => {
-                                codex_rollout::SESSIONS_SUBDIR
-                            }
+                            SessionCollection::Active
+                            | SessionCollection::ActiveAccount
+                            | SessionCollection::SideChats(_) => codex_rollout::SESSIONS_SUBDIR,
                             SessionCollection::Archived => codex_rollout::ARCHIVED_SESSIONS_SUBDIR,
                         });
                         if !path.starts_with(expected_root)

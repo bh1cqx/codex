@@ -1,0 +1,161 @@
+use super::SavedSessionRow;
+use crate::app_server_session::AppServerSession;
+use crate::named_session_lookup::SessionCollection;
+use crate::named_session_lookup::lookup_saved_label;
+use crate::named_session_lookup::saved_side_of;
+use crate::session_archive_commands::SessionArchiveCommandOptions;
+use crate::session_archive_commands::SessionCommand;
+use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_turn_command::check_active_link_target;
+use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadSortKey;
+use codex_protocol::ThreadId;
+use codex_utils_home_dir::find_codex_home;
+use color_eyre::eyre::OptionExt;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::ensure;
+use futures::StreamExt;
+use futures::TryStreamExt;
+
+/// List the active catalog's saved side chats under one parent.
+pub async fn list_saved_side_chats(
+    parent: &str,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<SavedSessionRow>> {
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let parent = match ThreadId::from_string(parent) {
+        Ok(id) => id,
+        Err(_) => {
+            let thread = lookup_saved_label(
+                &mut server,
+                home.as_path(),
+                parent,
+                &[SessionCollection::ActiveAccount],
+                Some(Vec::new()),
+            )
+            .await?
+            .ok_or_eyre("No active session matches the parent name.")?;
+            ensure!(
+                !thread.ephemeral && thread.attached_to_thread_id.is_none(),
+                "Choose a saved parent session."
+            );
+            ThreadId::from_string(&thread.id)?
+        }
+    };
+    side_chat_rows(&mut server, parent).await
+}
+
+async fn side_chat_rows(
+    server: &mut AppServerSession,
+    parent: ThreadId,
+) -> Result<Vec<SavedSessionRow>> {
+    check_active_link_target(server, parent, None).await?;
+    let mut query = server
+        .active_side_chat_query(parent)
+        .await?
+        .ok_or_eyre("This daemon cannot list saved side chats by parent.")?;
+    query.sort_key = Some(ThreadSortKey::UpdatedAt);
+    query.sort_direction = Some(SortDirection::Desc);
+    let parent = parent.to_string();
+    let children = server.list_attached_threads(query).await?;
+    let rows = futures::stream::iter(children.into_iter().filter(|row| {
+        !row.ephemeral && row.attached_to_thread_id.as_deref() == Some(parent.as_str())
+    }))
+    .map(|mut child| {
+        // Older catalogs omit the source that distinguishes side chats from other attachments.
+        let fallback = child.thread_source.is_none().then(|| server.request_view());
+        let parent = &parent;
+        async move {
+            if let Some(mut peer) = fallback {
+                let id = ThreadId::from_string(&child.id)?;
+                let current = peer.read_target_metadata(id).await?;
+                if !saved_side_of(&current, parent) {
+                    return Ok(None);
+                }
+                child.name = current.name;
+            } else if !saved_side_of(&child, parent) {
+                return Ok(None);
+            }
+            child.preview.clear();
+            Ok::<_, color_eyre::Report>(Some(SavedSessionRow::from(child)))
+        }
+    })
+    .buffered(4)
+    .try_collect::<Vec<_>>()
+    .await?;
+    Ok(rows.into_iter().flatten().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_server_session::ThreadParamsMode;
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn side_chat_listing_requires_parent_membership_and_an_enforced_parent_filter()
+    -> Result<()> {
+        let parent = ThreadId::new();
+        for visible in [false, true] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut session = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let peer = tokio::spawn(async move {
+                let req = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = req.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadSavedMembership { params, .. } = *rpc else {
+                    panic!("expected parent membership")
+                };
+                assert_eq!(params.thread_id, parent.to_string());
+                req.response
+                    .send(Ok(Ok(json!({"visible":visible}))))
+                    .unwrap();
+                if visible {
+                    let probe = requests.recv().await.unwrap();
+                    let CloudOperation::Request(rpc) = probe.operation else {
+                        panic!("expected request")
+                    };
+                    let ClientRequest::ThreadList { params, .. } = *rpc else {
+                        panic!("expected filter probe")
+                    };
+                    assert!(params.current_account_only);
+                    assert_eq!(
+                        params.parent_thread_id.as_deref(),
+                        Some(parent.to_string().as_str())
+                    );
+                    assert_eq!(
+                        serde_json::to_value(params.attached_to_thread_id).unwrap(),
+                        json!(parent.to_string())
+                    );
+                    // This peer ignored the conflicting parent filters.
+                    probe
+                        .response
+                        .send(Ok(Ok(json!({"data":[],"nextCursor":null}))))
+                        .unwrap();
+                }
+            });
+            let error = side_chat_rows(&mut session, parent).await.unwrap_err();
+            let expected = if visible {
+                "cannot list saved side chats by parent"
+            } else {
+                "active Command Center catalog"
+            };
+            assert!(error.to_string().contains(expected), "{error}");
+            peer.await?;
+        }
+        Ok(())
+    }
+}

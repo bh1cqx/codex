@@ -68,6 +68,35 @@ pub(crate) struct SessionsCommand {
 }
 
 #[derive(Debug, Args)]
+#[command(mut_arg("target", |arg| arg.value_name("PARENT").help("Parent session UUID or exact name.")))]
+pub(crate) struct SideChatsCommand {
+    #[clap(flatten)]
+    pub(crate) session: crate::SessionArchiveCommand,
+
+    /// Print the saved side-chat rows as a JSON array.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+pub(crate) async fn side_chats(
+    parent: &str,
+    json: bool,
+    options: SessionArchiveCommandOptions,
+) -> anyhow::Result<()> {
+    let rows = codex_tui::list_saved_side_chats(parent, options)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    finish_output(write_rows(
+        std::io::stdout().lock(),
+        &rows,
+        json,
+        SavedSessionSort::Updated,
+        false,
+    ))?;
+    Ok(())
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct ListOptions {
     /// Filter sessions by a substring of the title.
     #[arg(long, value_name = "TEXT")]
