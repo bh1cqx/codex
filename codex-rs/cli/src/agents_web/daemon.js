@@ -9278,6 +9278,7 @@ export function createAgentClient({
             changed();
           }
         }
+        const earlyResume = direct && !reopening && bootResume?.threadId === id ? bootResume : null;
         function show(thread, page, readOnlyNotice = null) {
           verify(thread);
           state.openingMessage = null;
@@ -9383,6 +9384,17 @@ export function createAgentClient({
           checkLegacyTail = !matchingBuilds && !olderCursor && thread.historyMode === "legacy" && legacyHasLiveTurn();
           state.hasOlderTurns = Boolean(olderCursor || checkLegacyTail);
           state.loadingThread = false;
+          const linked = !reopening && account === catalogAccount && matchingBuilds && turnLocationSupported &&
+            (direct || (sideStorage === "attached" && !readOnlyNotice && !thread.ephemeral && !thread.archived && !archivedPath)) &&
+            handshake.linkedTurn?.(id, parent);
+          const earlier = linked && olderCursor && !recent.some(turn => turn.id === linked);
+          if (linked && !readOnlyNotice && (earlier || thread.historyMode === "legacy")) {
+            const prepared = earlyResume?.location;
+            const promise = prepared?.turnId === linked ? prepared.promise :
+              request("thread/turns/locate", { threadId: id, turnId: linked }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS));
+            promise.catch(() => {});
+            linkedLocation = { ...prepared, turnId: linked, promise, current: sessionVisit(id) };
+          }
           if (openingSettings) {
             const settings = openingSettings;
             openingSettings = null;
@@ -9396,10 +9408,7 @@ export function createAgentClient({
           changed();
           refreshRecentSides(true);
           const remaining = HISTORY.limit - page.data.length;
-          if ((olderCursor && remaining > 0) || checkLegacyTail) {
-            // A direct link to an earlier turn loads that page at its own cursor.
-            const linked = direct && !reopening && matchingBuilds && turnLocationSupported && handshake.linkedTurn?.(id);
-            if (linked && !recent.some(turn => turn.id === linked)) return;
+          if (!earlier && ((olderCursor && remaining > 0) || checkLegacyTail)) {
             const cursor = olderCursor;
             initialHistory = new Promise((done) => {
               scheduleHistory(() => {
@@ -9421,7 +9430,6 @@ export function createAgentClient({
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           const warmSide = fromOrigin?.kind === "side";
           const projection = conversationPage(initialPage, sideStorage);
-          const earlyResume = direct && !reopening && bootResume?.threadId === id ? bootResume : null;
           if (earlyResume) {
             bootResume = null;
             earlyResume.resolve();
@@ -9462,15 +9470,6 @@ export function createAgentClient({
                   "The daemon did not return a live session snapshot.",
                 );
               show(sessionMetadata(result), result.initialTurnsPage);
-              if (earlyResume && current() && hasLoadedHistory(id) && turnLocationSupported && matchingBuilds) {
-                const turnId = handshake.linkedTurn?.(id);
-                if (turnId && (state.thread.historyMode === "legacy" || (olderCursor && !state.turns.some(t => t.id === turnId)))) {
-                  const promise = earlyResume.location?.turnId === turnId ? earlyResume.location.promise :
-                    request("thread/turns/locate", { threadId: id, turnId }, undefined, AbortSignal.timeout(READ_TIMEOUT_MS));
-                  promise.catch(() => {});
-                  linkedLocation = { ...earlyResume.location, turnId, promise, current: sessionVisit(id) };
-                }
-              }
               if (!filePreviewOnly && current()) {
                 receiptReads.delete(id);
                 loadSelectedReceipt(id, generation, peer);
@@ -11738,7 +11737,7 @@ export function createAgentClient({
     }
     let page;
     if (!itemId && prepared?.page && prepared.turnId === turnId && prepared.turnCursor === turnCursor &&
-        prepared.current() && handshake.linkedTurn?.(threadId) === turnId) {
+        prepared.current() && handshake.linkedTurn?.(threadId, state.mainId) === turnId) {
       page = await prepared.page.catch(() => null);
       if (!current()) return false;
       if (linkedLocation !== prepared || page?.data?.length !== 1 || page.data[0]?.id !== turnId)
@@ -13372,7 +13371,7 @@ export function createAgentClient({
   async function requireUniqueTurn(threadId, turnId, linked = false) {
     const prepared = linked && linkedLocation;
     const location = prepared?.turnId === turnId && prepared.current() &&
-      handshake.linkedTurn?.(threadId) === turnId ? prepared.promise : null;
+      handshake.linkedTurn?.(threadId, state.mainId) === turnId ? prepared.promise : null;
     if (linked && (!prepared?.page || !location)) linkedLocation = null;
     if (isRepeatedTurn(turnId)) throw new Error(repeatedTurnNotice + " Choose another turn.");
     if (state.thread?.historyMode !== "legacy" && !location) return;

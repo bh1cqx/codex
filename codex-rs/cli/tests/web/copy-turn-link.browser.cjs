@@ -103,7 +103,7 @@ function backend({ holdHeaders, holdLocation, locate = false, temporary, longRep
       calls.push({ method, params });
       const send = (result) => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ userAgent: "codex/0.174.0", webTurnLocation: locate,
-        ...(holdLocation && { buildCommit: "a".repeat(40), webServerBuildCommit: "a".repeat(40) }) });
+        ...(locate && { buildCommit: "a".repeat(40), webServerBuildCommit: "a".repeat(40) }) });
       else if (method === "thread/list")
         send({
           data:
@@ -368,6 +368,28 @@ async function revisitDetachedTurn(browser) {
   }
 }
 
+async function linkedSideHistory(browser) {
+  const page = await browser.newPage();
+  try {
+    const api = backend({ locate: true });
+    await api.setup(page);
+    for (const turn of [older, "turn-44"]) {
+      api.calls.length = 0;
+      await page.goto(makeUrl(turn, side).href + "#token=fixture");
+      await focused(page, side, turn);
+      await page.locator("#message").fill("Continue this side conversation");
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done, 0))));
+      const childReads = api.calls.filter(q => q.params?.threadId === side);
+      assert.equal(childReads.filter(q => q.method === "thread/resume").length, 1);
+      assert.deepEqual(childReads.filter(q => q.method === "thread/turns/locate").map(q => q.params.turnId),
+        turn === older ? [turn] : []);
+      assert.deepEqual(childReads.filter(q => q.method === "thread/turns/list" && q.params.cursor)
+        .map(q => [q.params.limit, q.params.itemsView]), turn === older ? [[1, "full"]] : [[7, "full"]]);
+      assert(!api.calls.some(q => q.method === "thread/turns/locate" && q.params.threadId === main));
+    }
+  } finally { await page.close(); }
+}
+
 async function backToPlainSession(browser, kind) {
   const resized = Boolean(kind);
   const page = await browser.newPage({
@@ -565,6 +587,7 @@ if (require.main === module)
     try {
       await run(browser);
       await run(browser, { phone: true, sideId: side });
+      await linkedSideHistory(browser);
       for (const phone of [false, true]) await runningTurnActions(browser, phone);
       await copyIdWhileLinkIsPending(browser);
       await delayedTarget(browser);
