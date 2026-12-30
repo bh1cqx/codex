@@ -151,19 +151,24 @@ async function run(browser, mobile) {
           .evaluate((el) => el.getAnimations({ subtree: true }).length),
         0,
       );
-    await indicator(
-      p.locator(`.session-row[data-thread-id="${second}"] .pill`),
-      false,
-    );
+    const idleBadge = p.locator(`.session-row[data-thread-id="${second}"] .pill`);
+    const idleColors = await indicator(idleBadge, false);
+    assert.notEqual(idleColors[1], "rgba(0, 0, 0, 0)");
+    assert.notDeepEqual(idleColors, catalogColors);
     await p.emulateMedia({ reducedMotion: "reduce" });
     assert.deepEqual(await indicator(badge, false), catalogColors);
+    await p.emulateMedia({ forcedColors: "active" });
+    if (await p.evaluate(() => matchMedia("(forced-colors: active)").matches)) {
+      assert.notDeepEqual(await indicator(badge, false), await indicator(idleBadge, false));
+      assert.equal(await idleBadge.evaluate(el => getComputedStyle(el).outlineStyle), "solid");
+    }
+    await p.emulateMedia({ forcedColors: "none" });
     await row.click();
     const bar = p.locator("#turn-status"),
       elapsed = p.locator("#turn-elapsed");
     await expectLabel("Working");
     const headerColors = await indicator(header, false);
-    assert.equal(catalogColors[1], "rgba(0, 0, 0, 0)");
-    assert.notDeepEqual(headerColors, catalogColors);
+    assert.deepEqual(headerColors, catalogColors);
     if (mobile)
       assert(
         await header.evaluate((el) => {

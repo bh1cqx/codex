@@ -322,6 +322,10 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "catalog",
             )),
           );
+          assert.equal(
+            await page.locator('.session-row .pill[data-status="saved"]').evaluate(el => getComputedStyle(el).backgroundColor),
+            "rgba(0, 0, 0, 0)",
+          );
           await capture(page, { theme, scheme, width, stage: "catalog" });
           await page
             .getByRole("button", { name: "Preferences", exact: true })
@@ -639,11 +643,13 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             all.find((measurement) => measurement.surface === name);
           const primary = (rgb) => rgb.indexOf(Math.max(...rgb));
           assert.equal(
-            primary(sample("catalog working").dot),
+            primary(sample("catalog working").bg),
             2,
-            "The Working indicator is blue or violet",
+            "The Working badge is blue or violet",
           );
           assert.equal(primary(sample("catalog idle").dot), 1, "The Idle indicator is green");
+          assert.deepEqual(sample("catalog working").dot, sample("catalog working").fg);
+          assert.notDeepEqual(sample("catalog idle").bg, sample("catalog saved").bg);
           assert.equal(
             primary(sample("diff #diff-changes .diff-stats .diff-plus").fg),
             1,

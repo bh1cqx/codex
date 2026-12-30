@@ -2368,31 +2368,20 @@ kbd {
     color: HighlightText;
     background: Highlight;
   }
+  .pill[data-status="idle"] {
+    outline: 1px solid;
+    outline-offset: -1px;
+  }
 }
 .pill[data-status="idle"] {
   color: var(--success);
   background: var(--success-bg);
 }
-.session-row > .pill:is([data-status="idle"], [data-status="working"], [data-status="saved"]) {
+.session-row > .pill[data-status="saved"] {
   color: var(--row-status-text, var(--row-detail));
   background: transparent;
   padding-inline: 0;
   font-weight: 500;
-}
-.session-row > .pill[data-status="working"]::before {
-  background: var(--working);
-}
-.session-row > .pill[data-status="idle"]::before {
-  background: var(--success);
-}
-@media (forced-colors: active) {
-  .session-row > .pill[data-status="working"] {
-    forced-color-adjust: auto;
-  }
-  .session-row > .pill[data-status="working"]::before {
-    forced-color-adjust: none;
-    background: Highlight;
-  }
 }
 .pill[data-status="input"] {
   color: var(--input);
