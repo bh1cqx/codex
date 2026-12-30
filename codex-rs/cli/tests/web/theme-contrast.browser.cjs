@@ -305,6 +305,12 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
               "groups",
             )),
           );
+          // Measure both ends of the title gradient against each row background.
+          const titleWash = await page.addStyleTag({
+            content: ".row-title { background-color: var(--title-wash); }",
+          });
+          all.push(...await renderedContrast(page, [".session-entry .row-title"], "title wash"));
+          await titleWash.evaluate((node) => node.remove());
           all.push(
             ...(await renderedContrast(
               page,

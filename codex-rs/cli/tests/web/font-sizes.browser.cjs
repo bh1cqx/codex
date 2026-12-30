@@ -214,7 +214,7 @@ async function verify(browser, capture = async () => {}) {
       if (p === m) await p.locator("#back").tap();
       const first = p.locator(".session-row").first();
       await font(first.locator(".row-title"), 16);
-      await expect(first.locator(".row-title")).toHaveCSS("font-weight", "650");
+      await expect(first.locator(".row-title")).toHaveCSS("font-weight", "600");
       if (p === m) {
         await first.tap();
         await rendered(p, defaults);

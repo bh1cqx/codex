@@ -609,13 +609,6 @@ h2:focus {
     [data-palette="classic"],
     [data-palette="bright"]
   ) {
-  & .session-face:not([data-color]) {
-    background-image: linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--accent) 4%, transparent),
-      transparent min(24rem, 65%)
-    );
-  }
   & .appbar {
     --bar-muted: color-mix(in srgb, var(--on-bar) 60%, var(--muted));
     background-image: linear-gradient(
@@ -1968,11 +1961,26 @@ kbd {
 }
 .row-title {
   text-align: start;
-  color: color-mix(in srgb, var(--accent) 65%, light-dark(var(--ink), white));
+  color: color-mix(in srgb, var(--ink) 72%, var(--accent));
   font-size: calc(var(--other-font-size, 14px) + 2px);
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 1.25;
+}
+@media (forced-colors: none) {
+  .row-title {
+    --title-wash: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-inline-start: 2px solid color-mix(in srgb, var(--accent) 62%, var(--surface));
+    padding-inline-start: 0.5em;
+    background-image: linear-gradient(
+      var(--title-direction, 90deg),
+      var(--title-wash),
+      transparent min(22ch, 90%)
+    );
+  }
+  .row-title:dir(rtl) {
+    --title-direction: 270deg;
+  }
 }
 .session-row[aria-current="true"] {
   --row-status-text: var(--catalog-selected-muted, var(--muted));
@@ -2216,7 +2224,7 @@ kbd {
   color: var(--muted);
 }
 .session-row {
-  --row-detail: color-mix(in srgb, var(--muted) 97%, var(--surface));
+  --row-detail: color-mix(in srgb, var(--muted) 84%, light-dark(#686d73, #a0a5ac));
 }
 .snippet {
   display: grid;
@@ -2269,6 +2277,9 @@ kbd {
   font-size: var(--other-font-size, 12px);
   font-weight: 580;
   margin-right: 5px;
+}
+.snippet-line:is(.user, .agent) b {
+  font-weight: 500;
 }
 .draft-attachment {
   display: flex;
