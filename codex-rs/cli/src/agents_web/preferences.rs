@@ -189,6 +189,33 @@ enum FontCategory {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum FontRole {
+    General,
+    Title,
+    List,
+    Session,
+    Code,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+struct FontFamily(String);
+
+impl TryFrom<String> for FontFamily {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        matches!(
+            value.as_str(),
+            "system" | "inter" | "verdana" | "georgia" | "palatino" | "mono"
+        )
+        .then_some(Self(value))
+        .ok_or("Unknown font family.")
+    }
+}
+
 fn apply_overrides<K: Ord, V>(saved: &mut BTreeMap<K, V>, patch: BTreeMap<K, Option<V>>) {
     for (key, value) in patch {
         if let Some(value) = value {
@@ -208,11 +235,13 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-// An omitted patch leaves the width alone. A present null restores automatic sizing.
-fn width_patch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<SessionListWidth>>, D::Error> {
-    Option::<SessionListWidth>::deserialize(deserializer).map(Some)
+// A present null clears the override.
+fn nullable_patch<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -484,6 +513,12 @@ pub(super) struct Preferences {
     desktop_font_sizes: BTreeMap<FontCategory, FontSize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     mobile_font_sizes: BTreeMap<FontCategory, FontSize>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    font_families: Option<BTreeMap<FontRole, FontFamily>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_list_width: Option<SessionListWidth>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -515,13 +550,17 @@ pub(super) struct Patch {
     diff_wrap: Option<bool>,
     desktop_viewer_wrap: Option<bool>,
     mobile_viewer_wrap: Option<bool>,
-    desktop_viewer_font_size: Option<FontSize>,
-    mobile_viewer_font_size: Option<FontSize>,
+    #[serde(default, deserialize_with = "nullable_patch")]
+    desktop_viewer_font_size: Option<Option<FontSize>>,
+    #[serde(default, deserialize_with = "nullable_patch")]
+    mobile_viewer_font_size: Option<Option<FontSize>>,
     #[serde(default)]
     desktop_font_sizes: BTreeMap<FontCategory, Option<FontSize>>,
     #[serde(default)]
     mobile_font_sizes: BTreeMap<FontCategory, Option<FontSize>>,
-    #[serde(default, deserialize_with = "width_patch")]
+    #[serde(default)]
+    font_families: BTreeMap<FontRole, Option<FontFamily>>,
+    #[serde(default, deserialize_with = "nullable_patch")]
     session_list_width: Option<Option<SessionListWidth>>,
     #[serde(default)]
     desktop_header: HeaderItems,
@@ -530,6 +569,12 @@ pub(super) struct Patch {
 }
 
 impl Preferences {
+    pub(super) fn for_browser(mut self) -> Self {
+        // An empty map advertises support without changing an older settings file.
+        self.font_families.get_or_insert_default();
+        self
+    }
+
     fn check_size(&mut self, bytes: usize) -> anyhow::Result<()> {
         ensure!(
             bytes as u64 <= MAX_BYTES,
@@ -627,9 +672,11 @@ impl Operation {
                         | "mobileKeepCurrentGroupCollapsed"
                         | "desktopPinTurnPrompt"
                         | "mobilePinTurnPrompt" => value.is_boolean(),
-                        "desktopViewerFontSize" | "mobileViewerFontSize" => value.is_u64(),
+                        "desktopViewerFontSize" | "mobileViewerFontSize" => {
+                            value.is_u64() || value.is_null()
+                        }
                         "desktopHeader" | "mobileHeader" | "desktopFontSizes"
-                        | "mobileFontSizes" => value.is_object(),
+                        | "mobileFontSizes" | "fontFamilies" => value.is_object(),
                         "sessionColors" => value.as_object().is_some_and(|map| {
                             !map.is_empty() && map.len() <= MAX_BYTES as usize / 36
                         }),
@@ -712,10 +759,10 @@ impl Store {
                     mobile_viewer_wrap: patch.mobile_viewer_wrap.or(saved.mobile_viewer_wrap),
                     desktop_viewer_font_size: patch
                         .desktop_viewer_font_size
-                        .or(saved.desktop_viewer_font_size),
+                        .unwrap_or(saved.desktop_viewer_font_size),
                     mobile_viewer_font_size: patch
                         .mobile_viewer_font_size
-                        .or(saved.mobile_viewer_font_size),
+                        .unwrap_or(saved.mobile_viewer_font_size),
                     session_list_width: patch
                         .session_list_width
                         .unwrap_or(saved.session_list_width),
@@ -734,6 +781,9 @@ impl Store {
                 apply_overrides(&mut updated.session_colors, patch.session_colors);
                 apply_overrides(&mut updated.desktop_font_sizes, patch.desktop_font_sizes);
                 apply_overrides(&mut updated.mobile_font_sizes, patch.mobile_font_sizes);
+                let mut families = updated.font_families.take().unwrap_or_default();
+                apply_overrides(&mut families, patch.font_families);
+                updated.font_families = (!families.is_empty()).then_some(families);
                 apply_header(&mut updated.desktop_header, patch.desktop_header);
                 apply_header(&mut updated.mobile_header, patch.mobile_header);
                 let contents = format!("{}\n", serde_json::to_string_pretty(&updated)?);
@@ -1578,7 +1628,10 @@ mod tests {
             };
             for value in values {
                 let patch = json!({key:value});
-                assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+                assert_eq!(
+                    Operation::parse("web/preferences/update", Some(&patch)).is_some(),
+                    key.ends_with("FontSize") && value.is_null()
+                );
                 let bad =
                     serde_json::to_vec(&json!({"colorScheme":"light","palette":"nord",key:value}))?;
                 fs::write(&store.path, &bad)?;
@@ -1631,6 +1684,76 @@ mod tests {
         assert_eq!(disk, original);
         assert_eq!(Store::new(home.path()).execute(Operation::Get)?, baseline);
         Ok(())
+    }
+
+    #[test]
+    fn font_families_merge_by_role_and_font_resets_preserve_other_settings() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let original = store.execute(update(json!({
+            "palette": "aurora", "colorScheme": "dark", "copyFormat": "markdown",
+            "desktopViewerWrap": false, "mobileHeader": {"resources": false}
+        })))?;
+        let contents = fs::read(&store.path)?;
+        assert!(
+            serde_json::to_value(&original)?
+                .get("fontFamilies")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::to_value(original.clone().for_browser())?["fontFamilies"],
+            json!({})
+        );
+        store.execute(update(json!({
+            "fontFamilies": {"general": "inter", "title": "palatino", "list": "verdana"},
+            "desktopFontSizes": {"prompt": 24}, "mobileFontSizes": {"other": 17},
+            "desktopViewerFontSize": 14, "mobileViewerFontSize": 20
+        })))?;
+        let reopened = Store::new(dir.path());
+        let saved = reopened.execute(update(json!({
+            "fontFamilies": {"title": null, "list": "system", "session": "georgia", "code": "mono"}
+        })))?;
+        assert_eq!(
+            serde_json::to_value(&saved)?["fontFamilies"],
+            json!({
+                "general": "inter", "list": "system", "session": "georgia", "code": "mono"
+            })
+        );
+        let reset = store.execute(update(json!({
+            "fontFamilies": {"general": null, "title": null, "list": null, "session": null, "code": null},
+            "desktopFontSizes": {"prompt": null, "reply": null, "other": null},
+            "mobileFontSizes": {"prompt": null, "reply": null, "other": null},
+            "desktopViewerFontSize": null, "mobileViewerFontSize": null
+        })))?;
+        assert_eq!(reset, original);
+        assert_eq!(reopened.execute(Operation::Get)?, original);
+        assert_eq!(fs::read(&store.path)?, contents);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_fonts_reject_the_whole_patch_and_stored_nulls() {
+        for invalid in [
+            Value::Null,
+            json!([]),
+            json!("serif"),
+            json!({"unknown": "inter"}),
+            json!({"title": "unset"}),
+            json!({"general": false}),
+            json!({"code": {"mono": null}}),
+        ] {
+            let patch = json!({"palette":"nord", "fontFamilies":invalid});
+            assert!(Operation::parse("web/preferences/update", Some(&patch)).is_none());
+            let stored =
+                json!({"colorScheme":"system", "palette":"github", "fontFamilies":invalid});
+            assert!(serde_json::from_value::<Preferences>(stored).is_err());
+        }
+        assert!(
+            serde_json::from_value::<Preferences>(json!({
+                "colorScheme":"system", "palette":"github", "fontFamilies":{"title":null}
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -1906,6 +2029,7 @@ mod tests {
                 ]
                 .into(),
                 mobile_font_sizes: [(FontCategory::Prompt, FontSize(11))].into(),
+                font_families: None,
                 session_list_width: None,
                 desktop_header: [(HeaderItem::Directory, false), (HeaderItem::Effort, false)]
                     .into(),

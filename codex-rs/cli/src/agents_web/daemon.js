@@ -53,6 +53,8 @@ const CATALOG_EXCERPT_LENGTH = 240;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 24;
 export const FONT_ROLES = ["prompt", "reply", "other"];
+export const FONT_FAMILY_ROLES = ["general", "title", "list", "session", "code"];
+export const FONT_FAMILIES = ["system", "inter", "verdana", "georgia", "palatino", "mono"];
 export const DEFAULT_VIEWER = Object.freeze({
   desktopViewerWrap: false,
   mobileViewerWrap: true,
@@ -64,16 +66,26 @@ function validFontSize(size) {
     Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE
   );
 }
-function validFontSizes(sizes, allowReset = false) {
+function validFontOverrides(overrides, roles, valid, allowReset) {
   return (
-    sizes !== null &&
-    typeof sizes === "object" &&
-    !Array.isArray(sizes) &&
-    Object.entries(sizes).every(
-      ([role, size]) =>
-        FONT_ROLES.includes(role) &&
-        (validFontSize(size) || (allowReset && size === null)),
+    overrides !== null &&
+    typeof overrides === "object" &&
+    !Array.isArray(overrides) &&
+    Object.entries(overrides).every(
+      ([role, value]) =>
+        roles.includes(role) && (valid(value) || (allowReset && value === null)),
     )
+  );
+}
+function validFontSizes(sizes, allowReset = false) {
+  return validFontOverrides(sizes, FONT_ROLES, validFontSize, allowReset);
+}
+export function validFontFamilies(families, allowReset = false) {
+  return validFontOverrides(
+    families,
+    FONT_FAMILY_ROLES,
+    family => FONT_FAMILIES.includes(family),
+    allowReset,
   );
 }
 export const DEFAULT_HEADER = Object.freeze({
@@ -3305,6 +3317,8 @@ export function createAgentClient({
         !validFontSizes(preferences.desktopFontSizes)) ||
       (Object.hasOwn(preferences, "mobileFontSizes") &&
         !validFontSizes(preferences.mobileFontSizes)) ||
+      (Object.hasOwn(preferences, "fontFamilies") &&
+        !validFontFamilies(preferences.fontFamilies)) ||
       !mountList(resourceMounts) ||
       (Object.hasOwn(preferences, "sessionColorStyle") &&
         !sessionColorStyles.has(preferences.sessionColorStyle)) ||
@@ -13931,6 +13945,12 @@ export function createAgentClient({
       requestCatalogViews("rename", { owner, view, newName }),
     async updatePreferences(patch) {
       for (const [key, value] of Object.entries(patch)) {
+        if (key === "fontFamilies") {
+          if (!validFontFamilies(value, true))
+            throw new Error("Choose a listed font family for each text role.");
+          if (!state.preferences?.fontFamilies)
+            throw new Error("Update the web server to save font families.");
+        }
         if (
           (key === "desktopFontSizes" || key === "mobileFontSizes") &&
           !validFontSizes(value, true)
@@ -13960,7 +13980,8 @@ export function createAgentClient({
           throw new Error("Choose whether viewer lines should wrap.");
         if (
           (key === "desktopViewerFontSize" || key === "mobileViewerFontSize") &&
-          !validFontSize(value)
+          !validFontSize(value) &&
+          !(value === null && state.preferences?.fontFamilies)
         )
           throw new Error(
             `Viewer font size must be a whole number between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,

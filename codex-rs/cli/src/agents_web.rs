@@ -1545,7 +1545,7 @@ async fn relay(
                         let service = Arc::clone(&state);
                         let result = tokio::task::spawn_blocking(move || service.preferences.execute(operation)).await?;
                         let reply = match result {
-                            Ok(prefs) => json!({"id": id, "result": prefs}),
+                            Ok(prefs) => json!({"id": id, "result": prefs.for_browser()}),
                             Err(error) => json!({"id": id, "error":{"code":-32000,"message":error.to_string()}}),
                         };
                         browser.send(BrowserMessage::text(reply.to_string())).await?;
@@ -1889,7 +1889,7 @@ async fn relay(
             Ok(()) = preferences.changed() => {
                 let latest = preferences.borrow_and_update().clone();
                 if let Some(prefs) = latest {
-                    browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs}).to_string())).await?;
+                    browser.send(BrowserMessage::text(json!({"method":"web/preferences/changed","params":prefs.for_browser()}).to_string())).await?;
                 }
             }
             Some(done) = answer_jobs.join_next(), if !answer_jobs.is_empty() => {

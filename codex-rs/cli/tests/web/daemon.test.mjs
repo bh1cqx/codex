@@ -4609,6 +4609,36 @@ test("normalizes device viewer defaults and legacy wrap without erasing explicit
   assert.equal(client.state.preferencesError, null);
 });
 
+test("font family preferences validate snapshots and reset font overrides on a supporting host", async (t) => {
+  const defaults = { colorScheme: "dark", palette: "aurora", fontFamilies: {} };
+  const sent = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method !== "web/preferences/update") return;
+    sent.push(q.params);
+    p.respond(q, defaults);
+    return true;
+  });
+  await assert.rejects(client.updatePreferences({ fontFamilies: { title: "palatino" } }), /Update the web server/);
+  const custom = { ...defaults, fontFamilies: { title: "palatino", code: "mono" }, mobileViewerFontSize: 20 };
+  peer.notify("web/preferences/changed", custom);
+  const current = client.state.preferences;
+  assert.deepEqual(current.fontFamilies, custom.fontFamilies);
+  for (const bad of [null, [], "system", { other: "inter" }, { title: "unknown" }, { code: { mono: null } }]) {
+    await assert.rejects(client.updatePreferences({ fontFamilies: bad }), /font family/);
+    peer.notify("web/preferences/changed", { ...custom, fontFamilies: bad });
+    assert.equal(client.state.preferences, current);
+    assert.match(client.state.preferencesError, /appearance/);
+  }
+  peer.notify("web/preferences/changed", { ...custom, fontFamilies: { title: null } });
+  assert.equal(client.state.preferences, current);
+  const reset = { fontFamilies: { title: null, code: null }, mobileViewerFontSize: null };
+  await client.updatePreferences(reset);
+  assert.deepEqual(sent, [reset]);
+  assert.deepEqual(client.state.preferences.fontFamilies, {});
+  assert.equal(client.state.preferences.mobileViewerFontSize, DEFAULT_VIEWER.mobileViewerFontSize);
+  assert.equal(client.state.preferences.palette, "aurora");
+});
+
 test("defaults missing diff options and validates saved settings and change notifications", async (t) => {
   const original = {
     colorScheme: "dark",
