@@ -24622,7 +24622,7 @@ function render() {
     if (!typingBeforeSidebar) renderCatalog(calendarChanged);
     if (openingSidebar && (openingSidebar !== id || (state.catalogStatus === "ready" && !typingBeforeSidebar)))
       openingSidebar = null;
-    if (returningToCatalog) statusFilters.fit();
+    if (!detail) statusFilters.flush(returningToCatalog);
     syncCatalogPreview(calendarChanged);
     rowMenu.sync(returningToCatalog);
     resumeCatalogReturn();

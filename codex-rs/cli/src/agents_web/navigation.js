@@ -1180,7 +1180,11 @@ export function installStatusFilters() {
       scheduleFit();
   }
   return {
-    fit: scheduleFit,
+    flush(resized) {
+      if (fitFrame !== undefined) cancelAnimationFrame(fitFrame);
+      else if (!resized) return;
+      fit();
+    },
     sync,
     isAvailable: (key) =>
       eligible.some((button) => button.dataset.filter === key),
