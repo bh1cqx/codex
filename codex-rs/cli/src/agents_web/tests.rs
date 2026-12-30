@@ -864,20 +864,33 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         .to_str()?
         .to_owned();
     let html = document.text().await?;
-    let (map, entry) = html
-        .split_once(r#"<script type="importmap">"#)
-        .context("import map")?
-        .1
-        .split_once("</script>")
-        .context("import map end")?;
-    let hash = STANDARD.encode(Sha256::digest(map));
-    let boot = html
+    let (boot, after_boot) = html
         .split_once("<script>")
         .context("boot script")?
         .1
         .split_once("</script>")
-        .context("boot script end")?
-        .0;
+        .context("boot script end")?;
+    let style = format!(
+        r#"<link rel="stylesheet" href="{}" />"#,
+        ASSET_MANIFEST.urls["/style.css"]
+    );
+    let (_, after_style) = after_boot
+        .split_once(&style)
+        .context("stylesheet after boot")?;
+    let (map, entry) = after_style
+        .split_once(r#"<script type="importmap">"#)
+        .context("import map after stylesheet")?
+        .1
+        .split_once("</script>")
+        .context("import map end")?;
+    let app = format!(
+        r#"<script id="browser-app" type="module" src="{}"></script>"#,
+        ASSET_MANIFEST.urls["/app.js"]
+    );
+    let (_, preloads) = entry
+        .split_once(&app)
+        .context("deferred entry after import map")?;
+    let hash = STANDARD.encode(Sha256::digest(map));
     let boot_hash = STANDARD.encode(Sha256::digest(boot));
     assert!(csp.contains(&format!(
         "script-src 'self' 'sha256-{hash}' 'sha256-{boot_hash}';"
@@ -909,13 +922,13 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     }
     startup.remove("/app.js");
     assert_eq!(
-        entry.matches(r#"<link rel="modulepreload" "#).count(),
+        html.matches(r#"<link rel="modulepreload" "#).count(),
         startup.len()
     );
     for path in startup {
         let url = &ASSET_MANIFEST.urls[path];
         assert!(
-            entry.contains(&format!(
+            preloads.contains(&format!(
                 r#"<link rel="modulepreload" fetchpriority="low" href="{url}">"#
             )),
             "{path}"
@@ -953,9 +966,6 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
                 html.contains(&format!(r#"href="{url}""#)),
                 path == "/style.css"
             );
-        }
-        if path == "/app.js" {
-            assert!(entry.contains(&format!(r#"src="{url}""#)));
         }
         let response = get(&url).send().await?;
         assert_eq!(response.status(), StatusCode::OK);
