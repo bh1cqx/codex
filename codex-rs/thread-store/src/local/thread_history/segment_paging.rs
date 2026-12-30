@@ -633,10 +633,17 @@ pub(super) async fn page_item_rows(
             query.push(" INDEXED BY idx_thread_items_by_turn_page");
         }
         if message_previews {
-            query.push(" LEFT JOIN thread_message_previews USING (thread_id, turn_id, item_id)");
+            // Old cached upload prefixes can end before the filename. Read the original item.
+            query.push(
+                r#" LEFT JOIN thread_message_previews AS p
+                    ON (p.thread_id, p.turn_id, p.item_id) =
+                       (thread_items.thread_id, thread_items.turn_id, thread_items.item_id)
+                    AND (thread_items.item_type NOT IN ('userMessage', '')
+                         OR json_extract(p.preview_json, '$.content[0].text') NOT GLOB 'Attached file "*')"#,
+            );
         }
         query
-            .push(" WHERE thread_id = ")
+            .push(" WHERE thread_items.thread_id = ")
             .push_bind(segment.rollout_id().to_string());
         push_segment_range(&mut query, segment, ordinal_column)?;
         if let Some(update_boundary) = update_boundary {
@@ -644,10 +651,12 @@ pub(super) async fn page_item_rows(
             push_update_ordinal_boundary(&mut query, update_boundary)?;
         }
         if let Some(turn_id) = params.turn_id.as_deref() {
-            query.push(" AND turn_id = ").push_bind(turn_id);
+            query
+                .push(" AND thread_items.turn_id = ")
+                .push_bind(turn_id);
         }
         if let Some(item_ids) = params.item_ids.as_deref() {
-            query.push(" AND item_id IN (");
+            query.push(" AND thread_items.item_id IN (");
             let mut ids = query.separated(", ");
             for item_id in item_ids {
                 ids.push_bind(item_id);

@@ -1048,6 +1048,14 @@ export function excerptDisplayEnd(prefix, following) {
 }
 
 function catalogPromptAttachmentLabel(item, text) {
+  if (typeof item.webCatalogPromptFiles === "string") return item.webCatalogPromptFiles;
+  if (!item.webCatalogTextDeferred && text.startsWith(attachedFilePrefix)) {
+    const names = item.content.map(part => part.type === "text" && promptInputFile(part)?.name);
+    if (names.every(Boolean)) {
+      const label = names.join(", ");
+      return label.length > CATALOG_EXCERPT_LENGTH ? `${names.length} file${names.length === 1 ? "" : "s"} attached` : label;
+    }
+  }
   if (item.webCatalogHasText ?? Boolean(text.trim())) return "";
   let images = 0, recordings = 0;
   for (const part of item.content) {
@@ -3876,7 +3884,7 @@ export function createAgentClient({
               const text = fullCatalogMessageText(item);
               const attachment = catalogPromptAttachmentLabel(item, text);
               latestPrompt = {
-                ...catalogExcerpt(attachment ? "" : text),
+                ...catalogExcerpt(attachment && !text.startsWith(attachedFilePrefix) ? "" : text),
                 attachment,
                 id: item.id,
                 cursor,

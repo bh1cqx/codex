@@ -350,6 +350,7 @@ impl ThreadItemOutputDeferral {
             if Self::ends_question_reply(text)
                 || Self::ends_question_reply(prefix)
                 || !prefix.chars().any(Self::has_catalog_text)
+                || codex_protocol::queue_display::file_preview_alias(text).is_some()
             {
                 return None;
             }

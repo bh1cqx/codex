@@ -5157,7 +5157,7 @@ function syncCatalogPreview(calendarChanged = false) {
     if (control.textContent !== label) control.textContent = label;
     if (target?.error) errors.push(target.error);
     if (expanded) previewText(field, target.text, catalogMatch);
-    else if (text) previewText(field, text, catalogMatch, end);
+    else if (text) previewText(field, text, catalogMatch, role === "prompt" && attachment ? undefined : end);
     else if (role === "reason") previewText(field, "", null);
     else previewText(field, `No ${role} text in the latest turn.`, null);
     if (role === "reason") failure.hidden = !text;
@@ -7300,13 +7300,15 @@ function updateOwnerTerminalList(entry, thread, title, query, match, shells, vis
   browser.query = query;
   renderTerminalChoices(group, entry, id, title, query, match, expanded ? others : [], false);
 }
-function catalogSnippet(thread, key, draft, lastTurnFailed, match) {
+function catalogSnippet(thread, key, draft, lastTurnFailed, match, title) {
+  const raw = thread.latestPrompt === undefined && thread.lastMessage === undefined &&
+    ccxBoot.openingCatalogRows?.has(thread.id) && client.waitingForInitialPreview(thread.id) && thread.preview?.trim();
+  const label = raw && ccxBoot.promptPreviewLabel(raw);
   return {
     latestPrompt: thread.latestPrompt,
     promptAttachment: thread.latestPromptAttachment,
     lastMessage: thread.lastMessage,
-    openingPreview: thread.latestPrompt === undefined && thread.lastMessage === undefined &&
-      ccxBoot.openingCatalogRows?.has(thread.id) && client.waitingForInitialPreview(thread.id) ? thread.preview : "",
+    openingPreview: label && (label === raw || label !== title) ? ccxBoot.catalogLabel(label) : "",
     pairedPreview: Boolean(!match && !draft && !lastTurnFailed &&
       (key === "idle" || key === "saved") &&
       (thread.latestPrompt || thread.latestPromptAttachment) && thread.lastMessage),
@@ -7465,12 +7467,18 @@ function updateCatalogRowSearch(node, thread, search) {
   const fields = match
     ? sessionSearchFields(thread, search.projectName, undefined, search.failureReason)
     : [];
+  const caption = search.promptAttachment;
+  const filePrompt = caption && thread.latestPrompt;
+  const rawMatch = filePrompt && match && !match.test(caption) && match.test(filePrompt);
+  let prompt = caption || thread.latestPrompt;
+  if (rawMatch) prompt = filePrompt;
+  else if (filePrompt && caption === search.fullTitle) prompt = "";
   const matchedPreview = pathExcerpt || savedMatch || (match && (
     match.test(thread.id) || fields.some(([, text]) => text && match.test(text)) ||
-    [search.promptAttachment || thread.latestPrompt, thread.lastMessage, search.question,
+    [prompt, thread.lastMessage, search.question,
       attachmentName, operation].some(text => text && match.test(text))
   ));
-  const plainPreview = !matchedPreview && [filter === "drafts", thread.latestPrompt, thread.lastMessage,
+  const plainPreview = !matchedPreview && [filter === "drafts", prompt, thread.lastMessage,
     search.promptAttachment, draftPreview, search.question, attachmentName, attachmentCount, operation, search.pairedPreview, search.openingPreview];
   if (plainPreview && sameRowVersion(snippet.plainPreview, plainPreview)) return;
   snippet.plainPreview = plainPreview;
@@ -7533,7 +7541,7 @@ function updateCatalogRowSearch(node, thread, search) {
     lines.append(progress);
   }
   for (const [label, text] of [
-    ["You", search.promptAttachment || thread.latestPrompt],
+    ["You", prompt],
     ["Codex", thread.lastMessage],
   ]) {
     if (
@@ -7548,11 +7556,13 @@ function updateCatalogRowSearch(node, thread, search) {
       `snippet-line ${label === "You" ? "user" : "agent"}`,
     );
     const preview = el("bdi");
-    if (label === "You" && search.promptAttachment)
+    if (label === "You" && caption && !rawMatch)
       preview.classList.add("prompt-attachment-caption");
     const found = catalogTextMatch(text, match, "compact-words");
     if (found) {
       appendSavedExcerpt(preview, text, found);
+    } else if (label === "You" && caption) {
+      preview.textContent = ccxBoot.catalogLabel(text);
     } else {
       const firstParagraph = text.trim().split(/\n\s*\n/, 1)[0];
       preview.textContent = firstParagraph.replace(/(\*\*|`)(.*?)\1/g, "$2");
@@ -7594,14 +7604,14 @@ function updateCatalogRowSearch(node, thread, search) {
     lines.prepend(line);
   }
   const opening = !lines.childNodes.length && !failure && !match &&
-    typeof search.openingPreview === "string" && search.openingPreview.trim();
+    search.openingPreview;
   const sameOpening = opening && snippet.classList.contains("opening-excerpt") &&
-    snippet.querySelector(".user bdi")?.dataset.excerpt === ccxBoot.catalogLabel(opening);
+    snippet.querySelector(".user bdi")?.dataset.excerpt === opening;
   if (!sameOpening) {
     snippet.classList.remove("opening-excerpt");
     snippet.classList.toggle("paired-preview", search.pairedPreview);
     snippet.replaceChildren(lines);
-    if (opening) ccxBoot.appendOpeningExcerpt?.(snippet, thread);
+    if (opening) ccxBoot.appendOpeningExcerpt?.(snippet, opening);
   }
   const empty = !snippet.childNodes.length;
   node.classList.toggle("no-preview", empty && !failure);
@@ -7689,7 +7699,7 @@ function matchesCatalogRow(thread, match) {
     thread.name && thread.preview?.startsWith('Attached file "') && ccxBoot.promptPreviewLabel(thread.preview),
     agentName(thread), thread.id, thread.cwd,
     recordedGitBranch(thread.gitInfo), thread.model, thread.modelProvider,
-    thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage,
+    thread.latestPromptAttachment, thread.latestPrompt, thread.lastMessage,
   ].some(text => typeof text === "string" && match.test(text));
   catalogRowMatches.set(thread, matches);
   return matches;
@@ -9367,7 +9377,7 @@ function renderCatalog(calendarChanged = false) {
         const operation = id === state.selectedId ? selectedOperation : catalogOperation(thread, key);
         updateCatalogRowSearch(node, thread, {
           ...node.catalogSearch, operation,
-          ...catalogSnippet(thread, key, hasDraft(id), hasFailedLastTurn(thread, key), null),
+          ...catalogSnippet(thread, key, hasDraft(id), hasFailedLastTurn(thread, key), null, node.catalogSearch.fullTitle),
         });
       }
       if (keepFocus && !catalogControlInView(focused))
@@ -9610,7 +9620,7 @@ function renderCatalog(calendarChanged = false) {
       titlePattern,
       preview: savedMatch === "title" && thread.preview,
       operation,
-      ...catalogSnippet(thread, key, draft, lastTurnFailed, match),
+      ...catalogSnippet(thread, key, draft, lastTurnFailed, match, title),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),
       statusText,
       failureReason,

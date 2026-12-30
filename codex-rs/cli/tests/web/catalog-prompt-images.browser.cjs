@@ -8,6 +8,8 @@ async function verify(browser, touch) {
     hasTouch: touch,
     isMobile: touch,
   });
+  const filename = "Field notes, 春.docx";
+  const file = "Attached file " + JSON.stringify("/workspace/attachments/prompt-" + "a".repeat(64) + "/" + filename);
   const inputs = [
     [{ type: "image" }],
     [
@@ -19,6 +21,8 @@ async function verify(browser, touch) {
     [{ type: "audio" }, { type: "localAudio", path: "/project/bird.wav" }],
     [{ type: "image" }, { type: "audio", fileId: "recording" }],
     [],
+    [{ type: "text", text: file }],
+    [{ type: "text", text: file }],
   ];
   const ids = inputs.map((_, i) => `00000000-0000-4000-8000-00000000000${i}`);
   const actions = [];
@@ -28,7 +32,12 @@ async function verify(browser, touch) {
   try {
     await fixture(ids, ({ method, params, id, peer }) => {
       let result;
-      if (method === "thread/turns/list") {
+      if (method === "thread/list" && !params.sourceKinds?.length && !params.sectionId) {
+        result = { data: ids.map((id, i) => ({
+          id, updatedAt: ids.length - i, cwd: "/project", status: { type: "idle" },
+          name: i === 6 ? null : `Fixture ${i}`, historyMode: "paginated", preview: i >= 6 ? file : "",
+        })) };
+      } else if (method === "thread/turns/list") {
         result = { data: [{ id: "turn", status: "completed", items: [] }] };
       } else if (method === "thread/items/list") {
         const content = inputs[ids.indexOf(params.threadId)];
@@ -72,6 +81,14 @@ async function verify(browser, touch) {
     }
     await entry(captions.length).getByText("Saved reply", { exact: true }).waitFor();
     assert.equal(await entry(captions.length).locator(".snippet-line.user").count(), 0);
+    await entry(6).getByText("Saved reply", { exact: true }).waitFor();
+    assert.equal(await entry(6).locator(".row-title").innerText(), filename);
+    assert.equal(await entry(6).locator(".snippet-line.user").count(), 0);
+    await entry(7).locator(".snippet-line.user bdi").getByText(filename, { exact: true }).waitFor();
+    const query = page.locator("#query");
+    await query.fill("/attachments/prompt-");
+    await entry(6).locator(".snippet-line.user mark").getByText("/attachments/prompt-", { exact: true }).waitFor();
+    await query.fill("");
     for (const [i, caption] of [
       ...captions,
       "No prompt text in the latest turn.",
@@ -94,7 +111,6 @@ async function verify(browser, touch) {
       assert(await page.locator("#catalog-preview-prompt-read").isHidden());
       await activate(page.locator("#catalog-preview-close"));
     }
-    const query = page.locator("#query");
     await query.fill(captions[3]);
     await entry(0).waitFor({ state: "detached" });
     assert.equal(

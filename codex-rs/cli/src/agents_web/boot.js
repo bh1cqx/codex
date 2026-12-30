@@ -535,14 +535,16 @@ const ccxBoot = (() => {
           openingCatalogRows.set(row.id, entry);
           const title = entry.querySelector(".row-title > bdi");
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
-          const label = catalogLabel(row.name || promptPreviewLabel(preview) || row.agentNickname || "Untitled session");
+          const prompt = promptPreviewLabel(preview);
+          const fullTitle = row.name || prompt || row.agentNickname || "Untitled session";
+          const label = catalogLabel(fullTitle);
           if (title.textContent !== label) title.textContent = label;
           const directory = entry.querySelector(".row-project > bdi");
           const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
           if (directory.textContent !== path) directory.textContent = path;
-          entry.classList.toggle("no-preview", !preview);
+          const excerpt = prompt !== preview && prompt === fullTitle ? "" : catalogLabel(prompt);
+          entry.classList.toggle("no-preview", !excerpt);
           const snippet = entry.querySelector(".snippet-line.user bdi");
-          const excerpt = preview ? catalogLabel(preview) : "";
           if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
           place(row.id, entry);
         }
@@ -758,10 +760,7 @@ const ccxBoot = (() => {
       }
       list.removeAttribute("data-boot-rows");
     },
-    appendOpeningExcerpt(snippet, thread) {
-      if (!openingCatalogRows?.has(thread.id) || typeof thread.preview !== "string" || !thread.preview.trim()) return;
-      appendOpeningExcerpt(snippet, catalogLabel(thread.preview.trim()));
-    },
+    appendOpeningExcerpt,
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
     handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
     finishPreview() { if (!pending && previewShown) clearPreview(); },

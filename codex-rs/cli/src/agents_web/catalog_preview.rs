@@ -391,6 +391,19 @@ fn excerpt_message(item: &mut Value) {
             {
                 return;
             }
+            let files = content
+                .iter()
+                .map(|part| {
+                    if part["type"] != "text"
+                        || part["text_elements"]
+                            .as_array()
+                            .is_some_and(|spans| !spans.is_empty())
+                    {
+                        return None;
+                    }
+                    codex_protocol::queue_display::file_preview_alias(part["text"].as_str()?)
+                })
+                .collect::<Option<Vec<_>>>();
             let mut remaining = MESSAGE_PREFIX_CHARS;
             let mut first = true;
             let mut has_text = false;
@@ -423,6 +436,19 @@ fn excerpt_message(item: &mut Value) {
                 return;
             }
             item["webCatalogHasText"] = has_text.into();
+            if let Some(names) = files {
+                let label = names.join(", ");
+                item["webCatalogPromptFiles"] = if label.encode_utf16().take(241).count() > 240 {
+                    if names.len() == 1 {
+                        "1 file attached".into()
+                    } else {
+                        format!("{} files attached", names.len())
+                    }
+                } else {
+                    label
+                }
+                .into();
+            }
         }
         _ => return,
     }
@@ -591,6 +617,42 @@ mod tests {
             } else {
                 assert_eq!(reply["error"], error);
             }
+        }
+    }
+
+    #[test]
+    fn file_captions_survive_native_and_web_excerpt_limits() {
+        let filename = r#"Plan "春".docx"#;
+        let dir = format!(
+            "/{}/attachments/prompt-{}",
+            "work/".repeat(60),
+            "ab".repeat(32)
+        );
+        let reference = |name: &str| format!("Attached file {}", json!(format!("{dir}/{name}")));
+        let raw = reference(filename);
+        let text = |text: &str| json!({"type":"text","text":text});
+        let prompt = |content| json!({"type":"userMessage","id":"doc","content":content});
+        let mut typed = serde_json::from_value(prompt(vec![text(&raw)])).unwrap();
+        let opts: ThreadItemOutputDeferral =
+            serde_json::from_value(json!({"messageText":true})).unwrap();
+        assert!(!opts.defer_message_text(&mut typed));
+        for (parts, label) in [
+            (vec![text(&raw)], Some(filename.to_string())),
+            (
+                vec![text(&raw), text(&reference("data.csv"))],
+                Some(format!("{filename}, data.csv")),
+            ),
+            (vec![text(&raw), text("Please compare")], None),
+            (vec![text(&raw); 24], Some("24 files attached".into())),
+        ] {
+            let mut item = prompt(parts);
+            excerpt_message(&mut item);
+            assert_eq!(item["webCatalogPromptFiles"].as_str(), label.as_deref());
+            assert_eq!(item["webCatalogTextDeferred"], true);
+            assert_eq!(
+                item["content"][0]["text"].as_str().unwrap().chars().count(),
+                MESSAGE_PREFIX_CHARS
+            );
         }
     }
 

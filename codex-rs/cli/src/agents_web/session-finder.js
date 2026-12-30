@@ -2073,7 +2073,8 @@ export function installSessionFinder({
     if (query && !exact && !messageAuthor && (!snippet || row.findInSession === "check")) {
       const lowerQuery = query.toLowerCase();
       for (const [label, text, attachment, excerptEnd] of [
-        ["Latest prompt", thread.latestPromptAttachment || thread.latestPrompt, thread.latestPromptAttachment, thread.promptExcerptEnd],
+        ["Latest prompt", thread.latestPromptAttachment, true],
+        ["Latest prompt", thread.latestPrompt, false, thread.promptExcerptEnd],
         ["Latest reply", thread.lastMessage, false, thread.replyExcerptEnd],
       ]) {
         if (typeof text !== "string" || !text) continue;
@@ -2382,7 +2383,7 @@ export function installSessionFinder({
         const filePreview = thread.name && thread.preview?.startsWith('Attached file "')
           ? ccxBoot.promptPreviewLabel?.(thread.preview) : null;
         const text = [threadTitle(thread), thread.preview, filePreview, thread.cwd, thread.id,
-          thread.latestPromptAttachment || thread.latestPrompt, thread.lastMessage];
+          thread.latestPromptAttachment, thread.latestPrompt, thread.lastMessage];
         if (!matchesField && !text.some(value => value?.toLowerCase().includes(query))) continue;
       }
       const row = sessionEntry(thread, search, metadata);
