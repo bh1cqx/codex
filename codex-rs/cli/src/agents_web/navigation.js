@@ -2651,6 +2651,18 @@ export function nthSearchMatch(matches, occurrence) {
   return matches.next().value;
 }
 
+// Map increasing offsets across whitespace runs reduced to one space.
+export function originalWhitespaceOffsets(runs) {
+  let run = runs.next().value, removed = 0;
+  return offset => {
+    while (run && run.index - removed < offset) {
+      removed += run[0].length - 1;
+      run = runs.next().value;
+    }
+    return offset + removed;
+  };
+}
+
 export function* savedMarkdownMatches(text, query, options) {
   const projected = text.replace(/\p{White_Space}{2,}|(?! )\p{White_Space}/gu, " ");
   const matches = indexedMessageMatches(projected, query, options);
@@ -2658,16 +2670,7 @@ export function* savedMarkdownMatches(text, query, options) {
     yield* matches;
     return;
   }
-  // A range spanning one projected space covers the whole whitespace run in the DOM.
-  const runs = text.matchAll(/\p{White_Space}{2,}/gu);
-  let run = runs.next().value, removed = 0;
-  function domOffset(offset) {
-    while (run && run.index - removed < offset) {
-      removed += run[0].length - 1;
-      run = runs.next().value;
-    }
-    return offset + removed;
-  }
+  const domOffset = originalWhitespaceOffsets(text.matchAll(/\p{White_Space}{2,}/gu));
   for (const { start, end } of matches) yield { start: domOffset(start), end: domOffset(end) };
 }
 

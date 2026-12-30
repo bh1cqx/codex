@@ -124,6 +124,7 @@ import {
   installNavigator,
   literalSearchRanges,
   indexedMessageMatches,
+  originalWhitespaceOffsets,
   savedMarkdownMatches,
   nthSearchMatch,
   savedUserLinks,
@@ -13170,7 +13171,7 @@ function messageSearchText(article, nodes, outline = false, savedUser = false) {
   const blockSelector = "p, li, blockquote, pre, td, th, dt, dd, h1, h2, h3, h4, h5, h6";
   if (article.closest(excludedMessageText)) return "";
   const user = !outline && article.dataset.itemType === "userMessage";
-  let text = "", previousBlock;
+  let text = "", previousBlock, collapse = false, trailingSpace = true;
   function collect(parent, block) {
     for (let node = parent.firstChild; node; node = node.nextSibling) {
       if (node.nodeType === Node.TEXT_NODE) {
@@ -13182,13 +13183,30 @@ function messageSearchText(article, nodes, outline = false, savedUser = false) {
           ({ text: value, offset } = savedUserTextPart(value));
           if (!value) continue;
         }
-        if (!savedUser && text && block !== previousBlock) text += " ";
-        nodes?.push({ node, start: text.length, offset, length: value.length });
+        if (block !== previousBlock) {
+          if (!savedUser && text && !(collapse && trailingSpace)) text += " ";
+          // Paragraphs, block quotes and fenced code preserve whitespace in transcript Markdown.
+          collapse = !user && !outline && block?.matches(".rich :is(li, td, th, h1, h2, h3, h4, h5, h6)");
+          previousBlock = block;
+          trailingSpace = true;
+        }
+        let domOffset;
+        if (collapse) {
+          if (trailingSpace) offset = value.match(/^[\t\r\n ]+/)?.[0].length ?? 0;
+          const raw = value.slice(offset);
+          value = raw.replace(/[\t\r\n ]{2,}|[\t\r\n]/g, " ");
+          if (!value) continue;
+          trailingSpace = value.endsWith(" ");
+          if (nodes && value.length !== raw.length)
+            domOffset = originalWhitespaceOffsets(raw.matchAll(/[\t\r\n ]{2,}/g));
+        }
+        nodes?.push({ node, start: text.length, offset, length: value.length, domOffset });
         text += value;
-        previousBlock = block;
       } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(excludedMessageText)) {
-        if (!user && node.tagName === "BR") text += "\n";
-        else collect(node, node.matches(blockSelector) ? node : block);
+        if (!user && node.tagName === "BR") {
+          text += "\n";
+          trailingSpace = true;
+        } else collect(node, node.matches(blockSelector) ? node : block);
       }
     }
   }
@@ -13245,8 +13263,9 @@ function highlightSearchHit(article, point, verifyExcerpt) {
     const last = nodes.findLast(x => x.start < span.end);
     if (!first || !last) return;
     const found = new Range();
-    found.setStart(first.node, first.offset + Math.max(0, span.start - first.start));
-    found.setEnd(last.node, last.offset + Math.min(last.length, span.end - last.start));
+    const from = Math.max(0, span.start - first.start), to = Math.min(last.length, span.end - last.start);
+    found.setStart(first.node, first.offset + (first.domOffset?.(from) ?? from));
+    found.setEnd(last.node, last.offset + (last.domOffset?.(to) ?? to));
     highlights.push(found);
   }
   if (CSS.highlights) CSS.highlights.set("conversation-find", new Highlight(...highlights));

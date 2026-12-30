@@ -946,6 +946,10 @@ async function reopenOfflineSearch(browser) {
   const left = "👩🏽‍💻" + "a".repeat(39), right = "b".repeat(99) + "🇯🇵";
   const pair = left + "Amber" + right + " " + left + "**amber**" + right + ". ";
   const later = turn("second", pair.repeat(13) + "[Map](hiddenOnly).");
+  const literal = "Lilac    glass";
+  const formatted = turn("whitespace", "## " + literal + " and Lilac    **glass**\n\n~~~\n" + literal + "\n~~~");
+  formatted.items.unshift({ id: "space-prompt", type: "userMessage", content: [{ type: "text", text: literal }] });
+  const list = turn("list", "- Lilac   **glass**");
   let peer, offline = false;
   try {
     await fixture([owner.id], ({ id, method, peer: socket }) => {
@@ -956,7 +960,7 @@ async function reopenOfflineSearch(browser) {
       if (method !== "thread/resume" && method !== "thread/read") return false;
       peer = socket;
       socket.send(JSON.stringify({ id, result: {
-        thread: owner, initialTurnsPage: { data: [later, earlier], nextCursor: null },
+        thread: owner, initialTurnsPage: { data: [later, earlier, formatted, list], nextCursor: null },
       } }));
       return true;
     })(page);
@@ -967,6 +971,40 @@ async function reopenOfflineSearch(browser) {
     await page.waitForFunction(() => document.querySelector("#connection").dataset.state === "disconnected");
     const open = page.locator("#find-prompt"), dialog = page.locator("#navigator[open]");
     const query = dialog.locator("#navigator-search"), author = dialog.locator("#navigator-author select");
+    const results = dialog.locator("#navigator-list").getByRole("option");
+    const heading = page.locator('[data-item-id="answer-whitespace"] .rich h4');
+    const turnSearch = page.locator('.turn-recap[data-turn-id="whitespace"]').getByRole("button", { name: "Search this turn" });
+    for (const [trigger, count] of [[turnSearch, 2], [open, 3]]) {
+      await heading.evaluate(h => {
+        const first = h.firstChild, last = h.querySelector("strong").firstChild;
+        getSelection().setBaseAndExtent(first, first.data.lastIndexOf("Lilac"), last, last.length);
+      });
+      await trigger.click();
+      assert.equal(await query.inputValue(), "Lilac glass");
+      await results.nth(count - 1).waitFor();
+      assert.equal(await results.count(), count);
+      await results.filter({ hasText: "and Lilac glass" }).nth(1).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert(await heading.evaluate((h, raw) => {
+        const [range] = CSS.highlights.get("conversation-find");
+        return range.toString() === raw && range.startContainer === h.firstChild &&
+          range.startOffset === h.firstChild.data.lastIndexOf("Lilac") &&
+          range.endContainer === h.querySelector("strong").firstChild && range.endOffset === "glass".length;
+      }, literal));
+    }
+    for (const [role, selector] of [["userMessage", '[data-item-id="space-prompt"] p.plain'],
+      ["agentMessage", '[data-item-id="answer-whitespace"] pre']]) {
+      await open.click();
+      await query.fill(literal);
+      await author.selectOption(role);
+      assert.equal(await results.count(), 1);
+      await results.first().click();
+      await dialog.waitFor({ state: "hidden" });
+      assert(await page.locator(selector).evaluate((block, raw) => {
+        const [range] = CSS.highlights.get("conversation-find");
+        return block.contains(range.commonAncestorContainer) && range.toString() === raw;
+      }, literal));
+    }
     await open.click();
     await author.selectOption("agentMessage");
     await query.fill("hiddenOnly");
@@ -998,7 +1036,6 @@ async function reopenOfflineSearch(browser) {
       };
     });
     await query.fill("Amber");
-    const results = dialog.locator("#navigator-list").getByRole("option");
     await results.nth(24).waitFor();
     assert.equal(await results.count(), 25);
     const firstOption = await results.first().elementHandle();
@@ -1138,6 +1175,13 @@ async function selectionFromHeader(browser, phone) {
       assert.equal(await field.inputValue(), "Amber glass");
       assert.equal(calls.at(-1).searchTerm, "Amber glass");
       assert.equal(calls.at(-1).turnId, turnId);
+      await dialog.locator(".navigator-option").first().click();
+      await dialog.waitFor({ state: "hidden" });
+      assert(await heading.evaluate(h => {
+        const [range] = CSS.highlights.get("conversation-find");
+        return h.contains(range.commonAncestorContainer) && range.toString() === h.textContent;
+      }));
+      await activate(trigger);
       await field.press("Escape");
 
       await selectHeading();
