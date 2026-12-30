@@ -134,13 +134,18 @@ async function run(browser, mobile) {
       if (mobile) await p.locator("#back").click();
       await p.locator(`.session-row[data-thread-id="${id}"]`).click();
     }
-    await p.clock.setFixedTime(time);
+    await p.addInitScript(now => { Date.now = () => now; }, time.getTime());
     await p.goto(`${origin}/#token=test`);
     const row = p.locator(`.session-row[data-thread-id="${first}"]`),
       badge = row.locator(".pill"),
       header = p.locator("#thread-status .pill"),
       label = p.locator("#turn-state-label");
     const catalogColors = await indicator(badge, true);
+    const face = row.locator("..");
+    await face.evaluate(el => { el.style.translate = "0 150vh"; });
+    assert.deepEqual(await indicator(badge, false), catalogColors);
+    await face.evaluate(el => el.style.removeProperty("translate"));
+    assert.deepEqual(await indicator(badge, true), catalogColors);
     await p.locator('#filters [data-filter="working"]').evaluate((el) => {
       if (el.getAnimations({ subtree: true }).length)
         throw Error("The Working filter must stay still");
@@ -341,7 +346,7 @@ async function run(browser, mobile) {
         );
       }
     });
-    await p.clock.setFixedTime(new Date(time.getTime() + 1000));
+    await p.evaluate(now => { Date.now = () => now; }, time.getTime() + 1000);
     await elapsed.getByText("Turn elapsed 2m 11s", { exact: true }).waitFor();
     assert.deepEqual(await p.evaluate(() => window.clockMutations), []);
     status(second, active(["waitingOnUserInput"]));

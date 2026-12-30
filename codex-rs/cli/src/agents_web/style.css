@@ -2368,7 +2368,7 @@ kbd {
 }
 @media (prefers-reduced-motion: no-preference) {
   #workspace[data-connected] {
-    & :is(#session-list, #thread-status) .pill[data-status="working"]::before,
+    & :is(.session-face[data-in-view], #thread-status) .pill[data-status="working"]::before,
     & #turn-status[data-status="working"] #turn-state-label::before {
       animation: working-breathe 2.8s ease-in-out infinite;
     }

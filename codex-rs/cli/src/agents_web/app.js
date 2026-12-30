@@ -6980,6 +6980,7 @@ const previewViewport = new IntersectionObserver((entries) => {
     if (!target.isConnected) continue;
     const id = target.firstElementChild.dataset.threadId;
     // The default threshold also reports a row touching the viewport edge.
+    target.toggleAttribute("data-in-view", isIntersecting);
     if (isIntersecting) visiblePreviewIds.add(id);
     else visiblePreviewIds.delete(id);
   }
@@ -6991,6 +6992,7 @@ customElements.define("session-face", class extends HTMLElement {
   connectedMoveCallback() {} // The existing viewport observation follows this row.
   disconnectedCallback() {
     previewViewport.unobserve(this);
+    this.removeAttribute("data-in-view");
     visiblePreviewIds.delete(this.firstElementChild.dataset.threadId);
     if (this.parentElement?.hoveredTitle) ccxBoot.setCatalogTitleHover(this.parentElement, null);
   }
