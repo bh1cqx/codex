@@ -273,6 +273,9 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         ),
         ThreadParamsMode::Embedded,
     );
+    let full_read_size = std::mem::size_of_val(&server.thread_read(named_id, false));
+    let metadata_size = std::mem::size_of_val(&server.read_target_metadata(named_id));
+    assert!(metadata_size <= full_read_size);
     let by_uuid = super::read_saved_session(
         &mut server,
         config.codex_home.as_path(),

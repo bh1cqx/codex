@@ -58,7 +58,7 @@ impl AppServerSession {
     /// Read fresh target metadata without carrying the first prompt into the TUI.
     pub(crate) async fn read_target_metadata(&mut self, id: ThreadId) -> Result<Thread> {
         let verification = LabelVerification::for_session_target(self);
-        read_verified(self, id, verification, None).await
+        crate::boxed_future!(read_verified(self, id, verification, None)).await
     }
 }
 
