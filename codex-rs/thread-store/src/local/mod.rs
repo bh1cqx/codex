@@ -178,6 +178,7 @@ pub use rollout_migration::RolloutMigrationStatus;
 pub struct LocalThreadStore {
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,
+    search_names: Arc<Mutex<Option<list_threads::IndexedNames>>>,
     pending_thread_metadata: pending_thread_metadata::PendingThreadMetadataRegistry,
     live_writer_locks: Arc<LiveWriterLocks>,
     writer_lock_coordinator: Arc<WriterLockCoordinator>,
@@ -323,6 +324,7 @@ impl LocalThreadStore {
         Self {
             config,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
+            search_names: Default::default(),
             pending_thread_metadata:
                 pending_thread_metadata::PendingThreadMetadataRegistry::default(),
             live_writer_locks: Arc::new(LiveWriterLocks::default()),
@@ -748,12 +750,13 @@ impl LocalThreadStore {
             .await
     }
 
-    /// Load candidates for saved IDs and counts without reading the legacy rename index.
-    pub async fn list_threads_for_saved_ids(
+    /// Leave unreadable legacy names for the catalog's account and source filters.
+    pub async fn list_threads_for_catalog(
         &self,
         params: ListThreadsParams,
-    ) -> ThreadStoreResult<ThreadPage> {
-        list_threads::list_threads(self, params, /*resolve_names*/ false).await
+        resolve_names: bool,
+    ) -> ThreadStoreResult<(ThreadPage, Option<(String, HashSet<ThreadId>)>)> {
+        list_threads::list_for_catalog(self, params, resolve_names).await
     }
 
     /// Lists items with all image references resolved.

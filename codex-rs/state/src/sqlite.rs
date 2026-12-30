@@ -37,6 +37,8 @@ use tokio::sync::OnceCell;
 mod busy_retry;
 mod connection;
 mod file_preview;
+pub(crate) use file_preview::set_search_names;
+pub use file_preview::stored_title_matches;
 mod nfs;
 mod private;
 pub mod rollout_images;

@@ -422,6 +422,7 @@ async fn finish_search(
                 page_cursor.as_ref(),
                 sort_key,
                 sort_direction,
+                None,
             )
             .await?
             .into()

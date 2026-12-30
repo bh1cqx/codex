@@ -87,6 +87,7 @@ pub use thread_read_state::ReadStateOperation;
 pub use thread_read_state::ReadStateUpdate;
 pub use thread_read_state::ThreadReadState;
 pub use threads::ThreadFilterOptions;
+pub use threads::ThreadTitleSearch;
 
 // "Partition" is the retained-log-content bucket we cap at 10 MiB:
 // - one bucket per non-null thread_id

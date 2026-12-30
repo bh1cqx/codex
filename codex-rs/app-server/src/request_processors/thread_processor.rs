@@ -7760,12 +7760,11 @@ impl ThreadRequestProcessor {
             SortDirection::Desc => StoreSortDirection::Desc,
         };
 
-        let indexed_store = self
+        let local_store = self
             .thread_store
             .as_any()
-            .downcast_ref::<LocalThreadStore>()
-            .filter(|_| *use_state_db_only);
-        let store_limit = if indexed_store.is_some() {
+            .downcast_ref::<LocalThreadStore>();
+        let store_limit = if local_store.is_some() && *use_state_db_only {
             ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize
         } else {
             THREAD_LIST_MAX_LIMIT
@@ -7791,12 +7790,15 @@ impl ThreadRequestProcessor {
                 use_state_db_only: *use_state_db_only,
                 relation_filter: relation_filter.clone(),
             };
-            let page = if let Some(store) = indexed_store
-                && !resolve_names
-            {
-                store.list_threads_for_saved_ids(params).await
+            let (page, unavailable) = if let Some(store) = local_store {
+                store
+                    .list_threads_for_catalog(params, *resolve_names || !use_state_db_only)
+                    .await
             } else {
-                self.thread_store.list_threads(params).await
+                self.thread_store
+                    .list_threads(params)
+                    .await
+                    .map(|page| (page, None))
             }
             .map_err(thread_store_list_error)?;
 
@@ -7831,7 +7833,17 @@ impl ThreadRequestProcessor {
             }
             // The cursor advances by catalog rows, including children excluded from an ID page.
             let consumed = remaining.min(filtered.len());
-            items.extend(filtered.into_iter().take(consumed).filter_map(&project));
+            for thread in filtered.into_iter().take(consumed) {
+                let id = thread.thread_id;
+                if let Some(item) = project(thread) {
+                    if let Some((message, ids)) = &unavailable
+                        && ids.contains(&id)
+                    {
+                        return Err(internal_error(message.clone()));
+                    }
+                    items.push(item);
+                }
+            }
             remaining -= consumed;
 
             next_cursor = page.next_cursor;

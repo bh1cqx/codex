@@ -220,6 +220,24 @@ pub async fn find_thread_name_entries_by_ids(
     .map_err(std::io::Error::other)?
 }
 
+/// Read the latest nonempty name per thread in one pass.
+pub async fn latest_thread_names(codex_home: &Path) -> std::io::Result<HashMap<ThreadId, String>> {
+    let path = session_index_path(codex_home);
+    tokio::task::spawn_blocking(move || {
+        let mut names = HashMap::new();
+        scan_index_from_end_for_each(&path, |entry| {
+            let name = entry.thread_name.trim();
+            if !name.is_empty() {
+                names.entry(entry.id).or_insert_with(|| name.to_owned());
+            }
+            Ok(None)
+        })?;
+        Ok(names)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 /// Locate the readable rollout with the newest modification time for a recorded thread name.
 pub async fn find_thread_meta_by_name_str(
     codex_home: &Path,
@@ -301,7 +319,7 @@ pub async fn find_thread_meta_candidates_by_name_str(
         .collect())
 }
 
-fn session_index_path(codex_home: &Path) -> PathBuf {
+pub fn session_index_path(codex_home: &Path) -> PathBuf {
     codex_home.join(SESSION_INDEX_FILE)
 }
 
@@ -352,7 +370,14 @@ fn scan_index_from_end_for_each<F>(
 where
     F: FnMut(&SessionIndexEntry) -> std::io::Result<Option<SessionIndexEntry>>,
 {
-    let mut scanner = ReverseJsonlScanner::new(File::open(path)?)?;
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "session name index is not a file",
+        ));
+    }
+    let mut scanner = ReverseJsonlScanner::new(file)?;
     while let Some(outcome) = scanner.scan_next::<SessionIndexEntry>()? {
         let ScanOutcome::Parsed(entry) = outcome else {
             continue;

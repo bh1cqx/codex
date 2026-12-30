@@ -228,8 +228,11 @@ pub(super) fn needs_indexed_name(
     metadata: &ThreadMetadata,
 ) -> bool {
     history_mode == ThreadHistoryMode::Legacy
-        && (distinct_thread_metadata_title(metadata).is_none()
-            || has_guardian_default_title(metadata))
+        && codex_state::uses_legacy_indexed_name(
+            &metadata.title,
+            metadata.first_user_message.as_deref(),
+            &metadata.source,
+        )
 }
 
 /// Enriches rollout listings and search results with names on a best-effort basis.

@@ -650,14 +650,19 @@ ON CONFLICT(child_thread_id) DO NOTHING
         relation_filter: Option<crate::ThreadRelationFilter<'_>>,
     ) -> anyhow::Result<crate::ThreadsPage> {
         let limit = page_size.saturating_add(1);
-
         let mut builder = QueryBuilder::<Sqlite>::new("");
-        let rows = if matches!(filters.sort_key, SortKey::SectionPosition) {
+        let mut tx = self.pool.begin().await?;
+        let indexed_names = filters
+            .search_term
+            .and_then(|search| search.indexed_names)
+            .filter(|names| !names.is_empty());
+        let _name_scope = match indexed_names {
+            Some(names) => Some(crate::sqlite::set_search_names(&mut tx, names).await?),
+            None => None,
+        };
+        if matches!(filters.sort_key, SortKey::SectionPosition) {
             push_list_threads_query(&mut builder, filters, relation_filter, limit);
-            builder.build().fetch_all(self.pool.as_ref()).await?
         } else {
-            // Read the unit probe and page from one snapshot so a concurrent write cannot change the ordering between them.
-            let mut tx = self.pool.begin().await?;
             let mut probe =
                 QueryBuilder::<Sqlite>::new("SELECT EXISTS(SELECT 1 FROM threads WHERE ");
             probe
@@ -667,10 +672,9 @@ ON CONFLICT(child_thread_id) DO NOTHING
                 .push(")");
             let legacy: bool = probe.build_query_scalar().fetch_one(&mut *tx).await?;
             push_list_threads_page(&mut builder, filters, relation_filter, limit, legacy);
-            let rows = builder.build().fetch_all(&mut *tx).await?;
-            tx.commit().await?;
-            rows
-        };
+        }
+        let rows = builder.build().fetch_all(&mut *tx).await?;
+        tx.commit().await?;
         let mut items = Vec::with_capacity(rows.len());
         let mut parent_thread_ids = std::collections::HashMap::new();
         for row in rows {
@@ -1761,6 +1765,23 @@ fn thread_spawn_parent_thread_id_from_source_str(source: &str) -> Option<ThreadI
 }
 
 #[derive(Clone, Copy)]
+pub struct ThreadTitleSearch<'a> {
+    pub term: &'a str,
+    pub indexed_names: Option<&'a std::sync::Arc<std::collections::HashMap<ThreadId, String>>>,
+    pub index_unavailable: bool,
+}
+
+impl<'a> From<&'a str> for ThreadTitleSearch<'a> {
+    fn from(term: &'a str) -> Self {
+        Self {
+            term,
+            indexed_names: None,
+            index_unavailable: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct ThreadFilterOptions<'a> {
     pub git_branch: Option<&'a str>,
     pub update_window: crate::ThreadUpdateWindow,
@@ -1775,7 +1796,7 @@ pub struct ThreadFilterOptions<'a> {
     pub anchor: Option<&'a crate::Anchor>,
     pub sort_key: SortKey,
     pub sort_direction: SortDirection,
-    pub search_term: Option<&'a str>,
+    pub search_term: Option<ThreadTitleSearch<'a>>,
 }
 
 pub(super) fn push_thread_filters<'a>(
@@ -1896,8 +1917,23 @@ fn push_thread_filters_with_preview<'a>(
         millis_only(SortKey::CreatedAt),
     );
     if let Some(search_term) = search_term {
-        builder.push(" AND ccx_title_matches(threads.name, threads.title, threads.preview, ");
-        builder.push_bind(search_term);
+        builder.push(" AND (ccx_title_matches(threads.name, threads.title, threads.preview, ");
+        builder.push_bind(search_term.term);
+        builder.push(")");
+        if search_term.index_unavailable
+            || search_term
+                .indexed_names
+                .is_some_and(|names| !names.is_empty())
+        {
+            builder.push(" OR (threads.history_mode = 'legacy' AND ccx_uses_indexed_name(threads.title, threads.first_user_message, threads.source)");
+            if !search_term.index_unavailable {
+                builder
+                    .push(" AND ccx_indexed_name_matches(threads.id, ")
+                    .push_bind(search_term.term)
+                    .push(")");
+            }
+            builder.push(")");
+        }
         builder.push(")");
     }
     if let Some(anchor) = anchor {
@@ -3596,7 +3632,7 @@ mod tests {
         .collect::<Vec<_>>();
         let model_providers = ["test-provider".to_string()];
 
-        for search_term in [None, Some("粒子")] {
+        for search_term in [None, Some("粒子".into())] {
             let mut builder = QueryBuilder::<Sqlite>::new("EXPLAIN QUERY PLAN ");
             push_list_threads_query(
                 &mut builder,

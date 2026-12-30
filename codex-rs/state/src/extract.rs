@@ -31,6 +31,21 @@ pub fn is_guardian_review_source(source: &SessionSource) -> bool {
     )
 }
 
+/// A legacy row displays its indexed name when the stored title is missing or derived.
+pub fn uses_legacy_indexed_name(
+    title: &str,
+    first_user_message: Option<&str>,
+    source: &str,
+) -> bool {
+    let title = title.trim();
+    title.is_empty()
+        || first_user_message.map(str::trim) == Some(title)
+        || (title == GUARDIAN_THREAD_TITLE
+            && serde_json::from_str::<SessionSource>(source)
+                .as_ref()
+                .is_ok_and(is_guardian_review_source))
+}
+
 /// Apply a rollout item to the metadata structure.
 pub fn apply_rollout_item(
     metadata: &mut ThreadMetadata,

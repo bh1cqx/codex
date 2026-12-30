@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -43,13 +45,77 @@ impl From<LocalThreadsPage> for codex_rollout::ThreadsPage {
     }
 }
 
+pub(super) struct IndexedNames {
+    revision: String,
+    names: Arc<HashMap<ThreadId, String>>,
+}
+
+async fn search_names(store: &LocalThreadStore) -> std::io::Result<Arc<HashMap<ThreadId, String>>> {
+    let home = &store.config.codex_home;
+    let path = codex_rollout::session_index_path(home);
+    let mut cached = store.search_names.lock().await;
+    let revision = super::history_revision::file_revision(&path).await;
+    if let Some(index) = cached.as_ref()
+        && Some(&index.revision) == revision.as_ref()
+    {
+        return Ok(Arc::clone(&index.names));
+    }
+    cached.take();
+    let names = Arc::new(codex_rollout::latest_thread_names(home).await?);
+    if let Some(revision) = revision
+        && super::history_revision::file_revision(&path).await.as_ref() == Some(&revision)
+    {
+        *cached = Some(IndexedNames {
+            revision,
+            names: Arc::clone(&names),
+        });
+    }
+    Ok(names)
+}
+
 pub(super) async fn list_threads(
     store: &LocalThreadStore,
     params: ListThreadsParams,
     resolve_names: bool,
 ) -> ThreadStoreResult<ThreadPage> {
+    let (page, unavailable) = list_for_catalog(store, params, resolve_names).await?;
+    if let Some((message, _)) = unavailable {
+        return Err(ThreadStoreError::Internal { message });
+    }
+    Ok(page)
+}
+
+pub(super) async fn list_for_catalog(
+    store: &LocalThreadStore,
+    params: ListThreadsParams,
+    resolve_names: bool,
+) -> ThreadStoreResult<(ThreadPage, Option<(String, HashSet<ThreadId>)>)> {
+    let term = params.search_term.as_deref();
+    let names = if uses_state_listing(&params) && term.is_some_and(|term| !term.is_empty()) {
+        search_names(store).await.map(Some)
+    } else {
+        Ok(None)
+    };
+    let (names, unavailable) = match names {
+        Ok(names) => (names, None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(err) => (None, Some(err)),
+    };
+    let search = term.map(|term| codex_state::ThreadTitleSearch {
+        term,
+        indexed_names: names.as_ref(),
+        index_unavailable: unavailable.is_some(),
+    });
     if params.sort_key == ThreadSortKey::SectionPosition {
-        return list_section_threads(store, params).await;
+        return list_section_threads(
+            store,
+            &params,
+            search,
+            names.as_deref().filter(|_| resolve_names),
+            unavailable.as_ref(),
+            resolve_names,
+        )
+        .await;
     }
     let cursor = params
         .cursor
@@ -86,24 +152,44 @@ pub(super) async fn list_threads(
         cursor.as_ref(),
         sort_key,
         sort_direction,
+        search,
     )
     .await?;
 
     let page = match page {
         LocalThreadsPage::State(page) => {
+            let unresolved = unresolved_names(&page, unavailable.as_ref(), search, resolve_names);
+            if let Some(names) = names.as_deref().filter(|_| resolve_names) {
+                return Ok((
+                    thread_page_from_state(
+                        page,
+                        names,
+                        params.archived,
+                        &store.config.default_model_provider_id,
+                    ),
+                    unresolved,
+                ));
+            }
             let name_ids = page
                 .items
                 .iter()
-                .filter(|row| resolve_names && needs_indexed_name(row.history_mode, row))
+                .filter(|row| {
+                    resolve_names
+                        && unavailable.is_none()
+                        && needs_indexed_name(row.history_mode, row)
+                })
                 .map(|row| row.id)
                 .collect();
             let indexed_names =
                 indexed_thread_names(store, &name_ids, params.use_state_db_only).await?;
-            return Ok(thread_page_from_state(
-                page,
-                &indexed_names,
-                params.archived,
-                &store.config.default_model_provider_id,
+            return Ok((
+                thread_page_from_state(
+                    page,
+                    &indexed_names,
+                    params.archived,
+                    &store.config.default_model_provider_id,
+                ),
+                unresolved,
             ));
         }
         LocalThreadsPage::Rollouts(page) => page,
@@ -151,7 +237,7 @@ pub(super) async fn list_threads(
         }
     }
 
-    Ok(ThreadPage { items, next_cursor })
+    Ok((ThreadPage { items, next_cursor }, None))
 }
 
 /// Projects the collected SQLite rows in order, including repeats across a refill.
@@ -196,10 +282,34 @@ fn encode_cursor(cursor: Option<&codex_rollout::Cursor>) -> Option<String> {
         .and_then(|value| value.as_str().map(str::to_owned))
 }
 
+fn unresolved_names(
+    page: &codex_state::ThreadsPage,
+    unavailable: Option<&std::io::Error>,
+    search: Option<codex_state::ThreadTitleSearch<'_>>,
+    resolve_names: bool,
+) -> Option<(String, HashSet<ThreadId>)> {
+    let err = unavailable?;
+    let term = search?.term;
+    let ids: HashSet<_> = page
+        .items
+        .iter()
+        .filter(|row| {
+            needs_indexed_name(row.history_mode, row)
+                && (resolve_names || !codex_state::stored_title_matches(row, term))
+        })
+        .map(|row| row.id)
+        .collect();
+    (!ids.is_empty()).then(|| (format!("failed to read indexed thread names: {err}"), ids))
+}
+
 async fn list_section_threads(
     store: &LocalThreadStore,
-    params: ListThreadsParams,
-) -> ThreadStoreResult<ThreadPage> {
+    params: &ListThreadsParams,
+    search: Option<codex_state::ThreadTitleSearch<'_>>,
+    names: Option<&HashMap<ThreadId, String>>,
+    unavailable: Option<&std::io::Error>,
+    resolve_names: bool,
+) -> ThreadStoreResult<(ThreadPage, Option<(String, HashSet<ThreadId>)>)> {
     let section = params
         .section
         .as_ref()
@@ -269,7 +379,7 @@ async fn list_section_threads(
             SortDirection::Asc => codex_state::SortDirection::Asc,
             SortDirection::Desc => codex_state::SortDirection::Desc,
         },
-        search_term: params.search_term.as_deref(),
+        search_term: search,
     };
     let page = match params.relation_filter.as_ref().map(state_relation_filter) {
         Some(relation_filter) => {
@@ -283,6 +393,7 @@ async fn list_section_threads(
         message: format!("failed to list section-ordered threads: {err}"),
     })?;
 
+    let unresolved = unresolved_names(&page, unavailable, search, resolve_names);
     let codex_state::ThreadsPage {
         items: metadata_items,
         parent_thread_ids,
@@ -293,7 +404,15 @@ async fn list_section_threads(
         .into_iter()
         .map(|metadata| {
             let parent_thread_id = parent_thread_ids.get(&metadata.id).copied();
-            stored_thread_from_state_metadata(store, metadata, parent_thread_id)
+            let indexed_name = names
+                .and_then(|names| names.get(&metadata.id))
+                .filter(|_| needs_indexed_name(metadata.history_mode, &metadata))
+                .cloned();
+            let mut thread = stored_thread_from_state_metadata(store, metadata, parent_thread_id);
+            if let Some(name) = indexed_name {
+                set_thread_name(&mut thread, name);
+            }
+            thread
         })
         .collect();
     let next_cursor = next_anchor.and_then(|anchor| {
@@ -302,7 +421,18 @@ async fn list_section_threads(
             format!("{position}|{thread_id}")
         })
     });
-    Ok(ThreadPage { items, next_cursor })
+    Ok((ThreadPage { items, next_cursor }, unresolved))
+}
+
+fn uses_state_listing(params: &ListThreadsParams) -> bool {
+    params.use_state_db_only
+        || params.included_thread_ids.is_some()
+        || params
+            .relation_filter
+            .as_ref()
+            .is_some_and(ThreadRelationFilter::is_parent_scoped)
+        || params.section.is_some()
+        || params.project_id.is_some()
 }
 
 pub(super) async fn list_rollout_threads(
@@ -313,16 +443,9 @@ pub(super) async fn list_rollout_threads(
     cursor: Option<&codex_rollout::Cursor>,
     sort_key: codex_rollout::ThreadSortKey,
     sort_direction: codex_rollout::SortDirection,
+    search: Option<codex_state::ThreadTitleSearch<'_>>,
 ) -> ThreadStoreResult<LocalThreadsPage> {
-    if params.use_state_db_only
-        || params.included_thread_ids.is_some()
-        || params
-            .relation_filter
-            .as_ref()
-            .is_some_and(ThreadRelationFilter::is_parent_scoped)
-        || params.section.is_some()
-        || params.project_id.is_some()
-    {
+    if uses_state_listing(params) {
         let page = codex_rollout::state_db::list_threads_db_with_window(
             state_db.as_deref(),
             &config.sqlite,
@@ -338,7 +461,7 @@ pub(super) async fn list_rollout_threads(
             params.archived,
             params.section.as_ref().map(Option::as_deref),
             params.project_id.as_ref().map(Option::as_deref),
-            params.search_term.as_deref(),
+            search,
             params.update_window,
             params.creation_window,
             params.git_branch.as_deref(),
@@ -520,10 +643,19 @@ mod tests {
             relation_filter: None,
             use_state_db_only: true,
         };
+        let mut other = metadata.clone();
+        other.id = ThreadId::new();
+        other.git_branch = Some("other".into());
+        other.title = other.first_user_message.clone().unwrap();
+        runtime.upsert_thread(&other).await.unwrap();
         let page = store
-            .list_threads(params.clone())
+            .list_threads(ListThreadsParams {
+                included_thread_ids: Some(vec![thread_id]),
+                use_state_db_only: false,
+                ..params.clone()
+            })
             .await
-            .expect("thread listing");
+            .expect("the selected title is authoritative");
 
         let [thread] = page.items.as_slice() else {
             panic!("expected one thread matching the SQLite title");
@@ -536,13 +668,38 @@ mod tests {
             ),
             (thread_id, Some("needle title"), Some("plain preview"))
         );
-        fs::remove_dir(home.path().join("session_index.jsonl")).expect("remove unreadable index");
         metadata.title = "plain preview".to_string();
-        runtime.upsert_thread(&metadata).await.expect("reset title");
+        runtime
+            .upsert_thread(&metadata)
+            .await
+            .expect("require legacy names");
+        assert!(
+            store
+                .list_threads_for_catalog(params.clone(), false)
+                .await
+                .unwrap()
+                .1
+                .is_some()
+        );
+        assert!(store.list_threads(params.clone()).await.is_err());
+        assert!(
+            store
+                .list_threads(ListThreadsParams {
+                    git_branch: Some("missing".into()),
+                    ..params.clone()
+                })
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        fs::remove_dir(home.path().join("session_index.jsonl")).expect("remove unreadable index");
         codex_rollout::append_thread_name(home.path(), thread_id, "indexed rename")
             .await
             .expect("write indexed name");
         let params = ListThreadsParams {
+            included_thread_ids: Some(vec![thread_id]),
             search_term: Some("preview".to_string()),
             ..params
         };
@@ -551,13 +708,74 @@ mod tests {
             .await
             .expect("named page");
         let compact = store
-            .list_threads_for_saved_ids(params)
+            .list_threads_for_catalog(params.clone(), false)
             .await
-            .expect("ID candidates");
+            .expect("ID candidates")
+            .0;
         assert_eq!(named.items[0].name.as_deref(), Some("indexed rename"));
         assert_eq!(compact.items[0].name, None);
         assert_eq!(compact.items[0].thread_id, named.items[0].thread_id);
         assert_eq!(compact.next_cursor, named.next_cursor);
+
+        let search = |term: &str| ListThreadsParams {
+            search_term: Some(term.to_owned()),
+            ..params.clone()
+        };
+        let found = store
+            .list_threads(ListThreadsParams {
+                included_thread_ids: Some(vec![thread_id]),
+                use_state_db_only: false,
+                ..search("dexed ren")
+            })
+            .await
+            .unwrap();
+        assert_eq!(found.items[0].name.as_deref(), Some("indexed rename"));
+        assert_eq!(
+            store
+                .list_threads_for_catalog(search("dexed ren"), false)
+                .await
+                .unwrap()
+                .0
+                .items[0]
+                .thread_id,
+            thread_id
+        );
+        assert!(
+            store
+                .list_threads(search("Indexed rename"))
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        codex_rollout::append_thread_name(home.path(), thread_id, "replacement")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .list_threads(search("dexed ren"))
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            store.list_threads(search("placement")).await.unwrap().items[0]
+                .name
+                .as_deref(),
+            Some("replacement")
+        );
+        metadata.title = "explicit title".into();
+        runtime.upsert_thread(&metadata).await.unwrap();
+        assert!(
+            store
+                .list_threads(search("placement"))
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -881,6 +1099,21 @@ mod tests {
             .expect("section entry time");
         assert_eq!(section_member.section_position, Some(2_000_000));
         assert_eq!(section_member.section_entered_at, Some(entered_at));
+
+        codex_rollout::append_thread_name(home.path(), thread_ids[1], "section rename")
+            .await
+            .unwrap();
+        let matches = store
+            .list_threads(ListThreadsParams {
+                search_term: Some("section ren".into()),
+                use_state_db_only: false,
+                ..params.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(matches.items.len(), 1);
+        assert_eq!(matches.items[0].thread_id, thread_ids[1]);
+        assert_eq!(matches.items[0].name.as_deref(), Some("section rename"));
 
         let next_page = store
             .list_threads(ListThreadsParams {
