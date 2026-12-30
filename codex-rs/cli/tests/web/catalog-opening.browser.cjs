@@ -119,9 +119,47 @@ async function linkedSidebar(browser) {
     await catalog.evaluate(button => button.click());
     await expect(page.locator("#messages")).toContainText("Saved side response");
     assert.equal(new URL(page.url()).searchParams.get("side"), side);
+    await page.locator("#return-main").evaluate(button => button.click());
+    await expect(page.locator("#messages")).toContainText("Parent reference only", { timeout: 1500 });
+    await expect(catalog).not.toHaveAttribute("aria-current", "true");
   } finally {
     await context.close();
   }
+}
+
+async function scopedSideSelection(browser) {
+  const [parent, other, side, separate] = [1, 2, 3, 4].map(n => id.slice(0, -1) + n);
+  const page = await browser.newPage({viewport:{width:1360,height:800}});
+  try {
+    const api = backend();
+    await fixture([parent, other], request => {
+      if (request.method !== "web/sideConversation/recent") return api.handle(request);
+      const chats = [[parent, side, "Existing side"], [other, separate, "Other side"]]
+        .filter(([parentId]) => request.params.threadIds.includes(parentId))
+        .map(([parentId, id, name]) => ({ parentId, id, name, preview: "", active: false,
+          updatedAt: Math.floor(Date.now() / 1000), storage: "attached" }));
+      request.peer.send(JSON.stringify({ id: request.id, result: { chats } }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const pick = page.locator(`.catalog-side-chat[data-side-id="${side}"]`);
+    const otherPick = page.locator(`.catalog-side-chat[data-side-id="${separate}"]`);
+    await expect(otherPick).toBeVisible();
+    const changes = await otherPick.evaluateHandle(button => {
+      const records = [];
+      new MutationObserver(batch => records.push(...batch)).observe(button, {subtree:true,
+        attributes:true, attributeFilter:["hidden", "aria-current", "disabled"]});
+      return records;
+    });
+    await pick.press("Enter");
+    await expect(page.locator("#messages")).toContainText("Saved side response");
+    await expect(pick).toHaveAttribute("aria-current", "true");
+    await page.locator(`.session-row[data-thread-id="${other}"]`).click();
+    await expect(page.locator("#messages")).toContainText("Other parent answer");
+    await expect(pick).not.toHaveAttribute("aria-current", "true");
+    assert.equal(await changes.evaluate(rows => rows.length), 0);
+    await changes.dispose();
+  } finally { await page.close(); }
 }
 
 async function selectedReceipt(browser, mixed) {
@@ -157,6 +195,7 @@ async function selectedReceipt(browser, mixed) {
   try {
     for (const mixed of [false, true]) await selectedReceipt(browser, mixed);
     await linkedSidebar(browser);
+    await scopedSideSelection(browser);
     for (const mode of ["open", "catalog", "catalog-reverted", "reverted", "archived", "logout"]) await verify(browser, mode);
   } finally {
     await browser.close();

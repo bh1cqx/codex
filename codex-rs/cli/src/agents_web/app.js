@@ -2307,12 +2307,13 @@ async function enterSide(mode, value = "", images = [], deliveryId) {
   return opened;
 }
 function returnMain() {
-  const id = state.mainId;
+  const id = state.mainId, visit = linkActivation;
   closeSideChooser();
   updateUrl(id);
   client
     .openMain()
     .then(() => {
+      renderOpenedThread(id, visit);
       if (state.selectedId === id) messageBox.focus({ preventScroll: true });
     })
     .catch(showError);
@@ -7078,7 +7079,8 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
   }
   const listName = "Recent side chats for " + title;
   if (list.ariaLabel !== listName) list.ariaLabel = listName;
-  const version = [siblings, match, state.selectedId, state.connection];
+  const selected = state.mainId === parent && state.selectedId !== parent ? state.selectedId : null;
+  const version = [siblings, match, selected, state.connection];
   if (sameRowVersion(list.sideVersion, version)) return false;
   list.sideVersion = version;
   return reconcile(list, chats.map(chat => ({
@@ -7112,7 +7114,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
       updateRecentSideTitle(pick, chat, siblings, match);
       pick.lastElementChild.hidden = !chat.active;
       pick.disabled = state.connection !== "connected";
-      if (state.selectedId === chat.id) pick.setAttribute("aria-current", "true");
+      if (selected === chat.id) pick.setAttribute("aria-current", "true");
       else pick.removeAttribute("aria-current");
     },
   })));
