@@ -117,7 +117,7 @@ pub(super) async fn check_membership(
         &["cli", "vscode", "exec", "appServer", "subAgent", "unknown"][..],
     ] {
         params["sourceKinds"] = json!(sources);
-        let page = peer.call("thread/list", params.clone()).await?;
+        let page = peer.list_thread_metadata(params.clone()).await?;
         let rows = page["data"]
             .as_array()
             .context("Could not verify session ownership.")?;

@@ -975,7 +975,7 @@ pub(super) async fn linked_side(
 ) -> anyhow::Result<Value> {
     let (mut peer, initialized) =
         DaemonRpc::initialized(socket, "codex_agents_web_catalog", true).await?;
-    let Some(listed) = catalog_membership::main_row(&mut peer, parent).await? else {
+    let Some(listed) = catalog_membership::main_row(&mut peer, parent, for_open).await? else {
         return Ok(Value::Null);
     };
     let parent_thread = if !for_open {

@@ -5875,8 +5875,10 @@ fn browser_daemon_message<'a>(
         }
         if tab.requested_queue_preview {
             result.insert("webQueuePreview".into(), true.into());
+            result.insert("webQueueRevisionEdits".into(), true.into());
         } else {
             result.remove("webQueuePreview");
+            result.remove("webQueueRevisionEdits");
         }
         if tab.requested_item_types {
             result.insert("webItemTypes".to_owned(), true.into());

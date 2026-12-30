@@ -2694,6 +2694,8 @@ export function createAgentClient({
   let queueRead = null;
   let queueMove = null;
   let queuePreviewSupported = false;
+  let queueRevisionEdits = false;
+  let queueSupportsExpectedInput = false;
   function refreshQueue(threadId) {
     if (threadId !== state.selectedId) return;
     if (queueRead?.current()) {
@@ -2728,7 +2730,7 @@ export function createAgentClient({
         read.invalidated = false;
         const rows = [];
         const cursors = new Set();
-        let cursor, startingId;
+        let cursor, startingId, guarded;
         do {
           const visit = drainQueueVisit;
           const watch = !cursor && visit?.id === threadId && visit.account === catalogAccount && !visit.watchUnsupported;
@@ -2747,7 +2749,10 @@ export function createAgentClient({
           if (read.invalidated) break;
           if (!Array.isArray(page?.data))
             throw new Error("The daemon returned an invalid queue.");
-          if (!cursor) startingId = page.webStartingId ?? null;
+          if (!cursor) {
+            startingId = page.webStartingId ?? null;
+            guarded = page.supportsExpectedInput === true;
+          }
           rows.push(...page.data);
           cursor = page.nextCursor;
           if (cursor && cursors.has(cursor))
@@ -2763,6 +2768,7 @@ export function createAgentClient({
         }
         state.queued = rows;
         state.queueStartingId = startingId;
+        queueSupportsExpectedInput = guarded;
         reportQueue(threadId, rows);
         changed();
         return rows;
@@ -2846,10 +2852,14 @@ export function createAgentClient({
       async save(texts, onConfirmed) {
         const stale = "This queued message changed or has already started. Reopen it to edit the current text.";
         if (!present()) throw new Error(stale);
-        let expectedInput = input;
+        let expected = { expectedInput: input };
         if (item.webInputRevision !== undefined) {
-          expectedInput = await readQueuedInput(threadId, lastRow);
-          if (!present()) throw new Error(stale);
+          if (queueRevisionEdits && (queueSupportsExpectedInput || state.temporarySideId === threadId)) {
+            expected = { expectedRevision: item.webInputRevision };
+          } else {
+            expected = { expectedInput: await readQueuedInput(threadId, lastRow) };
+            if (!present()) throw new Error(stale);
+          }
         }
         const backup = temporaryDrafts.get(item.id);
         const corrected = backup && { ...backup, text: texts.join("\n\n") };
@@ -2868,7 +2878,7 @@ export function createAgentClient({
           updated = await request("web/queue/edit", {
             threadId,
             queuedSubmissionId: item.id,
-            expectedInput,
+            ...expected,
             texts,
           });
         } catch (error) {
@@ -13252,6 +13262,8 @@ export function createAgentClient({
         sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
         sideResumeSupported = initialized?.webSideResume === true;
         queuePreviewSupported = initialized?.webQueuePreview === true;
+        queueSupportsExpectedInput = false;
+        queueRevisionEdits = queuePreviewSupported && initialized?.webQueueRevisionEdits === true;
         savedOpeningSupported = initialized?.webSavedOpening === true;
         state.runtimeBuilds = {
           daemon: reportedBuild(initialized?.serverVersion, initialized?.buildCommit, legacyDaemonVersion(agent)),

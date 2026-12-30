@@ -8513,6 +8513,34 @@ test("a replaced or canceled queue attachment cannot populate, edit or remove an
   assert.deepEqual(current.input, preview);
 });
 
+test("text edits to deferred queue media use the revision only on a guarded queue", async t => {
+  let guarded = true;
+  const full = [{type:"text", text:"Original"}, {type:"image", url:"data:image/png;base64,YQ=="}];
+  const rowInput = [full[0], {type:"image"}];
+  const edits = [], reads = [];
+  const { client } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {userAgent:"codex/0.181.0", webQueuePreview:true, webQueueRevisionEdits:true});
+    else if (q.method === "thread/resume") p.respond(q, {thread:row("a", 1, {canAcceptDirectInput:true}), initialTurnsPage:page()});
+    else if (q.method === "thread/queue/list") p.respond(q, {
+      ...page([{id:"q", input:rowInput, webInputRevision:"revision"}]), supportsExpectedInput:guarded,
+    });
+    else if (q.method === "web/queue/read") { reads.push(q.params); p.respond(q, {input:full}); }
+    else if (q.method === "web/queue/edit") { edits.push(q.params); p.respond(q, {updated:true}); }
+    else return false;
+    return true;
+  });
+  await client.openThread("a");
+  await until(() => client.state.queued.length === 1);
+  await client.editQueued("a", client.state.queued[0]).save(["Revised"], () => {});
+  assert.deepEqual(edits[0], {threadId:"a", queuedSubmissionId:"q", expectedRevision:"revision", texts:["Revised"]});
+  assert.equal(reads.length, 0);
+  guarded = false;
+  await client.refreshQueue("a");
+  await client.editQueued("a", client.state.queued[0]).save(["Another edit"], () => {});
+  assert.deepEqual(edits[1], {threadId:"a", queuedSubmissionId:"q", expectedInput:full, texts:["Another edit"]});
+  assert.equal(reads.length, 1);
+});
+
 test("a queue edit compares attachment values across snapshots without serializing them", async t => {
   const image = { type: "image", url: "data:image/png;base64,queued-image" };
   const prompt = { type: "text", text: "Original", text_elements: [] };

@@ -5,6 +5,7 @@ use anyhow::Context;
 use anyhow::ensure;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::UserInput;
+use codex_app_server_protocol::queue_preview::revision;
 use codex_app_server_protocol::rpc::JSONRPCRequest;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
@@ -26,7 +27,8 @@ pub(super) struct Edit {
     #[serde(rename = "threadId")]
     pub thread: ThreadId,
     pub(super) queued_submission_id: String,
-    expected_input: Vec<Value>,
+    expected_input: Option<Vec<Value>>,
+    expected_revision: Option<String>,
     texts: Vec<String>,
     #[serde(skip)]
     parent: Option<String>,
@@ -37,9 +39,19 @@ impl Edit {
         let invalid = "Invalid queued message edit.";
         let params = req.params.as_ref().ok_or(invalid)?;
         let mut edit: Self = serde_json::from_value(params.clone()).map_err(|_| invalid)?;
+        let valid_snapshot = match (&edit.expected_input, &edit.expected_revision) {
+            (Some(_), None) => params.get("expectedRevision").is_none(),
+            (None, Some(revision)) => {
+                tab.requested_queue_preview
+                    && revision.len() == 43
+                    && params.get("expectedInput").is_none()
+            }
+            _ => false,
+        };
         if params["threadId"] != edit.thread.to_string()
             || edit.queued_submission_id.is_empty()
             || edit.texts.is_empty()
+            || !valid_snapshot
         {
             return Err(invalid);
         }
@@ -75,17 +87,19 @@ impl Edit {
     }
 
     pub(super) fn replacement(&self, entry: &Value) -> anyhow::Result<Value> {
-        ensure!(
-            entry["id"] == self.queued_submission_id
-                && entry["input"].as_array() == Some(&self.expected_input),
-            CHANGED
-        );
-        self.replacement_params()
+        ensure!(entry["id"] == self.queued_submission_id, CHANGED);
+        let input = entry["input"].as_array().context(CHANGED)?;
+        match (&self.expected_input, &self.expected_revision) {
+            (Some(expected), None) => ensure!(input == expected, CHANGED),
+            (None, Some(expected)) => ensure!(revision(&entry["input"])? == *expected, CHANGED),
+            _ => anyhow::bail!(CHANGED),
+        }
+        self.replacement_params(input)
     }
 
-    fn replacement_params(&self) -> anyhow::Result<Value> {
+    fn replacement_params(&self, original: &[Value]) -> anyhow::Result<Value> {
         // Only plain text can change. Attachments and formatted text remain in the expected input.
-        let mut parts = self.expected_input.clone();
+        let mut parts = original.to_vec();
         let mut texts = self.texts.iter();
         let mut retained_content = false;
         for part in &mut parts {
@@ -113,7 +127,7 @@ impl Edit {
             "Enter a message or keep an attachment."
         );
         ensure!(
-            texts.next().is_none() && parts != self.expected_input,
+            texts.next().is_none() && parts != original,
             "No editable queued text changed."
         );
         // A newer daemon can return input fields that this bridge cannot round-trip through the typed native protocol.
@@ -131,8 +145,8 @@ impl Edit {
 
     pub async fn prepare(&self, socket: &Path) -> anyhow::Result<(DaemonRpc, Value, bool)> {
         tokio::time::timeout(Duration::from_secs(15), async {
-            let (mut peer, initialized) =
-                DaemonRpc::initialized(socket, "codex_agents_web_queue_edit", false).await?;
+            let mut peer =
+                DaemonRpc::new_with_human_approval(socket, "codex_agents_web_queue_edit", false).await?;
             // Older supported daemons lack indexed account lookup. The relay still requires its current interactive attachment.
             if peer.account_lookup == super::catalog_membership::AccountLookup::Indexed {
                 if let Some(parent) = &self.parent {
@@ -153,35 +167,50 @@ impl Edit {
                 .await?;
             }
             // Only a matching daemon is known to enforce expectedInput without a capability read.
-            if super::BuildInfo::get()
-                .git_commit()
-                .is_some_and(|commit| initialized["buildCommit"].as_str() == Some(commit.as_str()))
-            {
-                let mut params = self.replacement_params()?;
-                params["expectedInput"] = json!(self.expected_input);
+            if peer.matching_build {
+                if let Some(input) = &self.expected_input {
+                    let mut params = self.replacement_params(input)?;
+                    params["expectedInput"] = json!(input);
+                    return Ok((peer, params, true));
+                }
+                let mut row = peer.call("thread/queue/read",
+                    json!({"threadId":self.thread,"queuedSubmissionId":self.queued_submission_id})).await
+                    .map_err(|error| {
+                        if error.downcast_ref::<DaemonError>().is_some_and(|rpc| rpc.code == -32600
+                            && rpc.message == format!("queued submission not found: {}", self.queued_submission_id)) {
+                            anyhow::anyhow!(CHANGED)
+                        } else {
+                            error
+                        }
+                    })?;
+                let entry = row.get_mut("queuedSubmission").context(CHANGED)?;
+                let mut params = self.replacement(entry)?;
+                params["expectedInput"] = entry["input"].take();
                 return Ok((peer, params, true));
             }
             let mut cursor = None;
             let mut seen = HashSet::new();
             loop {
-                let page = peer
+                let mut page = peer
                     .call(
                         "thread/queue/list",
                         json!({"threadId":self.thread,"limit":50,"cursor":cursor}),
                     )
                     .await?;
-                let rows = page["data"].as_array().context("Invalid queue page.")?;
+                let guarded = page["supportsExpectedInput"].as_bool() == Some(true);
+                let starting = page["webStartingId"] == self.queued_submission_id;
+                let rows = page["data"].as_array_mut().context("Invalid queue page.")?;
                 ensure!(rows.len() <= 50, "Invalid queue page.");
                 if let Some(entry) = rows
-                    .iter()
+                    .iter_mut()
                     .find(|item| item["id"] == self.queued_submission_id)
                 {
-                    ensure!(page["webStartingId"] != self.queued_submission_id, CHANGED);
+                    ensure!(!starting, CHANGED);
                     let mut params = self.replacement(entry)?;
                     // Older daemons can ignore unknown request fields.
-                    let guarded = page["supportsExpectedInput"].as_bool() == Some(true);
+                    ensure!(guarded || self.expected_revision.is_none(), CHANGED);
                     if guarded {
-                        params["expectedInput"] = entry["input"].clone();
+                        params["expectedInput"] = entry["input"].take();
                     }
                     return Ok((peer, params, guarded));
                 }
@@ -203,11 +232,13 @@ impl Edit {
 }
 
 pub(super) async fn save(mut peer: DaemonRpc, params: Value, id: &RequestId) -> String {
-    let answer = peer.call("thread/queue/update", params.clone()).await;
+    let expected = params["input"].clone();
+    let row_id = params["queuedSubmissionId"].clone();
+    let answer = peer.call("thread/queue/update", params).await;
     match answer {
         Ok(value)
-            if value["queuedSubmission"]["id"] == params["queuedSubmissionId"]
-                && value["queuedSubmission"]["input"] == params["input"] =>
+            if value["queuedSubmission"]["id"] == row_id
+                && value["queuedSubmission"]["input"] == expected =>
         {
             json!({"id":id,"result":{"updated":true}}).to_string()
         }
@@ -258,6 +289,13 @@ mod tests {
             edit.replacement(&row)?,
             json!({"threadId":thread,"queuedSubmissionId":"todo","input":expected})
         );
+        let by_revision: Edit = serde_json::from_value(
+            json!({"threadId":thread,"queuedSubmissionId":"todo","expectedRevision":revision(&input)?,"texts":["第一","última"]}),
+        )?;
+        assert_eq!(by_revision.replacement(&row)?, edit.replacement(&row)?);
+        let mut replaced_image = row.clone();
+        replaced_image["input"][3]["url"] = json!("data:image/png;base64,BBBB");
+        assert!(by_revision.replacement(&replaced_image).is_err());
         edit.texts = vec![String::new(), String::new()];
         let cleared = edit.replacement(&row)?;
         assert_eq!(cleared["input"][0]["text"], "");
@@ -270,7 +308,7 @@ mod tests {
         )?;
         assert!(unknown.replacement(&future).is_err());
         future["input"][1] = json!({"type":"futureAttachment","value":"intact"});
-        unknown.expected_input = future["input"].as_array().expect("array").clone();
+        unknown.expected_input = future["input"].as_array().cloned();
         assert!(unknown.replacement(&future).is_err());
         let mut changed = row.clone();
         changed["input"][1]["path"] = json!("app://different");
@@ -339,6 +377,20 @@ mod tests {
             send(&mut tab, "web/queue/edit", params.clone()),
             Ok(Some(BrowserRequest::QueueEdit(_, _)))
         ));
+        let mut compact = params.clone();
+        compact["expectedRevision"] = json!(revision(&params["expectedInput"])?);
+        tab.requested_queue_preview = true;
+        assert!(send(&mut tab, "web/queue/edit", compact.clone()).is_err());
+        compact
+            .as_object_mut()
+            .expect("parameters")
+            .remove("expectedInput");
+        assert!(matches!(
+            send(&mut tab, "web/queue/edit", compact.clone()),
+            Ok(Some(BrowserRequest::QueueEdit(_, _)))
+        ));
+        tab.requested_queue_preview = false;
+        assert!(send(&mut tab, "web/queue/edit", compact).is_err());
         let mut other = params.clone();
         other["threadId"] = json!(ThreadId::new());
         assert!(send(&mut tab, "web/queue/edit", other).is_err());
