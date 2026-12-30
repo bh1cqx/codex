@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const lateReply =
@@ -554,6 +554,35 @@ async function verify(browser, width) {
     const label = row(0).locator(".row-title");
     await page.waitForFunction(() => document.querySelector(".row-title").title.endsWith("…"));
     const shortName = await label.innerText();
+    if (!phone) {
+      const other = row(4).locator(".row-title"), otherName = longName + " archive";
+      announce("thread/name/updated", { threadId: ids[4], threadName: otherName });
+      await expect(other).toHaveAttribute("title", shortName);
+      await label.hover();
+      assert.equal(await label.getAttribute("title"), longName);
+      assert.equal(await other.getAttribute("title"), shortName);
+      announce("thread/name/updated", { threadId: ids[0], threadName: longName + " revised" });
+      await expect(label).toHaveAttribute("title", longName + " revised");
+      assert.equal(await label.innerText(), shortName);
+      await other.hover();
+      assert.equal(await label.getAttribute("title"), shortName);
+      assert.equal(await other.getAttribute("title"), otherName);
+      const saved = await other.elementHandle();
+      await query.fill("Orchid compactor");
+      await other.waitFor({ state: "detached" });
+      assert.equal(await saved.evaluate(el => el.title), shortName);
+      await query.hover();
+      await query.fill("");
+      await expect(other).toHaveAttribute("title", shortName);
+      assert(await saved.evaluate(el => el.isConnected));
+      await other.hover();
+      assert.equal(await other.getAttribute("title"), otherName);
+      await row(4).locator(".row-project").hover();
+      assert.equal(await other.getAttribute("title"), shortName);
+      await saved.dispose();
+      announce("thread/name/updated", { threadId: ids[4], threadName: threads[4].name });
+      announce("thread/name/updated", { threadId: ids[0], threadName: longName });
+    }
     await query.fill("/workspace/atlas");
     assert.equal(await label.innerText(), shortName);
     assert.equal(await label.getAttribute("title"), shortName);

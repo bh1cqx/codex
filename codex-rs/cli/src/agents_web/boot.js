@@ -398,6 +398,23 @@ const ccxBoot = (() => {
   function catalogLabel(text) {
     return text.length <= catalogLabelLength ? text : labelPrefix(text, catalogLabelLength - 1).trimEnd() + "…";
   }
+  function setCatalogTitleHover(entry, label) {
+    const target = label ?? entry.hoveredTitle;
+    entry.hoveredTitle = label;
+    const search = entry.catalogSearch ?? entry.openingTitle;
+    if (target && search && search.fullTitle !== search.title)
+      target.title = label ? search.fullTitle : search.title;
+  }
+  function catalogTitlePointer(event) {
+    if (event.pointerType === "touch") return;
+    const label = event.target.closest(".row-title");
+    if (!label || label.contains(event.relatedTarget)) return;
+    setCatalogTitleHover(label.closest(".session-entry"), event.type === "pointerover" ? label : null);
+  }
+  function watchCatalogTitles(list) {
+    list.addEventListener("pointerover", catalogTitlePointer);
+    list.addEventListener("pointerout", catalogTitlePointer);
+  }
   let openingCatalogRows, catalogPeer, recheckCatalog = false;
   function clearCatalog() {
     if (catalogPeer) hideCatalog();
@@ -537,8 +554,12 @@ const ccxBoot = (() => {
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
           const prompt = promptPreviewLabel(preview);
           const fullTitle = row.name || prompt || row.agentNickname || "Untitled session";
-          const label = catalogLabel(fullTitle);
-          if (title.textContent !== label) title.textContent = label;
+          if (entry.openingTitle?.fullTitle !== fullTitle) {
+            const label = catalogLabel(fullTitle);
+            entry.openingTitle = { title: label, fullTitle };
+            if (title.textContent !== label) title.textContent = label;
+            title.parentElement.title = entry.hoveredTitle ? fullTitle : label;
+          }
           const directory = entry.querySelector(".row-project > bdi");
           const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
           if (directory.textContent !== path) directory.textContent = path;
@@ -551,6 +572,7 @@ const ccxBoot = (() => {
       }
       for (const entry of existing.values()) entry.remove();
       if (batch) {
+        watchCatalogTitles(list);
         list.setAttribute("data-boot-rows", "");
         list.append(batch);
         document.getElementById("list-empty").hidden = true;
@@ -763,6 +785,7 @@ const ccxBoot = (() => {
     appendOpeningExcerpt,
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
     handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
+    watchCatalogTitles, setCatalogTitleHover,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {
       catalogFocus = { id, current };

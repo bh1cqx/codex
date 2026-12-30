@@ -306,7 +306,11 @@ async function verify(browser, mode) {
       });
     }
     if (mode === "long") {
-      assert.equal(await early.last().locator(".row-title").innerText(), "x".repeat(238) + "…");
+      const title = early.last().locator(".row-title"), short = "x".repeat(238) + "…";
+      assert.equal(await title.innerText(), short);
+      assert.equal(await title.getAttribute("title"), short);
+      await title.hover();
+      assert.equal(await title.evaluate(el => el.title.length), longPrompt.length);
       await page.evaluate(id => {
         const watch = new MutationObserver(() => {
           const row = document.getElementById(`session-entry-${id}`);
@@ -413,6 +417,10 @@ async function verify(browser, mode) {
     }
     if (mode === "long") {
       assert.equal(await rows.last().locator(".row-title > bdi").innerText(), "x".repeat(238) + "…");
+      const title = rows.last().locator(".row-title");
+      assert.equal(await title.evaluate(el => el.title.length), longPrompt.length);
+      await rows.first().locator(".row-title").hover();
+      assert.equal(await title.getAttribute("title"), "x".repeat(238) + "…");
       assert(await page.evaluate(() => window.reservedOpeningExcerpt));
     }
     if (checkExcerpt) {

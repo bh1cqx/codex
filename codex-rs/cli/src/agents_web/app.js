@@ -6948,12 +6948,14 @@ const previewViewport = new IntersectionObserver((entries) => {
   }
   client.loadVisiblePreviews();
 }, { root: $("catalog") });
+ccxBoot.watchCatalogTitles($("session-list"));
 customElements.define("session-face", class extends HTMLElement {
   connectedCallback() { previewViewport.observe(this); }
   connectedMoveCallback() {} // The existing viewport observation follows this row.
   disconnectedCallback() {
     previewViewport.unobserve(this);
     visiblePreviewIds.delete(this.firstElementChild.dataset.threadId);
+    if (this.parentElement?.hoveredTitle) ccxBoot.setCatalogTitleHover(this.parentElement, null);
   }
 });
 function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
@@ -6965,6 +6967,7 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const row = li.querySelector(".session-row");
   if (opening) {
     ccxBoot.openingCatalogRows.set(thread.id, null);
+    delete li.openingTitle;
     row.onkeydown = row.onpointerdown = row.onauxclick = null;
     row.setAttribute("aria-haspopup", "menu");
     row.setAttribute("aria-controls", "row-menu");
@@ -7366,8 +7369,11 @@ function updateCatalogRowSearch(node, thread, search) {
   )
     return;
   node.catalogSearch = search;
+  if (previous?.title !== title || (node.hoveredTitle && previous?.fullTitle !== search.fullTitle)) {
+    const label = node.querySelector(".row-title");
+    label.title = node.hoveredTitle ? search.fullTitle : title;
+  }
   if (previous?.title !== title) {
-    node.querySelector(".row-title").title = title;
     node.querySelector(".row-pin").setAttribute(
       "aria-label",
       pinLabel(thread, title),

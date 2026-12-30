@@ -122,9 +122,7 @@ async function check(browser, touch) {
         params: { threadId: target, threadName: renamed },
       }),
     );
-    await row.locator(".row-title > bdi").filter({ hasText: renamed }).waitFor({
-      state: "attached",
-    });
+    await expect(row.locator(".row-title > bdi")).toHaveText(renamed.slice(0, 239).trimEnd() + "…");
     assert(
       (await catalog.evaluate((node) => node.scrollTop)) > topBeforeRename,
     );
