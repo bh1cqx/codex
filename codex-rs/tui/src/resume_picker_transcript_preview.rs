@@ -36,7 +36,7 @@ pub(crate) async fn load_transcript_preview(
     config: Option<&Config>,
 ) -> std::io::Result<Vec<TranscriptPreviewLine>> {
     let mut thread = app_server
-        .thread_read(thread_id, /*include_turns*/ false)
+        .read_target_metadata(thread_id)
         .await
         .map_err(std::io::Error::other)?;
     let inline_visualization_context = config.and_then(|config| {

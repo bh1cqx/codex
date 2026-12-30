@@ -108,7 +108,7 @@ pub(crate) async fn load_session_transcript(
     config: Option<&Config>,
 ) -> std::io::Result<TranscriptCells> {
     let mut thread = app_server
-        .thread_read(thread_id, /*include_turns*/ false)
+        .read_target_metadata(thread_id)
         .await
         .map_err(std::io::Error::other)?;
     app_server
