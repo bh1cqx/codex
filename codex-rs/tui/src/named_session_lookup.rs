@@ -314,10 +314,11 @@ pub(super) async fn lookup(
                         LabelVerification::ReadThread
                         | LabelVerification::ReadMetadata
                         | LabelVerification::ReadThreadWithNamedExec => {
-                            let expected = if thread
-                                .name
-                                .as_deref()
-                                .is_some_and(|value| !value.trim().is_empty())
+                            let expected = if compact_list
+                                || thread
+                                    .name
+                                    .as_deref()
+                                    .is_some_and(|value| !value.trim().is_empty())
                             {
                                 name
                             } else {
