@@ -1231,7 +1231,7 @@ export function installSessionFinder({
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
     const sessions = local || Boolean(savedSearch);
-    list.toggleAttribute("data-defer-layout", sessions);
+    list.toggleAttribute("data-defer-layout", sessions || mode === "messages");
     const parents = sessions && rows.length ? finderParents(rows) : null;
     const keyedMode =
       savedSearch ||

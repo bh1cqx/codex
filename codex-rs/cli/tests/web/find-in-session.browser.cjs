@@ -1018,6 +1018,13 @@ async function reopenOfflineSearch(browser) {
     await open.click();
     assert.equal(await results.count(), 27);
     assert.equal(await results.nth(25).getAttribute("aria-selected"), "true");
+    const layout = () => results.nth(25).evaluate(row => getComputedStyle(row).contentVisibility);
+    assert.equal(await layout(), "auto");
+    await query.press("PageUp");
+    assert.equal(await layout(), "visible");
+    const active = await query.getAttribute("aria-activedescendant");
+    assert.equal(await dialog.locator('[aria-selected="true"]').getAttribute("id"), active);
+    assert.notEqual(active, await results.nth(25).getAttribute("id"));
     await dialog.getByRole("option").filter({ hasText: earlier.items[0].text }).click();
     await dialog.waitFor({ state: "hidden" });
     await open.click();
