@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { renderedContrast } = require("./theme-contrast.browser.cjs");
 
 const first = "00000000-0000-4000-8000-000000000001";
 const second = "00000000-0000-4000-8000-000000000002";
@@ -159,7 +160,13 @@ async function run(browser, mobile) {
     assert.deepEqual(await indicator(badge, false), catalogColors);
     await p.emulateMedia({ forcedColors: "active" });
     if (await p.evaluate(() => matchMedia("(forced-colors: active)").matches)) {
-      assert.notDeepEqual(await indicator(badge, false), await indicator(idleBadge, false));
+      const [working, ready] = await renderedContrast(p, [
+        '.session-row .pill[data-status="working"]',
+        '.session-row .pill[data-status="idle"]',
+      ], "forced colors");
+      assert.deepEqual(working.fg, ready.bg);
+      assert.deepEqual(working.bg, ready.fg);
+      assert(working.ratio >= 4.5);
       assert.equal(await idleBadge.evaluate(el => getComputedStyle(el).outlineStyle), "solid");
     }
     await p.emulateMedia({ forcedColors: "none" });

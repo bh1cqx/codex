@@ -2361,21 +2361,24 @@ kbd {
     box-shadow: 0 0 2px 3px var(--working-halo);
   }
 }
+.pill[data-status="idle"] {
+  color: var(--success);
+  background: var(--success-bg);
+}
 @media (forced-colors: active) {
   .pill[data-status="working"],
   #turn-status[data-status="working"] #turn-state-label {
     forced-color-adjust: none;
-    color: HighlightText;
-    background: Highlight;
+    color: Canvas;
+    background: CanvasText;
   }
   .pill[data-status="idle"] {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
     outline: 1px solid;
     outline-offset: -1px;
   }
-}
-.pill[data-status="idle"] {
-  color: var(--success);
-  background: var(--success-bg);
 }
 .session-row > .pill[data-status="saved"] {
   color: var(--row-status-text, var(--row-detail));
