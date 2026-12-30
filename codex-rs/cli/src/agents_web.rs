@@ -4758,7 +4758,7 @@ struct ThreadViewReply<'a> {
 #[serde(rename_all = "camelCase")]
 struct ThreadView<'a> {
     #[serde(borrow)]
-    initial_turns_page: Option<current_worktree::OpeningPage<'a>>,
+    initial_turns_page: Option<&'a serde_json::value::RawValue>,
     collaboration_mode: Option<serde_json::Value>,
     runtime_workspace_roots: Option<Vec<String>>,
     service_tier: Option<String>,
@@ -5397,8 +5397,10 @@ impl BrowserTab {
                 }
                 self.account_attached &= attached;
                 self.interactive_attachment = attached;
-                self.worktree_commands =
-                    current_worktree::initial_commands(result.initial_turns_page, &thread.id);
+                let page = result
+                    .initial_turns_page
+                    .and_then(|raw| serde_json::from_str(raw.get()).ok());
+                self.worktree_commands = current_worktree::initial_commands(page, &thread.id);
                 self.thread = Some(thread);
             } else if let Some(id) = &self.resume_selection {
                 if attached
