@@ -1648,10 +1648,11 @@ function turnIconButton(label, symbol, click) {
 
 function turnSearchButton(turnId) {
   const owner = state.selectedId, account = state.catalogAccount;
-  const search = turnIconButton("Search this turn", "search", () => {
+  const search = turnIconButton("Search this turn", "search", event => {
     if (search.isConnected && state.selectedId === owner && state.catalogAccount === account)
-      searchTurnMessages(turnId);
+      searchTurnMessages(turnId, event.detail > 0);
   });
+  search.classList.add("turn-search");
   search.setAttribute("aria-haspopup", "dialog");
   return search;
 }

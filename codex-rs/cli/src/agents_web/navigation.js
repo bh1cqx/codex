@@ -3222,7 +3222,8 @@ export function installNavigator(options) {
     trigger.addEventListener("pointermove", preloadFinder, { signal: warmFinder.signal });
     trigger.addEventListener("focus", preloadFinder, { signal: warmFinder.signal });
   }
-  const readMessageSelection = installFindSelection(byId("messages"), findPrompt);
+  const findButtons = "#find-prompt, #messages .turn-search";
+  const readMessageSelection = installFindSelection(byId("messages"), findButtons);
   byId("history").addEventListener("keydown", event => {
     if (event.defaultPrevented || isCompositionKey(event) || event.altKey || event.shiftKey ||
         event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "f" ||
@@ -3232,11 +3233,11 @@ export function installNavigator(options) {
     if (!event.repeat) findPrompt.click();
   });
   let pressedMessageVisit;
-  findPrompt.addEventListener("pointerdown", () => {
-    pressedMessageVisit = client.sessionVisit(client.state.selectedId, { allowOffline: true });
+  byId("conversation").addEventListener("pointerdown", event => {
+    if (event.target.closest?.(findButtons))
+      pressedMessageVisit = client.sessionVisit(client.state.selectedId, { allowOffline: true });
   });
-  findPrompt.onclick = (event) => {
-    const fromPointer = event.detail > 0;
+  function openMessageSearch(fromPointer, turn) {
     const pressed = fromPointer ? pressedMessageVisit : undefined;
     if (fromPointer) pressedMessageVisit = undefined;
     const selection = readMessageSelection(fromPointer);
@@ -3251,14 +3252,16 @@ export function installNavigator(options) {
       const start = element(startContainer), end = element(endContainer);
       const block = start?.closest("p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6");
       const body = block?.closest(".message[data-item-type=agentMessage] > .rich, .message[data-item-type=userMessage] > .rich.user-content");
-      if (body && block.contains(end) && !start.closest("button, summary") && !end.closest("button, summary") &&
+      if (body && (!turn || body.parentElement.dataset.turnId === turnViewId(turn)) &&
+          block.contains(end) && !start.closest("button, summary") && !end.closest("button, summary") &&
           (!body.classList.contains("user-content") || block.matches("p.plain"))) {
-        show("messages", "", selection.text.trim(), { visit });
+        show("messages", "", selection.text.trim(), { visit, turn });
         return;
       }
     }
-    show("messages");
-  };
+    show("messages", "", "", { turn });
+  }
+  findPrompt.onclick = event => openMessageSearch(event.detail > 0);
   byId("open-turn-outline").onclick = () => show("outline");
   byId("message").addEventListener("keydown", (event) => {
     if (
@@ -3472,10 +3475,10 @@ export function installNavigator(options) {
     },
     showGroupChooser: (key) => show("groups", key),
     showTurnOutline: () => show("outline"),
-    searchTurnMessages(viewId) {
+    searchTurnMessages(viewId, fromPointer = false) {
       const turn = client.state.turns.find(turn => turnViewId(turn) === viewId) ??
         (turnViewId(client.state.historyTurn) === viewId ? client.state.historyTurn : null);
-      if (turn) show("messages", "", "", { turn });
+      if (turn) openMessageSearch(fromPointer, turn);
     },
     showWorkingSessions: () => show("sessions", "working"),
     showActiveSessions: () => show("sessions", "active"),

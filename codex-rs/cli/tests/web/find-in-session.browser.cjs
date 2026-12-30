@@ -1252,6 +1252,29 @@ async function scopedTurnSearch(browser, phone) {
     const find = id => page.locator(`.turn-recap[data-turn-id="${id}"]`).getByRole("button", { name: "Search this turn" });
     const dialog = page.locator("#navigator"), input = dialog.locator("#navigator-search");
     const results = dialog.locator(".navigator-option");
+    const selectWord = (item, word) => page.locator(`article[data-item-id="${item}"] .rich p`).first().evaluate((p, word) => {
+      const text = p.firstChild, start = text.textContent.indexOf(word);
+      const range = new Range();
+      range.setStart(text, start);
+      range.setEnd(text, start + word.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, word);
+    await selectWord(otherTurn.items[0].id, "outside");
+    await activate(find("target"));
+    assert.equal(await input.inputValue(), "");
+    assert.equal(requests.length, 0);
+    await input.press("Escape");
+    await selectWord("answer", "Amber");
+    await activate(find("target"));
+    await results.filter({ hasText: "target reply" }).waitFor();
+    assert.equal(await input.inputValue(), "Amber");
+    assert.equal(requests[0].searchTerm, "Amber");
+    assert(requests.every(p => p.turnId === "target"));
+    await input.press("Escape");
+    requests.length = 0;
+    await page.evaluate(() => getSelection().removeAllRanges());
     await activate(find("target"));
     await dialog.getByRole("heading", { name: "Search this turn" }).waitFor();
     // Enter requests the pending query immediately; a second press before its reply cannot start it again.
