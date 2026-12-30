@@ -802,7 +802,7 @@ test("combined creation pages use exact timestamps and legacy pages retain their
 });
 
 test("a reconnect only requests startup pages that match the current catalog", async t => {
-  for (const [view, reconnectRoute] of [["empty", "catalog-budget"], ["populated", "catalog"], ["creation"], ["expanded"]]) {
+  for (const [view, reconnectRoute] of [["empty", "catalog-prefix"], ["populated", "catalog"], ["creation"], ["expanded"]]) {
     const routes = [], peers = [];
     const client = createAgentClient({
       handshake, pinnedSectionId: "pins", onChange() {},
@@ -827,12 +827,14 @@ test("a reconnect only requests startup pages that match the current catalog", a
     peers[0].close();
     client.retryConnection();
     await until(() => client.state.catalogStatus === "ready");
-    assert.deepEqual(routes, ["catalog-budget", reconnectRoute]);
-    assert.equal(peers[0].messages.find(q => q.method === "initialize").params.webBoundedCatalogPages, true);
+    assert.deepEqual(routes, ["catalog-prefix", reconnectRoute]);
+    const firstInit = peers[0].messages.find(q => q.method === "initialize").params;
+    assert.equal(firstInit.webCatalogPagePrefix, true);
+    assert.equal(firstInit.webBoundedCatalogPages, undefined);
     const calls = peers[1].messages;
-    const { webCatalogPages, webBoundedCatalogPages } = calls.find(q => q.method === "initialize").params;
+    const { webCatalogPages, webCatalogPagePrefix } = calls.find(q => q.method === "initialize").params;
     assert.equal(webCatalogPages, reconnectRoute ? true : undefined);
-    assert.equal(webBoundedCatalogPages, reconnectRoute === "catalog-budget" ? true : undefined);
+    assert.equal(webCatalogPagePrefix, reconnectRoute === "catalog-prefix" ? true : undefined);
     const firstPages = calls.filter(q => q.method === "thread/list" && q.params.cursor === null && q.params.sourceKinds.includes("interactive"));
     assert(firstPages.some(q => q.params.sectionId === "pins"));
     assert(firstPages.some(q => !q.params.sectionId && q.params.limit === (view === "expanded" ? 51 : 26) &&

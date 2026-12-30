@@ -28,7 +28,9 @@ async function check(browser, mode, early = true) {
       if (method === "initialize") {
         initializations++;
         assert.equal(params.webCatalogPages, true);
-        assert.equal(params.webBoundedCatalogPages, true);
+        const buffered = id === "web-boot-init";
+        assert.equal(params.webBoundedCatalogPages, buffered ? true : undefined);
+        assert.equal(params.webCatalogPagePrefix, buffered ? undefined : true);
         send(id, { userAgent: "codex/0.181.0", webCatalogBoot: true, webCatalogPages: true, webBoundedCatalogPages: true });
         send("web-boot-catalog-0", pageOf([later, mode === "cumulative" ? { ...ordinary, preview: "x".repeat(600000) } : ordinary]));
       } else if (method === "thread/list" && !params.includedThreadIds && !params.ancestorThreadId) {

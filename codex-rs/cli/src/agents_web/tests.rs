@@ -856,15 +856,19 @@ fn initial_catalog_reads_require_a_request_and_supported_daemon() -> anyhow::Res
 
 #[test]
 fn bounded_catalog_pages_are_scoped_to_the_negotiated_startup_read() -> anyhow::Result<()> {
-    for (requested, matching, gzip) in [
-        (true, true, false),
-        (true, true, true),
-        (false, true, false),
-        (true, false, true),
+    for (buffered, prefix, matching, gzip) in [
+        (true, false, true, false),
+        (true, false, true, true),
+        (false, true, true, false),
+        (true, true, true, true),
+        (false, false, true, false),
+        (true, false, false, true),
+        (false, true, false, true),
     ] {
         let mut tab = BrowserTab::default();
         let init = json!({"id":1,"method":"initialize","params":{
-            "webCatalogPages":true, "webBoundedCatalogPages":requested,"webCatalogGzip":gzip
+            "webCatalogPages":true, "webBoundedCatalogPages":buffered,
+            "webCatalogPagePrefix":prefix, "webCatalogGzip":gzip
         }});
         let Ok(Some(BrowserRequest::Forward(to_daemon))) =
             client_message(&init.to_string(), &mut tab, "/test")
@@ -872,6 +876,7 @@ fn bounded_catalog_pages_are_scoped_to_the_negotiated_startup_read() -> anyhow::
             panic!("expected initialize");
         };
         assert!(!to_daemon.contains("webBoundedCatalogPages"));
+        assert!(!to_daemon.contains("webCatalogPagePrefix"));
         tab.matching_daemon_build = matching;
         for mut first in initial_catalog_pages() {
             let mut ordinary = first.clone();
@@ -879,7 +884,7 @@ fn bounded_catalog_pages_are_scoped_to_the_negotiated_startup_read() -> anyhow::
                 .map_err(anyhow::Error::msg)?;
             tab.prepare_request(&mut ordinary)
                 .map_err(anyhow::Error::msg)?;
-            let bounded = requested && matching;
+            let bounded = (buffered || prefix) && matching;
             assert_eq!(
                 first.method == "thread/list/compressed",
                 bounded || (matching && gzip)
@@ -887,6 +892,10 @@ fn bounded_catalog_pages_are_scoped_to_the_negotiated_startup_read() -> anyhow::
             let params = first.params.unwrap();
             assert_eq!(params.get("maxPageBytes").is_some(), bounded);
             assert_eq!(params["allowGzip"].as_bool(), bounded.then_some(gzip));
+            assert_eq!(
+                params["allowOversizedFirstPage"].as_bool(),
+                (matching && prefix && !buffered).then_some(true)
+            );
             assert!(ordinary.params.unwrap().get("maxPageBytes").is_none());
         }
     }
@@ -1597,6 +1606,11 @@ fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
         parse(&format!("{startup}, codex-route.catalog-budget"))?.context("bounded catalog")?;
     assert_eq!(bounded["params"]["webCatalogPages"], true);
     assert_eq!(bounded["params"]["webBoundedCatalogPages"], true);
+    let prefix =
+        parse(&format!("{startup}, codex-route.catalog-prefix"))?.context("catalog prefix")?;
+    assert_eq!(prefix["params"]["webCatalogPages"], true);
+    assert_eq!(prefix["params"]["webCatalogPagePrefix"], true);
+    assert!(prefix["params"].get("webBoundedCatalogPages").is_none());
     for (kind, preview) in [("session", true), ("turn", false)] {
         let params =
             parse(&format!("{startup}, codex-route.{kind}.{thread}"))?.context("direct")?;

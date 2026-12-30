@@ -13158,7 +13158,7 @@ export function createAgentClient({
     changed();
     const startupCatalog = !state.mainId && !singleThreadId && !filePreviewOnly && pinnedSectionId &&
       !catalogCreationOrder && visible === THREAD_PAGE;
-    const catalogRoute = state.threads.length ? "catalog" : "catalog-budget";
+    const catalogRoute = state.threads.length ? "catalog" : "catalog-prefix";
     try {
       socket = connect(startupCatalog ? catalogRoute : undefined);
     } catch (error) {
@@ -13230,7 +13230,7 @@ export function createAgentClient({
         let initParams = handshake.params;
         if (requestPages) initParams = {
           ...initParams, webCatalogPages: true,
-          ...(catalogRoute === "catalog-budget" && { webBoundedCatalogPages: true }),
+          ...(catalogRoute === "catalog-prefix" && { webCatalogPagePrefix: true }),
         };
         else if (!started && openingThread)
           initParams = { ...initParams, webInitialOpening: { threadId: openingThread, preview: false } };

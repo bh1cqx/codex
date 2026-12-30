@@ -1062,10 +1062,12 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
     if browser_protocols(headers).any(|p| p == "codex-catalog-gzip") {
         params["webCatalogGzip"] = true.into();
     }
-    if matches!(route, "catalog" | "catalog-budget") {
+    if matches!(route, "catalog" | "catalog-budget" | "catalog-prefix") {
         params["webCatalogPages"] = true.into();
         if route == "catalog-budget" {
             params["webBoundedCatalogPages"] = true.into();
+        } else if route == "catalog-prefix" {
+            params["webCatalogPagePrefix"] = true.into();
         }
     } else {
         let (kind, id) = route.split_once('.')?;
@@ -3807,16 +3809,20 @@ fn client_message(
         }
         JSONRPCMessage::Request(req) if req.method == "initialize" => {
             tab.initializing = Some(req.id.clone());
-            tab.requested_catalog_pages = first
-                && req
-                    .params
-                    .as_ref()
-                    .is_some_and(|p| p["webCatalogPages"] == true);
-            tab.bounded_catalog_pages = tab.requested_catalog_pages
-                && req
-                    .params
-                    .as_ref()
-                    .is_some_and(|p| p["webBoundedCatalogPages"] == true);
+            let catalog = req
+                .params
+                .as_ref()
+                .filter(|p| first && p["webCatalogPages"] == true);
+            tab.requested_catalog_pages = catalog.is_some();
+            tab.catalog_page_budget = catalog.and_then(|p| {
+                if p["webBoundedCatalogPages"] == true {
+                    Some(CatalogPageBudget::StartupBuffer)
+                } else if p["webCatalogPagePrefix"] == true {
+                    Some(CatalogPageBudget::FirstRows)
+                } else {
+                    None
+                }
+            });
             tab.initial_opening = if first && !tab.requested_catalog_pages {
                 req.params
                     .as_ref()
@@ -4565,6 +4571,12 @@ struct ThreadReference {
     thread_id: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogPageBudget {
+    StartupBuffer,
+    FirstRows,
+}
+
 #[derive(Default)]
 struct BrowserTab {
     received_message: bool,
@@ -4596,7 +4608,7 @@ struct BrowserTab {
     requested_catalog_items: bool,
     initial_opening: Option<InitialOpening>,
     requested_catalog_pages: bool,
-    bounded_catalog_pages: bool,
+    catalog_page_budget: Option<CatalogPageBudget>,
     requested_idle_restart: bool,
     catalog_refreshes: HashSet<RequestId>,
     requested_drain: bool,
@@ -5117,14 +5129,19 @@ impl BrowserTab {
 
     fn prepare_boot_catalog_page(&mut self, req: &mut JSONRPCRequest) -> Result<(), &'static str> {
         self.prepare_request(req)?;
-        if self.bounded_catalog_pages && self.matching_daemon_build {
-            // Share the 1 MiB boot buffer between recent rows, pins and other startup frames.
+        if let Some(budget) = self.catalog_page_budget
+            && self.matching_daemon_build
+        {
+            // The inline reader shares its 1 MiB buffer between recent rows, pins and other frames.
             let params = req
                 .params
                 .as_mut()
                 .expect("boot catalog request has parameters");
             params["maxPageBytes"] = ((1_u32 << 20) / 3).into();
             params["allowGzip"] = self.requested_catalog_gzip.into();
+            if budget == CatalogPageBudget::FirstRows {
+                params["allowOversizedFirstPage"] = true.into();
+            }
             req.method = "thread/list/compressed".into();
         }
         Ok(())
@@ -5849,7 +5866,10 @@ fn browser_daemon_message<'a>(
         } else {
             result.remove("webArchiveOccurrences");
         }
-        if tab.supports_catalog_boot() && tab.bounded_catalog_pages && tab.matching_daemon_build {
+        if tab.supports_catalog_boot()
+            && tab.catalog_page_budget.is_some()
+            && tab.matching_daemon_build
+        {
             result.insert("webBoundedCatalogPages".into(), true.into());
         } else {
             result.remove("webBoundedCatalogPages");
