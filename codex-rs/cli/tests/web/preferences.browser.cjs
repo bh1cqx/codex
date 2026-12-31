@@ -100,7 +100,7 @@ function luminance(color) {
 }
 async function storage(page) {
   return page.evaluate(() => ({
-    local: Object.keys(localStorage),
+    local: Object.fromEntries(Object.entries(localStorage)),
     session: Object.keys(sessionStorage).filter(
       (key) => key !== "codex-web-token" && key !== "codex-web-session-visits",
     ),
@@ -315,16 +315,13 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       assert.deepEqual(await appearance(home), await appearance(phone));
     }
     const savedAppearance = await appearance(phone);
-    assert.deepEqual(await storage(home), {
-      local: [],
+    const savedStorage = {
+      local: { "codex-web-theme": choice.palette + "/" + choice.colorScheme },
       session: [],
       cookie: "",
-    });
-    assert.deepEqual(await storage(phone), {
-      local: [],
-      session: [],
-      cookie: "",
-    });
+    };
+    assert.deepEqual(await storage(home), savedStorage);
+    assert.deepEqual(await storage(phone), savedStorage);
     const nextUrl = restart ? await restart(choice) : url;
     const clean = await browser.newContext({ colorScheme: "dark" });
     try {
@@ -346,11 +343,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
         "markdown",
       );
       await saved.getByRole("button", { name: "Cancel", exact: true }).click();
-      assert.deepEqual(await storage(fresh), {
-        local: [],
-        session: [],
-        cookie: "",
-      });
+      assert.deepEqual(await storage(fresh), savedStorage);
     } finally {
       await clean.close();
     }
@@ -360,7 +353,7 @@ async function verifyShared(browser, { url, threadId, setup, restart }) {
       liveDesktopAndMobileSync: true,
       compactConversationDialog: true,
       freshProfileMatches: true,
-      storedInBrowser: false,
+      onlyThemeCached: true,
       visualLight: light,
       visualDark: dark,
       visualClassic: classic,
