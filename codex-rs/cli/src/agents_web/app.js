@@ -5796,7 +5796,8 @@ const {
   turnOutline,
   firstUnreadOutlineTurn,
   outlineTurns,
-  loadedMessageText,
+  loadedMessageText: (turn, item) => loadedMessageSource(turn, item)?.text,
+  loadedMessageSource,
   readComposerSelection,
   restorePrompt,
 });
@@ -13160,15 +13161,15 @@ $("navigator").addEventListener("close", () => {
   searchTextObserver.disconnect();
   loadedMessageTexts = undefined;
 });
-function loadedMessageText(turnId, itemId) {
+function loadedMessageSource(turnId, itemId) {
   if (renderedThread !== state.selectedId) return;
   if (previousTurns !== state.turns || previousHistoryTurn !== state.historyTurn)
     renderHistory(false);
   const article = renderedLists.get($("messages"))?.get(`${turnId}/${itemId}`)?.node;
   if (!article?.matches("article.message") || article.dataset.turnId !== turnId || article.dataset.itemId !== itemId)
     return;
-  if (!$("navigator").open) return messageSearchText(article);
-  if (article.closest(excludedMessageText)) return "";
+  if (!$("navigator").open) return { text: messageSearchText(article) };
+  if (article.closest(excludedMessageText)) return { text: "" };
   // Visible text can change in place as a reply streams or a question is answered.
   if (!loadedMessageTexts) {
     loadedMessageTexts = new WeakMap();
@@ -13177,12 +13178,12 @@ function loadedMessageText(turnId, itemId) {
       attributeFilter: ["class", "hidden", "aria-hidden"],
     });
   } else invalidateMessageTexts(searchTextObserver.takeRecords());
-  let text = loadedMessageTexts.get(article);
-  if (text === undefined) {
-    text = messageSearchText(article);
-    loadedMessageTexts.set(article, text);
+  let entry = loadedMessageTexts.get(article);
+  if (!entry) {
+    entry = { text: messageSearchText(article) };
+    loadedMessageTexts.set(article, entry);
   }
-  return text;
+  return entry;
 }
 
 function messageSearchText(article, nodes, outline = false, savedUser = false) {

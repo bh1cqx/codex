@@ -1017,15 +1017,22 @@ async function reopenOfflineSearch(browser) {
         input.dispatchEvent(new Event("input", { bubbles: true }));
         return document.querySelectorAll("#navigator-list .navigator-option").length;
       }
-      body.firstChild.data = "Revised entry.";
-      const revised = search("Revised entry");
+      body.firstChild.data = "Revised Straße.";
+      const revised = search("revised strasse");
+      const lower = String.prototype.toLowerCase;
+      let folds = 0, refined;
+      String.prototype.toLowerCase = function () {
+        if (String(this) === "Revised Straße.") folds++;
+        return lower.call(this);
+      };
+      try { refined = search("strasse."); } finally { String.prototype.toLowerCase = lower; }
       body.hidden = true;
       const hidden = search("Revised");
       body.hidden = false;
       body.replaceChildren(document.createTextNode(original));
-      return [revised, hidden, search("Revised")];
+      return [revised, refined, folds, hidden, search("Revised")];
     });
-    assert.deepEqual(refreshed, [1, 0, 0]);
+    assert.deepEqual(refreshed, [1, 1, 0, 0, 0]);
     await page.locator('[data-item-id="answer-second"] > .rich').evaluate(body => {
       const source = body.textContent;
       window.messageSegmentCalls = 0;

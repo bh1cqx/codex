@@ -2591,10 +2591,11 @@ export function foldPathText(text) {
   return foldIndexedText(text.normalize("NFD")).normalize("NFD");
 }
 
-export function* indexedMessageMatches(text, query, { caseSensitive = false, wholeWord = false } = {}) {
+export function* indexedMessageMatches(text, query, { caseSensitive = false, wholeWord = false } = {}, cache) {
   const needle = caseSensitive ? query : foldIndexedText(query);
   if (!needle) return;
-  const folded = caseSensitive ? text : foldIndexedText(text);
+  const folded = caseSensitive ? text : (cache?.folded ?? foldIndexedText(text));
+  if (cache && !caseSensitive) cache.folded = folded;
   let offset = 0, source = 0, mapped = 0;
   // Repeated characters have the same folded UTF-16 width throughout a message.
   const widths = new Map();

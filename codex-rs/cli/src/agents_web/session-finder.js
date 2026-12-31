@@ -112,6 +112,7 @@ export function installSessionFinder({
   firstUnreadOutlineTurn,
   outlineTurns,
   loadedMessageText,
+  loadedMessageSource = (turn, item) => ({ text: loadedMessageText(turn, item) }),
 }) {
   const catalogRow = catalogRowLookup(client);
   const dialog = byId("navigator");
@@ -1729,10 +1730,10 @@ export function installSessionFinder({
           (role !== "all" && item.type !== role)
         )
           continue;
-        const text = loadedMessageText(turnId, item.id);
-        if (!text) continue;
+        const source = loadedMessageSource(turnId, item.id);
+        if (!source?.text) continue;
         let occurrence = 0;
-        for (const hit of indexedMessageMatches(text, query, options)) {
+        for (const hit of indexedMessageMatches(source.text, query, options, source)) {
           yield {
             id: JSON.stringify([turnId, item.id, occurrence]),
             itemId: item.id,
@@ -1745,7 +1746,7 @@ export function installSessionFinder({
             indexedQuery: query,
             matchOptions: options,
             occurrence: occurrence++,
-            ...excerptForHit(text, hit),
+            ...messageExcerptFrom(source, hit.start, hit.end - hit.start),
             detail: item.type === "userMessage" ? "You" : "Codex",
           };
         }
