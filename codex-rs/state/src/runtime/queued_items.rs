@@ -188,6 +188,37 @@ impl SqliteQueueStore {
             .collect()
     }
 
+    pub async fn list_page_with_more(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<QueuedUserSubmissionRecord>, bool)> {
+        // Compare the last returned position with the indexed tail in the same snapshot.
+        let rows = sqlx::query(
+            "SELECT id, thread_id, payload_json,
+                    queue_order < (SELECT MAX(queue_order) FROM queued_items WHERE thread_id = ?) AS has_more
+             FROM queued_items WHERE thread_id = ?
+             ORDER BY queue_order LIMIT ? OFFSET ?",
+        )
+        .bind(thread_id.to_string())
+        .bind(thread_id.to_string())
+        .bind(i64::try_from(limit)?)
+        .bind(i64::try_from(offset)?)
+        .fetch_all(self.pool.as_ref())
+        .await?;
+        let has_more = rows
+            .last()
+            .map(|row| row.try_get("has_more"))
+            .transpose()?
+            .unwrap_or(false);
+        let items = rows
+            .iter()
+            .map(QueuedUserSubmissionRecord::try_from_row)
+            .collect::<anyhow::Result<_>>()?;
+        Ok((items, has_more))
+    }
+
     pub async fn get(
         &self,
         thread_id: ThreadId,

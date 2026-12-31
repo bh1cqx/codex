@@ -181,6 +181,18 @@ async fn fifo_dispatch_preserves_edits_reordering_and_pagination() {
         .unwrap();
     assert_eq!(vec![items[1].clone()], page);
     assert_eq!(r#"{"n":"edited"}"#, items[1].payload);
+    assert_eq!(
+        queue.list_page_with_more(thread_id, 1, 1).await.unwrap(),
+        (page, true)
+    );
+    assert_eq!(
+        queue.list_page_with_more(thread_id, 1, 2).await.unwrap(),
+        (items[1..].to_vec(), false)
+    );
+    assert_eq!(
+        queue.list_page_with_more(thread_id, 3, 1).await.unwrap(),
+        (Vec::new(), false)
+    );
 
     for item in items {
         assert!(queue.delete(thread_id, &item.id).await.unwrap());

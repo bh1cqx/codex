@@ -320,16 +320,11 @@ impl ThreadQueueRequestProcessor {
                 .watch_drain_queue(thread_id, connection)
                 .await;
         }
-        let mut items = queue
-            .list_page_as(thread_id, offset, limit.saturating_add(1))
+        let (items, has_more) = queue
+            .list_page_with_more(thread_id, offset, limit)
             .await
             .map_err(queue_error)?;
-        let next_cursor = if items.len() > limit {
-            items.truncate(limit);
-            Some(offset.saturating_add(limit).to_string())
-        } else {
-            None
-        };
+        let next_cursor = has_more.then(|| offset.saturating_add(limit).to_string());
         Ok((items, next_cursor))
     }
 

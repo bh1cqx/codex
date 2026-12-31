@@ -464,6 +464,26 @@ impl QueuedItemService {
             .collect()
     }
 
+    pub async fn list_page_with_more<T>(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<T>, bool), QueueServiceError>
+    where
+        T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>,
+    {
+        let (items, has_more) = self
+            .queue
+            .list_page_with_more(thread_id, offset, limit)
+            .await?;
+        let items = items
+            .into_iter()
+            .map(T::try_from)
+            .collect::<Result<_, _>>()?;
+        Ok((items, has_more))
+    }
+
     pub async fn update(
         &self,
         thread_id: ThreadId,

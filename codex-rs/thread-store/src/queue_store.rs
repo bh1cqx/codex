@@ -54,6 +54,23 @@ pub trait QueueStore: Send + Sync {
         limit: usize,
     ) -> ThreadStoreFuture<'_, Vec<QueuedUserSubmissionRecord>>;
 
+    /// Return up to `limit` submissions and whether another follows them.
+    fn list_page_with_more(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> ThreadStoreFuture<'_, (Vec<QueuedUserSubmissionRecord>, bool)> {
+        Box::pin(async move {
+            let mut items = self
+                .list_page(thread_id, offset, limit.saturating_add(1))
+                .await?;
+            let has_more = limit != 0 && items.len() > limit;
+            items.truncate(limit);
+            Ok((items, has_more))
+        })
+    }
+
     /// Read one queued submission belonging to this thread.
     fn get<'a>(
         &'a self,
@@ -207,6 +224,15 @@ impl QueueStore for LocalQueueStore {
         limit: usize,
     ) -> ThreadStoreFuture<'_, Vec<QueuedUserSubmissionRecord>> {
         queue_future(self.queue().list_page(thread_id, offset, limit))
+    }
+
+    fn list_page_with_more(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> ThreadStoreFuture<'_, (Vec<QueuedUserSubmissionRecord>, bool)> {
+        queue_future(self.queue().list_page_with_more(thread_id, offset, limit))
     }
 
     fn get<'a>(
