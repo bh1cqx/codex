@@ -63,6 +63,7 @@ impl ThreadRequestProcessor {
                 .transpose()
                 .map_err(|e| invalid_params(format!("Invalid saved workspace root: {e}")))?;
         }
+        overrides.reviewer_workspace_roots = self.reviewer_workspace_roots(environments.as_deref());
         let mut config = self
             .config_manager
             .load_for_resume(provider, request, overrides, None)

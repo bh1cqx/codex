@@ -1,5 +1,6 @@
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
+use app_test_support::LocalWebsocketExecServer;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::create_fake_paginated_rollout;
@@ -18,6 +19,7 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::DeprecationNoticeNotification;
 use codex_app_server_protocol::DynamicToolFunctionSpec;
 use codex_app_server_protocol::DynamicToolSpec;
+use codex_app_server_protocol::EnvironmentAddResponse;
 use codex_app_server_protocol::FunctionCallOutputKind;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCMessage;
@@ -57,6 +59,7 @@ use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
+use codex_app_server_protocol::TurnEnvironmentParams;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
@@ -191,14 +194,39 @@ async fn fork_with_parent_settings(
             .without_managed_config()
     };
     let mut mcp = launch().build_initialized().await?;
-    let environments = if !cold && empty_roots {
+    let mut environments = if !cold && empty_roots {
         Vec::new()
     } else {
-        vec![codex_app_server_protocol::TurnEnvironmentParams {
+        vec![TurnEnvironmentParams {
             environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
             cwd: cwd.clone().into(),
             runtime_workspace_roots: Some(roots.clone()),
         }]
+    };
+    let _remote = if !cold && !empty_roots {
+        let executor = LocalWebsocketExecServer::start(
+            home.path(),
+            &codex_utils_cargo_bin::cargo_bin("exec-server")?,
+        )
+        .await?;
+        let add = mcp
+            .send_request(
+                "environment/add",
+                Some(json!({
+                    "environmentId": "second",
+                    "execServerUrl": executor.websocket_url()
+                })),
+            )
+            .await?;
+        let _: EnvironmentAddResponse = mcp.read_response(add).await?;
+        environments.push(TurnEnvironmentParams {
+            environment_id: "second".into(),
+            cwd: extra.path().abs().into(),
+            runtime_workspace_roots: Some(vec![home.path().abs().into()]),
+        });
+        Some(executor)
+    } else {
+        None
     };
     let start = mcp
         .send_thread_start_request(ThreadStartParams {
@@ -257,15 +285,20 @@ async fn fork_with_parent_settings(
             effort.or(Some(ReasoningEffort::High))
         );
         assert_eq!(child.cwd, parent.cwd);
-        assert_eq!(child.runtime_workspace_roots, roots);
+        if cold {
+            assert_eq!(child.runtime_workspace_roots, roots);
+        } else {
+            assert_eq!(
+                child.runtime_workspace_roots,
+                parent.runtime_workspace_roots
+            );
+            assert_eq!(child.thread.environments, parent.thread.environments);
+        }
         assert_eq!(child.approval_policy, parent.approval_policy);
         assert_eq!(
             child.active_permission_profile,
             parent.active_permission_profile
         );
-        if !cold {
-            assert_eq!(child.thread.environments, parent.thread.environments);
-        }
     }
     Ok(())
 }
