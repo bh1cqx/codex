@@ -79,53 +79,81 @@ fn row(id: usize, updated_at: i64, source: Value) -> Value {
 }
 
 #[tokio::test]
-async fn insensitive_title_search_filters_named_previews_before_applying_the_limit()
+async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
 -> color_eyre::Result<()> {
-    let (client, mut requests, _events) = CloudClient::channel(2);
-    let mut server = AppServerSession::new(
-        crate::backend_id::BackendId::new(),
-        AppServerClient::Cloud(client),
-        ThreadParamsMode::Remote,
-    );
-    let task =
-        tokio::spawn(async move {
-            for cursor in [None, Some("older")] {
-                let request = requests.recv().await.expect("catalog page");
-                let CloudOperation::Request(rpc) = request.operation else {
+    let term = "RÉSUMÉ checklist %_";
+    for legacy in [false, true] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let task = tokio::spawn(async move {
+            if legacy {
+                let command = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = command.operation else {
                     panic!("expected request");
                 };
-                let ClientRequest::ThreadList { params, .. } = *rpc else {
-                    panic!("matching needs names and previews");
+                assert!(matches!(*rpc, ClientRequest::ThreadListTitleMatches { .. }));
+                command
+                    .response
+                    .send(Ok(Err(JSONRPCErrorError {
+                        code: -32601,
+                        message: "Method not found".into(),
+                        data: None,
+                    })))
+                    .unwrap();
+            }
+            for cursor in [None, Some("older")] {
+                let command = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = command.operation else {
+                    panic!("expected request");
                 };
-                assert_eq!(params.search_term, None);
+                let params = match *rpc {
+                    ClientRequest::ThreadList { params, .. } if legacy => params,
+                    ClientRequest::ThreadListTitleMatches { params, .. } if !legacy => params,
+                    other => panic!("unexpected catalog request: {other:?}"),
+                };
+                assert_eq!(params.search_term.as_deref(), (!legacy).then_some(term));
                 assert_eq!(params.cursor.as_deref(), cursor);
-                assert_eq!(params.limit, Some(100));
-                let mut entry = row(if cursor.is_some() { 2 } else { 1 }, 2, json!("cli"));
-                if cursor.is_some() {
+                assert_eq!(
+                    params.limit,
+                    Some(if legacy || cursor.is_some() { 100 } else { 1 })
+                );
+                let data = if cursor.is_some() {
+                    let mut entry = row(2, 2, json!("cli"));
                     entry["preview"] = json!("Résumé checklist %_");
-                }
-                request.response.send(Ok(Ok(json!({
-                "data":[entry], "nextCursor": if cursor.is_none() { "older" } else { "unused" }
-            })))).unwrap();
+                    vec![entry]
+                } else if legacy {
+                    vec![row(1, 3, json!("cli"))]
+                } else {
+                    vec![]
+                };
+                let response = json!({
+                    "data": data,
+                    "nextCursor": if cursor.is_none() { "older" } else { "unused" },
+                });
+                command.response.send(Ok(Ok(response))).unwrap();
             }
         });
-    let query = SavedSessionQuery::TitlesIgnoringCase(codex_thread_store::LiteralMatcher::new(
-        "RÉSUMÉ checklist %_",
-    ));
-    let rows = list_sessions(
-        &mut server,
-        false,
-        &query,
-        None,
-        SessionUpdateRange::default(),
-        SortDirection::Desc,
-        Some(1),
-    )
-    .await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].name.as_deref(), Some("Field notes"));
-    assert_eq!(rows[0].preview, "Résumé checklist %_");
-    task.await?;
+        let query =
+            SavedSessionQuery::TitlesIgnoringCase(codex_thread_store::LiteralMatcher::new(term));
+        let rows = list_sessions(
+            &mut server,
+            false,
+            &query,
+            None,
+            SessionUpdateRange::default(),
+            SortDirection::Desc,
+            Some(1),
+        )
+        .await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name.as_deref(), Some("Field notes"));
+        assert_eq!(rows[0].preview, "Résumé checklist %_");
+        task.await?;
+    }
     Ok(())
 }
 

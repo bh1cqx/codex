@@ -36,7 +36,6 @@ use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchSortKey;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
-use codex_protocol::queue_display::file_preview_alias;
 use codex_thread_store::LiteralMatcher;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
@@ -1015,6 +1014,7 @@ const ALL_PROVIDERS_UNSUPPORTED: &str = "The selected server cannot list session
 
 struct SourcePages {
     table: bool,
+    try_title_matches: bool,
     kinds: Vec<ThreadSourceKind>,
     cursor: Option<String>,
     rows: VecDeque<(Thread, Option<String>)>,
@@ -1036,6 +1036,7 @@ impl SourcePages {
     fn new(kinds: Vec<ThreadSourceKind>, scope: &SavedSessionScope<'_>, table: bool) -> Self {
         Self {
             table,
+            try_title_matches: true,
             kinds,
             cursor: None,
             rows: VecDeque::new(),
@@ -1088,7 +1089,8 @@ impl SourcePages {
         while self.rows.is_empty() && !self.exhausted {
             // Scanning an unscoped older server one row at a time would waste a round trip per miss.
             let limit = if self.scan_full_pages
-                || matches!(query, SavedSessionQuery::TitlesIgnoringCase(_))
+                || (self.cursor.is_some()
+                    && matches!(query, SavedSessionQuery::TitlesIgnoringCase(_)))
                 || (self.missing_cwd_confirmation && self.cursor.is_some())
             {
                 100
@@ -1109,12 +1111,9 @@ impl SourcePages {
             };
             let (next, provider_filter_applied) = match query {
                 SavedSessionQuery::Titles(_) | SavedSessionQuery::TitlesIgnoringCase(_) => {
-                    // The compact table omits previews of named sessions.
-                    let search = if let SavedSessionQuery::Titles(term) = query {
-                        term.clone()
-                    } else {
-                        self.table = false;
-                        None
+                    let search = match query {
+                        SavedSessionQuery::Titles(term) => term.clone(),
+                        _ => None,
                     };
                     let params = list_params(
                         &request_scope,
@@ -1123,24 +1122,18 @@ impl SourcePages {
                         self.cursor.clone(),
                         Some(limit),
                     );
-                    let mut page = match table_list_page(server, params, &mut self.table).await {
+                    let result = if let SavedSessionQuery::TitlesIgnoringCase(matcher) = query {
+                        self.title_matches_page(server, params, matcher).await
+                    } else {
+                        table_list_page(server, params, &mut self.table).await
+                    };
+                    let page = match result {
                         Err(error) if self.retry_without_filter(&error, &request_scope) => continue,
                         Err(error) if rejects_field(&error, "modelProviders") => {
                             return Err(error).wrap_err(ALL_PROVIDERS_UNSUPPORTED);
                         }
                         result => result?,
                     };
-                    if let SavedSessionQuery::TitlesIgnoringCase(matcher) = query {
-                        page.data.retain(|thread| {
-                            thread
-                                .name
-                                .as_deref()
-                                .is_some_and(|name| matcher.is_match(name))
-                                || matcher.is_match(&thread.preview)
-                                || file_preview_alias(&thread.preview)
-                                    .is_some_and(|label| matcher.is_match(&label))
-                        });
-                    }
                     self.missing_cwd_confirmation = self.unscoped;
                     self.creation_times_ms = page.creation_times_ms.unwrap_or_default();
                     self.rows
@@ -1245,6 +1238,34 @@ impl SourcePages {
         }
         Ok(())
     }
+    async fn title_matches_page(
+        &mut self,
+        server: &mut AppServerSession,
+        mut params: ThreadListParams,
+        matcher: &LiteralMatcher,
+    ) -> Result<ThreadListResponse> {
+        if self.try_title_matches
+            && let Some(term) = matcher.insensitive_substring()
+        {
+            params.search_term = Some(term.to_owned());
+            let request = ClientRequest::ThreadListTitleMatches {
+                request_id: server.next_request_id(),
+                params: params.clone(),
+            };
+            match server.request_handle().request_typed(request).await {
+                Err(err) if compact_method_unavailable(&err) => self.try_title_matches = false,
+                result => return result.wrap_err("Could not search saved session titles."),
+            }
+            params.search_term = None;
+        }
+        params.limit = Some(100);
+        let mut page = server.thread_list_exact(params).await?;
+        page.data.retain(|thread| {
+            matcher.matches_session_title(thread.name.as_deref(), &thread.preview)
+        });
+        Ok(page)
+    }
+
     fn order_key<'a>(
         &self,
         thread: &'a Thread,

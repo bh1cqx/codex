@@ -820,7 +820,8 @@ fn render_markdown_for_search(markdown: &str) -> String {
 
 /// A literal search over the text visible in a saved message.
 pub struct LiteralMatcher {
-    exact_needle: Option<String>,
+    needle: String,
+    case_sensitive: bool,
     whole_word: bool,
     ascii_needle: Option<String>,
     pattern: Vec<char>,
@@ -855,7 +856,8 @@ impl LiteralMatcher {
             prefix[index] = length + usize::from(pattern[length] == pattern[index]);
         }
         Self {
-            exact_needle: case_sensitive.then(|| needle.to_owned()),
+            needle: needle.to_owned(),
+            case_sensitive,
             whole_word,
             ascii_needle: (!case_sensitive
                 && !folded_needle.is_empty()
@@ -921,8 +923,8 @@ impl LiteralMatcher {
     ) -> Option<VecDeque<(usize, Range<usize>)>> {
         let prefix = &text[..end];
         let needle = self
-            .exact_needle
-            .as_deref()
+            .case_sensitive
+            .then_some(self.needle.as_str())
             .or(self.ascii_needle.as_deref())?
             .as_bytes();
         if let Some(start) = prefix.len().checked_sub(needle.len().checked_mul(limit)?)
@@ -930,7 +932,7 @@ impl LiteralMatcher {
             && limit <= last.saturating_add(1)
             && needle.iter().all(|byte| *byte == needle[0])
             && prefix.as_bytes()[start..].iter().all(|byte| {
-                if self.exact_needle.is_some() {
+                if self.case_sensitive {
                     *byte == needle[0]
                 } else {
                     byte.eq_ignore_ascii_case(&needle[0])
@@ -958,7 +960,7 @@ impl LiteralMatcher {
         let start =
             seek + prefix.as_bytes()[seek..window].iter().rposition(|b| {
                 b.is_ascii()
-                    && !needle.contains(&if self.exact_needle.is_some() {
+                    && !needle.contains(&if self.case_sensitive {
                         *b
                     } else {
                         b.to_ascii_lowercase()
@@ -1001,7 +1003,8 @@ impl LiteralMatcher {
         mut visit: impl FnMut(Range<usize>) -> bool,
     ) {
         let piece = &text[window.clone()];
-        if let Some(needle) = &self.exact_needle {
+        if self.case_sensitive {
+            let needle = &self.needle;
             if !self.whole_word {
                 for (start, hit) in piece.match_indices(needle) {
                     if !visit((window.start + start)..(window.start + start + hit.len())) {
@@ -1067,7 +1070,7 @@ impl LiteralMatcher {
         let first = self.pattern[0];
         for (offset, character) in text[window.clone()].char_indices() {
             if length == 0 && character.is_ascii() {
-                let folded = if self.exact_needle.is_some() {
+                let folded = if self.case_sensitive {
                     character
                 } else {
                     character.to_ascii_lowercase()
@@ -1104,6 +1107,20 @@ impl LiteralMatcher {
                 }
             }
         }
+    }
+
+    /// Original text of a nonempty, case-insensitive substring query.
+    pub fn insensitive_substring(&self) -> Option<&str> {
+        (!self.case_sensitive && !self.whole_word && !self.needle.is_empty())
+            .then_some(&self.needle)
+    }
+
+    /// Search the displayed name, the opening prompt and the filenames of a file-only prompt.
+    pub fn matches_session_title(&self, name: Option<&str>, preview: &str) -> bool {
+        name.is_some_and(|name| self.is_match(name))
+            || self.is_match(preview)
+            || codex_protocol::queue_display::file_preview_alias(preview)
+                .is_some_and(|label| self.is_match(&label))
     }
 
     /// Whether the text contains a matching literal.

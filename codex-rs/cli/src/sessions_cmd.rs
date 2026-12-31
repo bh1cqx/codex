@@ -144,7 +144,7 @@ fn write_side_chat_links(
 
 #[derive(Debug, Args)]
 pub(crate) struct ListOptions {
-    /// Filter sessions by a substring of the title.
+    /// Find a substring in session names, stored titles, opening prompts, or file-only prompt labels.
     #[arg(long, value_name = "TEXT")]
     search: Option<String>,
 

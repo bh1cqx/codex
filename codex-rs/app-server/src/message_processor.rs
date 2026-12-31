@@ -1877,6 +1877,11 @@ impl MessageProcessor {
             ClientRequest::ThreadListCompressed { params, .. } => {
                 self.thread_processor.thread_list_compressed(params).await
             }
+            ClientRequest::ThreadListTitleMatches { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::TitleMatches)
+                    .await
+            }
             ClientRequest::ThreadListTable { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::Table)

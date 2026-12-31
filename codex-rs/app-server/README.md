@@ -216,6 +216,8 @@ Each response contains `ids` in page order and `nextCursor`. Continue while
 `nextCursor` is present, including after a page containing only subagents or
 attached threads.
 
+`thread/list/titleMatches` searches session names, opening prompts, and file-only prompt labels for a literal substring using Unicode case folding. Pass the text in `searchTerm`. The cursor advances through the underlying catalog. Follow `nextCursor` on an empty page to reach later matches.
+
 `thread/list/byLabel` accepts the same list parameters and requires a nonempty
 `searchTerm`. It matches the displayed name exactly, or the preview for an
 unnamed thread. Both cursors refer to the underlying catalog page. Follow

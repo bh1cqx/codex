@@ -34,6 +34,28 @@ fn table_rows_keep_the_exact_unnamed_preview() {
     }
 }
 
+#[test]
+fn insensitive_title_matches_names_previews_and_joined_file_labels() {
+    let matcher = codex_thread_store::LiteralMatcher::new("STRASSE");
+    assert!(matcher.matches_session_title(Some("Straße"), "unrelated first prompt"));
+    assert!(matcher.matches_session_title(Some("Field notes"), "Walk down the Straße"));
+    assert!(!matcher.matches_session_title(None, "Street"));
+    let dir = format!("/project/attachments/prompt-{}", "a1".repeat(32));
+    let files = format!(r#"Attached file "{dir}/Café.txt"Attached file "{dir}/DATA""#);
+    let matcher = codex_thread_store::LiteralMatcher::new("CAFÉ.TXT, DATA");
+    assert!(matcher.matches_session_title(None, &files));
+    assert!(
+        codex_thread_store::LiteralMatcher::with_options("Data", true, false)
+            .insensitive_substring()
+            .is_none()
+    );
+    assert!(
+        codex_thread_store::LiteralMatcher::with_options("Data", false, true)
+            .insensitive_substring()
+            .is_none()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn thread_cwd_rejects_invalid_utf8() {

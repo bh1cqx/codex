@@ -912,6 +912,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadListCompressedResponse,
     },
+    #[experimental("thread/list/titleMatches")]
+    /// Return rows whose name, preview or file label contains the Unicode case-folded search term.
+    ThreadListTitleMatches => "thread/list/titleMatches" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/byLabel")]
     /// Match the exact displayed label in `searchTerm` after resolving catalog names.
     ThreadListByLabel => "thread/list/byLabel" {

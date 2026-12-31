@@ -118,6 +118,7 @@ pub(crate) enum ThreadListDelivery {
     Table,
     Metadata,
     ByLabel,
+    TitleMatches,
     LabelMetadata,
     SavedIds,
     SavedCount,
@@ -3741,7 +3742,7 @@ impl ThreadRequestProcessor {
             project_id,
             cwd,
             use_state_db_only,
-            search_term,
+            mut search_term,
             parent_thread_id,
             ancestor_thread_id,
             attached_to_thread_id,
@@ -3790,6 +3791,17 @@ impl ThreadRequestProcessor {
                 "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
             ));
         }
+        let title_matcher = if matches!(delivery, ThreadListDelivery::TitleMatches) {
+            let term = search_term
+                .take()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    invalid_params("thread/list/titleMatches requires a nonempty searchTerm")
+                })?;
+            Some(codex_thread_store::LiteralMatcher::new(&term))
+        } else {
+            None
+        };
         let (label, search_term) = if matches!(
             delivery,
             ThreadListDelivery::ByLabel | ThreadListDelivery::LabelMetadata
@@ -3991,6 +4003,11 @@ impl ThreadRequestProcessor {
                 matches_session_label(thread.name.as_deref(), &thread.preview, label)
             });
         }
+        if let Some(matcher) = title_matcher {
+            stored_threads.retain(|thread| {
+                matcher.matches_session_title(thread.name.as_deref(), &thread.preview)
+            });
+        }
         let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
             && !stored_threads.is_empty())
         .then(|| {
@@ -4049,6 +4066,9 @@ impl ThreadRequestProcessor {
             backwards_cursor,
         };
         Ok(Some(match delivery {
+            ThreadListDelivery::TitleMatches => {
+                ClientResponsePayload::ThreadListTitleMatches(response)
+            }
             ThreadListDelivery::Table => ClientResponsePayload::ThreadListTable(response),
             ThreadListDelivery::Metadata => ClientResponsePayload::ThreadListMetadata(response),
             ThreadListDelivery::ByLabel => ClientResponsePayload::ThreadListByLabel(response),
