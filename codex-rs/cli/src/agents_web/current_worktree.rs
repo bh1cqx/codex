@@ -6,6 +6,7 @@ use super::RequestId;
 use super::WithParams;
 use super::WorktreeDirectory;
 use super::rpc_error;
+use super::rpc_method_unavailable;
 use super::worktree_diff;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
@@ -15,6 +16,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 pub(super) const CATALOG_PREFIX: &str = "web-catalog-worktree:";
+const READ_WORKTREE: &str = "thread/worktree/read";
 
 #[derive(Default)]
 pub(super) struct CatalogPreview {
@@ -35,7 +37,7 @@ impl CatalogPreview {
         Some(
             json!({
                 "id": id,
-                "method": "thread/worktree/read",
+                "method": READ_WORKTREE,
                 "params": {"threadId": thread, "currentAccountOnly": true},
             })
             .to_string(),
@@ -48,6 +50,16 @@ impl CatalogPreview {
             return Some(rpc_error(Some(&id), -32602, "The session preview changed."));
         }
         let mut reply: Value = serde_json::from_str(text).ok()?;
+        if let Some(code) = reply["error"]["code"].as_i64()
+            && let Some(message) = reply["error"]["message"].as_str()
+            && rpc_method_unavailable(code, message, READ_WORKTREE)
+        {
+            return Some(rpc_error(
+                Some(&id),
+                -32601,
+                "This daemon does not support worktree previews.",
+            ));
+        }
         reply["id"] = json!(id);
         Some(reply.to_string())
     }

@@ -4265,6 +4265,17 @@ async fn catalog_worktree_uses_one_scoped_request_and_discards_obsolete_replies(
     daemon.send(reply(&latest)).await?;
     assert_eq!(next(&mut browser).await?, json!({"id":3,"result":checkout}));
 
+    browser.send(preview(7, a)).await?;
+    let legacy = next(&mut daemon).await?;
+    daemon
+        .send(wire(json!({"id":legacy["id"],"error":{
+            "code":-32600,"message":"Invalid request: unknown variant `thread/worktree/read`"
+        }})))
+        .await?;
+    let unavailable = next(&mut browser).await?;
+    assert_eq!(unavailable["id"], 7);
+    assert_eq!(unavailable["error"]["code"], -32601);
+
     for change in [
         json!({"method":"thread/archived","params":{"threadId":a}}),
         json!({"method":"account/updated","params":{"reason":"login"}}),

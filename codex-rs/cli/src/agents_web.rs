@@ -2879,15 +2879,17 @@ impl std::fmt::Display for DaemonError {
 
 impl std::error::Error for DaemonError {}
 
+fn rpc_method_unavailable(code: i64, message: &str, method: &str) -> bool {
+    code == -32601
+        || code == -32600
+            && message.starts_with(&format!("Invalid request: unknown variant `{method}`"))
+}
+
 fn method_unavailable(error: &anyhow::Error, method: &str) -> bool {
     error.to_string() == method
-        && error.downcast_ref::<DaemonError>().is_some_and(|rpc| {
-            rpc.code == -32601
-                || (rpc.code == -32600
-                    && rpc
-                        .message
-                        .starts_with(&format!("Invalid request: unknown variant `{method}`")))
-        })
+        && error
+            .downcast_ref::<DaemonError>()
+            .is_some_and(|rpc| rpc_method_unavailable(rpc.code, &rpc.message, method))
 }
 
 struct DaemonRpc {
