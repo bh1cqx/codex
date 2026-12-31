@@ -25,6 +25,17 @@ impl ChatWidget {
                 same_build,
             )
             .await
+            .and_then(|inputs| {
+                inputs
+                    .into_iter()
+                    .map(|input| match input {
+                        codex_app_server_protocol::UserInput::Text { text, .. } => Ok(text),
+                        _ => Err(color_eyre::eyre::eyre!(
+                            "The server did not return an attachment reference."
+                        )),
+                    })
+                    .collect::<color_eyre::Result<Vec<_>>>()
+            })
         } else {
             Err(color_eyre::eyre::eyre!(
                 "Open this session for writing before attaching {}.",
@@ -32,14 +43,8 @@ impl ChatWidget {
             ))
         };
         match result {
-            Ok(items) => {
-                let mut refs = Vec::new();
-                for item in items {
-                    if let codex_app_server_protocol::UserInput::Text { text, .. } = item {
-                        refs.push(text);
-                    }
-                }
-                let refs = refs.join("\n");
+            Ok(references) => {
+                let refs = references.join("\n");
                 if let Some(message) = &mut self.initial_user_message {
                     if !message.text.is_empty() {
                         message.text.push('\n');

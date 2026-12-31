@@ -350,7 +350,10 @@ impl App {
         }
         let existing_entry = self.agents().get(&thread_id).cloned();
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
-        match app_server.read_target_metadata(thread_id).await {
+        match app_server
+            .read_target_metadata(thread_id)
+            .await
+        {
             Ok(thread) => {
                 let is_parent_owned = thread_blocks_direct_input(&thread);
                 let agent_path = source_agent_path(&thread.source);
@@ -1351,8 +1354,6 @@ impl App {
                         .blank_sessions
                         .insert(thread_id, started.clone());
                 }
-                // A full usage read can finish before thread/start. Apply its cached fallback
-                // after attachment but before the initial prompt or queued draft is submitted.
                 self.chat_widget
                     .prepare_initial_prompt_files(
                         app_server,
@@ -1360,6 +1361,8 @@ impl App {
                         !started.blocks_direct_input,
                     )
                     .await;
+                // A full usage read can finish before thread/start. Apply its cached fallback
+                // after attachment but before the initial prompt or queued draft is submitted.
                 let recovery_was_pending = self.chat_widget.hold_rate_limit_recovery();
                 if self.loader_overrides.user_config_profile.is_none() {
                     self.thread_views
@@ -2069,7 +2072,10 @@ impl App {
                 continue;
             }
 
-            match app_server.read_target_metadata(thread_id).await {
+            match app_server
+                .read_target_metadata(thread_id)
+                .await
+            {
                 Ok(thread) => threads.push(thread),
                 Err(err) => {
                     had_read_error = true;

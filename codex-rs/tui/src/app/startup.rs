@@ -1551,16 +1551,18 @@ See the Codex keymap documentation for supported actions and examples."
             if started.blocks_direct_input {
                 app.mark_primary_thread_parent_owned(thread_id);
             }
-            startup_draft
-                .run_until(
-                    tui,
-                    app.chat_widget.prepare_initial_prompt_files(
-                        &mut app_server,
-                        thread_id,
-                        view.is_interactive() && !started.blocks_direct_input,
-                    ),
-                )
-                .await?;
+            if !app.chat_widget.initial_prompt_files.is_empty() {
+                startup_draft
+                    .run_until(
+                        tui,
+                        app.chat_widget.prepare_initial_prompt_files(
+                            &mut app_server,
+                            thread_id,
+                            view.is_interactive() && !started.blocks_direct_input,
+                        ),
+                    )
+                    .await?;
+            }
             view.prepare_widget(&mut app.chat_widget);
             match startup_draft
                 .run_until(
