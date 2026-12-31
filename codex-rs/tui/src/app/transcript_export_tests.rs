@@ -53,6 +53,19 @@ async fn live_export_captures_streamed_markdown_once_without_ending_the_stream()
 }
 
 #[test]
+fn markdown_export_uses_visible_source_and_sanitizes_each_line() {
+    let cell = AgentMarkdownCell::new(
+        "\nline\x1b[31m red\x1b[0m  \r\n\x1b[\nsecond\tline\n\n".into(),
+        std::path::Path::new("."),
+    )
+    .with_copy_source(Some("original copy source".into()));
+    assert_eq!(
+        render_markdown_transcript([Arc::new(cell) as Arc<dyn HistoryCell>]).unwrap(),
+        "# Codex conversation\n\n## Assistant\n\n\nline red  \n\nsecond\tline\n\n"
+    );
+}
+
+#[test]
 fn markdown_transcript_preserves_messages_and_formats_activity() {
     assert!(render_markdown_transcript(Vec::<Arc<dyn HistoryCell>>::new()).is_err());
     let user = |message: &str, local_image_paths| {

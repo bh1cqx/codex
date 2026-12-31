@@ -510,6 +510,25 @@ fn render_markdown_transcript(
     let mut markdown = String::from("# Codex conversation\n");
     for cell in cells {
         let cell = cell.as_ref();
+        let source = if let Some(reply) = cell.as_any().downcast_ref::<AgentMarkdownCell>() {
+            Some(("Assistant", reply.markdown_source()))
+        } else if let Some(plan) = cell.as_any().downcast_ref::<ProposedPlanCell>() {
+            Some(("Plan", plan.markdown_source()))
+        } else {
+            cell.as_any()
+                .downcast_ref::<ReasoningSummaryCell>()
+                .map(|reasoning| ("Reasoning", reasoning.markdown_source().trim()))
+        };
+        if let Some((heading, source)) = source {
+            if !source.is_empty() {
+                markdown.push_str(&format!("\n## {heading}\n\n"));
+                for line in source.split_terminator('\n') {
+                    markdown.push_str(&crate::history_cell::sanitize_user_text(line.into()));
+                    markdown.push('\n');
+                }
+            }
+            continue;
+        }
         let user = cell.as_any().downcast_ref::<UserHistoryCell>();
         let lines = if user.is_some_and(|user| user.recorded_prompt().is_some()) {
             cell.raw_lines()
@@ -526,8 +545,6 @@ fn render_markdown_transcript(
             }
             lines.extend(image_labels.map(Into::into));
             lines
-        } else if let Some(reasoning) = cell.as_any().downcast_ref::<ReasoningSummaryCell>() {
-            raw_lines_from_source(reasoning.markdown_source().trim())
         } else {
             cell.raw_lines()
         };
@@ -553,12 +570,6 @@ fn render_markdown_transcript(
         }
         let (heading, indent) = if user.is_some() {
             ("User", false)
-        } else if cell.as_any().is::<AgentMarkdownCell>() {
-            ("Assistant", false)
-        } else if cell.as_any().is::<ProposedPlanCell>() {
-            ("Plan", false)
-        } else if cell.as_any().is::<ReasoningSummaryCell>() {
-            ("Reasoning", false)
         } else {
             ("Activity", true)
         };

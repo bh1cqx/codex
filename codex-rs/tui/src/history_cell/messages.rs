@@ -692,6 +692,10 @@ pub(crate) struct AgentMarkdownCell {
 }
 
 impl AgentMarkdownCell {
+    pub(crate) fn markdown_source(&self) -> &str {
+        &self.markdown_source
+    }
+
     pub(crate) fn from_parsed_message(
         visible_markdown: String,
         source: String,

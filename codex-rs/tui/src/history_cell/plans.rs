@@ -146,6 +146,10 @@ pub(crate) struct ProposedPlanStreamCell {
 }
 
 impl ProposedPlanCell {
+    pub(crate) fn markdown_source(&self) -> &str {
+        &self.plan_markdown
+    }
+
     fn render_lines(
         &self,
         width: u16,
