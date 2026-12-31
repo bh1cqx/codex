@@ -1621,39 +1621,7 @@ impl ThreadRequestProcessor {
                 .map_err(paginated_history_list_error)?
                 .map(LegacyAppPathString::from_string)
         } else {
-            let (page, _) = self
-                .read_thread_turns_page(
-                    ThreadTurnsListParams {
-                        thread_id,
-                        cursor: None,
-                        limit: Some(limit),
-                        sort_direction: Some(SortDirection::Desc),
-                        items_view: Some(TurnItemsView::Full),
-                        defer_images: true,
-                        defer_tool_output: true,
-                        omit_audio_data: true,
-                        omit_errors: false,
-                        error_filter: None,
-                        started_at_range: None,
-                    },
-                    true,
-                    None,
-                )
-                .await?;
-            page.data.into_iter().find_map(|row| {
-                row.turn
-                    .items
-                    .into_iter()
-                    .rev()
-                    .find_map(|item| match item.payload {
-                        ThreadItemPayload::CommandExecution { cwd, .. }
-                            if cwd.as_path().is_absolute() =>
-                        {
-                            Some(cwd)
-                        }
-                        _ => None,
-                    })
-            })
+            self.legacy_command_cwd(id, limit as usize).await?
         };
         Ok(cwd)
     }
@@ -4815,6 +4783,38 @@ impl ThreadRequestProcessor {
                 omit_audio_data: experimental_api_enabled && omit_audio_data,
             },
         ))
+    }
+
+    async fn legacy_command_cwd(
+        &self,
+        id: ThreadId,
+        limit: usize,
+    ) -> Result<Option<LegacyAppPathString>, JSONRPCErrorError> {
+        let loaded = self.thread_manager.get_thread(id).await.ok();
+        let mut saved = None;
+        if let Some(store) = self.local_store()
+            && let Some(db) = store.state_db().await
+            && let Ok(Some(path)) = db.find_rollout_path_by_id(id, None).await
+        {
+            saved = legacy_command_cwd::read(path, id, limit, loaded.is_none()).await;
+        }
+        let mut turns = match saved {
+            Some(turns) => turns,
+            None => {
+                let items = self
+                    .load_thread_turns_list_history(id)
+                    .await
+                    .map_err(thread_read_view_error)?;
+                legacy_command_cwd::replay(&items)
+            }
+        };
+        if loaded.is_some() {
+            let state = self.thread_state_manager.thread_state(id).await;
+            if let Some(active) = state.lock().await.active_turn_snapshot() {
+                merge_turn_history_with_active_turn(&mut turns, active);
+            }
+        }
+        Ok(legacy_command_cwd::latest(turns, limit))
     }
 
     async fn legacy_turns_for_page(

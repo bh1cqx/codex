@@ -743,6 +743,7 @@ fn resolve_runtime_workspace_roots(workspace_roots: Vec<AbsolutePathBuf>) -> Vec
 }
 
 pub(crate) mod config_errors;
+mod legacy_command_cwd;
 mod request_errors;
 mod thread_delete;
 mod thread_goal_processor;

@@ -105,6 +105,7 @@ codex-utils-absolute-path = { workspace = true }
 codex-utils-audio = { workspace = true }
 codex-utils-image = { workspace = true }
 codex-utils-json-to-toml = { workspace = true }
+codex-utils-path = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 codex-utils-string = { workspace = true }
 chrono = { workspace = true }
@@ -141,7 +142,6 @@ libc = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-codex-utils-path = { workspace = true }
 codex-windows-sandbox = { workspace = true }
 
 [dev-dependencies]
