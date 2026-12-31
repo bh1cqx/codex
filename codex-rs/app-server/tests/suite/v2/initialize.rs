@@ -74,6 +74,33 @@ async fn initialize_uses_client_info_name_as_originator() -> Result<()> {
 }
 
 #[tokio::test]
+async fn exec_initialize_reports_the_build_for_prompt_file_uploads() -> Result<()> {
+    let home = TempDir::new()?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build()
+        .await?;
+    let message = timeout(
+        DEFAULT_READ_TIMEOUT,
+        server.initialize_with_client_info(ClientInfo {
+            name: "codex_exec".to_owned(),
+            title: None,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        }),
+    )
+    .await??;
+    let JSONRPCMessage::Response(response) = message else {
+        anyhow::bail!("expected initialize response, got {message:?}");
+    };
+    let response = to_response::<InitializeResponse>(response)?;
+    let stamp = option_env!("STABLE_GIT_COMMIT").and_then(codex_build_info::normalized_git_commit);
+    assert_eq!(response.build_commit, stamp);
+    assert_eq!(response.server_version, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn initialize_probe_does_not_override_originator() -> Result<()> {
     let responses = Vec::new();
     let server = create_mock_responses_server_sequence_unchecked(responses).await;

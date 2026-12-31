@@ -225,6 +225,7 @@ impl InitializeRequestProcessor {
                         | "codex_agents_web_export"
                         | "codex_agents_web_queue_edit"
                         | "codex_agents_web_side"
+                        | "codex_exec"
                         | "codex-tui"
                 ) {
                 BuildInfo::get().git_commit()
