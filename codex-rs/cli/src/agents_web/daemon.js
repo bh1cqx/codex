@@ -9123,6 +9123,7 @@ export function createAgentClient({
   }
 
   function leaveDrainQueue() {
+    if (drainQueueVisit?.restoring && state.loadingThread) state.thread = null;
     if (drainQueueVisit && socket?.readyState === 1)
       request("thread/unsubscribe", { threadId: drainQueueVisit.id }).catch(() => {});
     drainQueueVisit = null;
@@ -9622,10 +9623,13 @@ export function createAgentClient({
           const queueable = member && error.data?.queueDuringDrain === true && !writerRetry && !filePreviewOnly &&
             metadata.thread.ephemeral === false && metadata.thread.archived !== true && !archived &&
             canAcceptCatalogInput(metadata.thread);
-          // A saved queue can be displayed while the transcript downloads.
-          if (queueable && !fromOrigin && !reopening) {
+          // Expose the verified queue while history loads. Other actions still require a writer.
+          const earlyQueue = queueable && !fromOrigin && !reopening;
+          if (earlyQueue) {
+            state.thread = { ...sessionMetadata(metadata), canAcceptDirectInput: false };
             drainQueueVisit = { id, account, restoring: {} };
             void refreshQueue(id);
+            changed();
           }
           const page = filePreviewOnly
             ? null
@@ -9633,16 +9637,17 @@ export function createAgentClient({
           if (!current() || (draining && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
             return;
           if (busyWriter && writerProbe?.pendingRelease) return;
+          const lostWriter = earlyQueue && !drainQueueVisit && drainingPeer === peer;
           show(
             {
               ...sessionMetadata(metadata),
               readState: readReceipt(metadata.readState),
             },
             page,
-            busyWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
+            busyWriter || lostWriter ? ACTIVE_WRITER_NOTICE : `Opened read-only. ${error.message || "Live session access is unavailable."}`,
           );
           if (member && !state.sessionUnavailable && state.thread?.id === id) {
-            if (queueable) {
+            if (queueable && !lostWriter && drainingPeer === peer) {
               drainQueueVisit ??= { id, account };
               state.error = null;
             }
@@ -13060,7 +13065,7 @@ export function createAgentClient({
     } : null;
     drainingPeer = null;
     canCheckDrainWriter = false;
-    drainQueueVisit = null;
+    leaveDrainQueue();
     stopWriterRetry();
     restartRound = undefined;
     checkingRestartRound = preparedRestartVisit = retryPrepareVisit = undefined;
@@ -13502,11 +13507,12 @@ export function createAgentClient({
 
   function canQueueDuringDrain() {
     const id = state.selectedId;
-    return drainingPeer != null && drainingPeer === socket && !filePreviewOnly &&
-      historyAvailability(id) === "online" && !state.sessionUnavailable &&
-      state.thread.ephemeral === false && activeSideStorage !== "temporary" &&
-      ((subscription === id && !frozenReceipt && canAcceptCatalogInput(state.thread)) ||
-        (drainQueueVisit?.id === id && drainQueueVisit.account === catalogAccount));
+    if (!drainingPeer || drainingPeer !== socket || filePreviewOnly || state.sessionUnavailable ||
+        state.thread?.id !== id || state.thread?.ephemeral !== false || activeSideStorage === "temporary") return false;
+    const verified = drainQueueVisit?.id === id && drainQueueVisit.account === catalogAccount;
+    if (verified && drainQueueVisit.restoring) return state.connection === "connected";
+    return historyAvailability(id) === "online" &&
+      (verified || (subscription === id && !frozenReceipt && canAcceptCatalogInput(state.thread)));
   }
 
   function promptThread() {

@@ -18583,8 +18583,8 @@ async function readAttachment(file, replacement, threadId) {
 function addFiles(files, replacementId) {
   const id = state?.selectedId;
   if (!id || draftScope.pending || accountResetting || !files.length) return;
-  const canAttach = !state.loadingThread && state.thread?.id === id &&
-    (state.thread.canAcceptDirectInput !== false || client.queueDuringDrain);
+  const canAttach = state.thread?.id === id &&
+    (client.queueDuringDrain || (!state.loadingThread && state.thread.canAcceptDirectInput !== false));
   if (!canAttach && !canDraftWhileWaiting()) return;
   if (canUndoAttachment()) removedAttachment.keyboard = false;
   const old = attachmentsFor(id);
@@ -18829,9 +18829,9 @@ function canCompose(queueOnly = false) {
     !draftScope.pending &&
     state.connection === "connected" &&
     Boolean(state.thread) &&
-    !state.creatingSide &&
-    !state.loadingThread &&
-    (queueOnly && client.serverDraining ? client.queueDuringDrain : state.thread.canAcceptDirectInput !== false)
+    (queueOnly && client.serverDraining
+      ? client.queueDuringDrain && (!state.creatingSide || state.loadingThread)
+      : !state.creatingSide && !state.loadingThread && state.thread.canAcceptDirectInput !== false)
   );
 }
 function canDraftWhileWaiting() {

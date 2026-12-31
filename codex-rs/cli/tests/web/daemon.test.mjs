@@ -5923,7 +5923,10 @@ test("a verified drain queue appears before history and reconciles delivery agai
   assert.equal(reads[0].params.watchDuringDrain, true);
   peer.respond(reads[0], page([{ id: "first" }]));
   await until(() => client.state.queued[0]?.id === "first");
-  assert.equal(client.queueDuringDrain, false);
+  assert.equal(client.state.loadingThread, true);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+  assert.equal(client.historyAvailability(entry.id), "loading");
+  assert.equal(client.queueDuringDrain, true);
   peer.notify("thread/queue/changed", { threadId: entry.id });
   await until(() => reads.length === 2);
   peer.respond(reads[1], page());
@@ -5958,6 +5961,31 @@ test("a failed transcript drops the pending early queue reply", async t => {
   assert.deepEqual(client.state.queued, []);
   assert.equal(client.queueDuringDrain, false);
   assert(peer.messages.some(q => q.method === "thread/unsubscribe" && q.params.threadId === entry.id));
+});
+
+test("a writer conflict revokes an early drain queue even after the transcript arrives", async t => {
+  const entry = projectRow(1, 1, { ephemeral: false });
+  const conflict = `thread ${entry.id} already has an active writer`;
+  let history;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume")
+      p.receive({id:q.id, error:{...drainingError, data:{...drainingError.data, queueDuringDrain:true}}});
+    else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([entry]));
+    else if (q.method === "thread/read") p.respond(q, {thread:entry});
+    else if (q.method === "thread/turns/list") history = q;
+    else if (q.method === "thread/queue/add") p.receive({id:q.id, error:{code:-32600, message:conflict}});
+    else return;
+    return true;
+  });
+  const opening = client.openThread(entry.id);
+  await until(() => history && client.queueDuringDrain);
+  await assert.rejects(client.send("Save the draft"), {message:conflict});
+  assert.equal(client.queueDuringDrain, false);
+  peer.respond(history, page());
+  await opening;
+  assert.equal(client.queueDuringDrain, false);
+  assert.match(client.state.error, /Another process has this session open/);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
 });
 
 test("a drain add reuses an in-flight queue snapshot only if it includes the acknowledged input", async t => {

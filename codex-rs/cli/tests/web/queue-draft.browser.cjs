@@ -765,7 +765,8 @@ async function queueDuringRestart(browser) {
       updatedAt: 10, status: {type: "idle"}, historyMode: "paginated", canAcceptDirectInput: true };
     const rows = [], starts = [];
     const firstList = Promise.withResolvers();
-    let delivered = null;
+    const history = Promise.withResolvers();
+    let waitingForHistory = false, delivered = null;
     await fixture([first], ({peer, id, method, params}) => {
       const reply = result => peer.send(JSON.stringify({id, result}));
       const reject = error => peer.send(JSON.stringify({id, error}));
@@ -775,6 +776,10 @@ async function queueDuringRestart(browser) {
         if (method === "turn/start") starts.push(params);
         reject({code: -32600, message: "Server is draining; retry after reconnecting", data: {reason: "serverShuttingDown", queueDuringDrain: true}});
       } else if (method === "thread/read") reply({thread});
+      else if (method === "thread/turns/list" && starts.length && !delivered) {
+        waitingForHistory = true;
+        void history.promise.then(() => reply({data:[], nextCursor:null}));
+      }
       else if (method === "thread/list" && params.includedThreadIds)
         reply({data: params.currentAccountOnly && !params.archived ? [thread] : [], nextCursor: null});
       else if (method === "thread/queue/list") {
@@ -812,6 +817,11 @@ async function queueDuringRestart(browser) {
     assert.equal(starts[0].clientUserMessageId, rows[0].clientUserMessageId);
     await page.reload();
     await send.filter({hasText: "Queue"}).waitFor();
+    await expect.poll(() => waitingForHistory).toBe(true);
+    await draft.fill("Queue before history");
+    await send.click();
+    await expect(page.locator("#queued-count")).toHaveText("Queued (2)");
+    history.resolve();
     await draft.fill("Keep this draft");
     await draft.press("Control+Enter");
     await page.locator("#notice").filter({hasText: "Queue storage unavailable"}).waitFor();
@@ -823,10 +833,10 @@ async function queueDuringRestart(browser) {
     await page.locator("#attachments button").first().waitFor();
     await draft.fill("A second task");
     await draft.press("Control+Enter");
-    await page.locator("#queued-count").filter({hasText: "Queued (2)"}).waitFor();
-    assert(rows[1].input.some(part => part.type === "image" && part.url.startsWith("data:image/png;base64,")));
+    await page.locator("#queued-count").filter({hasText: "Queued (3)"}).waitFor();
+    assert(rows[2].input.some(part => part.type === "image" && part.url.startsWith("data:image/png;base64,")));
     assert.equal(starts.length, 1);
-    assert.deepEqual(rows.map(row => row.input[0].text), ["Continue after restart", "A second task"]);
+    assert.deepEqual(rows.map(row => row.input[0].text), ["Continue after restart", "Queue before history", "A second task"]);
     await draft.fill("Delivered before reconnect");
     await draft.press("Control+Enter");
     await send.filter({hasText:"Send"}).waitFor();
