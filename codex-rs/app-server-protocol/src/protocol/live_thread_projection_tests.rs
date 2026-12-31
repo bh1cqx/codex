@@ -48,6 +48,28 @@ fn snapshots_include_accumulated_agent_message_text() {
 }
 
 #[test]
+fn latest_command_directory_follows_live_item_order_and_turn_lifecycle() {
+    let mut state = started_state();
+    assert!(state.latest_command_cwd("turn-1").is_none());
+    for (id, name) in [("first", "base"), ("second", "linked")] {
+        let path = std::env::temp_dir().join(name);
+        let mut item = command(id);
+        let ThreadItemPayload::CommandExecution { cwd, .. } = &mut item else {
+            unreachable!();
+        };
+        *cwd = LegacyAppPathString::from_path(&path);
+        state.observe(&ServerNotification::ItemStarted(started(item)));
+        assert_eq!(
+            state.latest_command_cwd("turn-1").map(|cwd| cwd.as_path()),
+            Some(path.as_path())
+        );
+    }
+    assert!(state.latest_command_cwd("earlier").is_none());
+    state.observe(&turn_completed(TurnStatus::Completed));
+    assert!(state.latest_command_cwd("turn-1").is_none());
+}
+
+#[test]
 fn command_output_snapshot_keeps_the_latest_twenty_thousand_characters() {
     let mut state = started_state();
     state.observe(&ServerNotification::ItemStarted(started(command(

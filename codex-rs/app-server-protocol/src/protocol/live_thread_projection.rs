@@ -13,6 +13,7 @@ use crate::protocol::v2::Turn;
 use crate::protocol::v2::TurnItemsView;
 use crate::protocol::v2::TurnStartedNotification;
 use crate::protocol::v2::TurnStatus;
+use codex_utils_path_uri::LegacyAppPathString;
 use std::collections::HashSet;
 use std::mem::discriminant;
 
@@ -200,6 +201,24 @@ impl LiveThreadProjection {
 
     pub fn current_turn_id(&self) -> Option<&str> {
         self.current_turn.as_ref().map(|turn| turn.turn.id.as_str())
+    }
+
+    /// Read only the latest command directory already observed for the running turn.
+    pub fn latest_command_cwd(&self, turn_id: &str) -> Option<&LegacyAppPathString> {
+        let live = self.current_turn.as_ref()?;
+        if live.event_turn_id != turn_id && live.turn.id != turn_id {
+            return None;
+        }
+        live.turn
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match &item.payload {
+                ThreadItemPayload::CommandExecution { cwd, .. } if cwd.as_path().is_absolute() => {
+                    Some(cwd)
+                }
+                _ => None,
+            })
     }
 
     pub fn current_turn_snapshot(&self, items_view: TurnItemsView) -> Option<Turn> {

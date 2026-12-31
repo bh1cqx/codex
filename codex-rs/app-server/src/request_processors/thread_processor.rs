@@ -1611,6 +1611,19 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<LegacyAppPathString>, JSONRPCErrorError> {
         let id = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        if let Ok(thread) = self.thread_manager.get_thread(id).await
+            && let Some(turn_id) = thread.current_turn_id().await
+            && !thread.config().await.ephemeral
+        {
+            let state = self.thread_state_manager.thread_state(id).await;
+            let state = state.lock().await;
+            if state.listener_matches(&thread)
+                && !state.listener_shutdown
+                && let Some(cwd) = state.live_thread_projection().latest_command_cwd(&turn_id)
+            {
+                return Ok(Some(cwd.clone()));
+            }
+        }
         let limit = ThreadLatestCommandCwdParams::TURN_LIMIT;
         let cwd = if let Some(store) = self.local_store()
             && self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated)
