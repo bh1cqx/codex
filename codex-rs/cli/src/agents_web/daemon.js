@@ -1990,6 +1990,7 @@ export function createAgentClient({
   const recentSideChecks = new Map();
   const verifiedSideUntil = new WeakMap();
   const recentSideById = new Map();
+  let openingSidePages = [];
   let workingSideParents = new Set();
   let recentSideRequest, recentSidesUnsupported = false;
   const recentActiveHints = new Set();
@@ -8539,7 +8540,7 @@ export function createAgentClient({
       .filter((chat, index) => chat.active || index < 3);
     const previous = map.get(parent) ?? [];
     if (previous.length === next.length && previous.every((chat, i) =>
-      ["id", "name", "preview", "active", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
+      ["id", "name", "preview", "active", "idle", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
     if (map === state.recentSideChats) map = new Map(map);
     // A live event changes only one chat, but it can displace a recent idle sibling.
     if (changedId && next.length === chats.length) {
@@ -8566,6 +8567,7 @@ export function createAgentClient({
     recentSideRequest = null;
     recentSidesUnsupported = recentHintsUnsupported = false;
     recentActiveHints.clear();
+    openingSidePages = [];
     recentSideChecks.clear();
     workingSideParents.clear();
     recentSideById.clear();
@@ -8591,16 +8593,23 @@ export function createAgentClient({
       publishRecentSides(kept);
     }
     if (recentSideRequest) return;
+    const opening = openingSidePages.find(page => page.params.threadIds.some(id => owners.has(id)));
+    if (opening) {
+      const remaining = opening.params.threadIds.filter(id => !owners.has(id));
+      if (focused && remaining.length) {
+        openingSidePages[openingSidePages.indexOf(opening)] = { ...opening, params: { threadIds: remaining } };
+      } else openingSidePages = openingSidePages.filter(page => page !== opening);
+    } else if (!focused && state.catalogStatus === "ready") openingSidePages = [];
     if (!owners.size) recentActiveHints.clear();
     // One complete parent page can resolve a burst of unknown children in one round trip.
     const hintPage = !focused && recentActiveHints.size > 1 && owners.size <= recentActiveHints.size;
     const now = Date.now();
     // A page returns all its labels together. Keep unrelated owners off the first visible lookup.
     const ids = [];
-    const groups = hintPage ? [owners] : [[state.mainId], workingSideParents, visiblePreviewIds ?? [], owners];
+    const groups = opening ? [opening.params.threadIds] : hintPage ? [owners] : [[state.mainId], workingSideParents, visiblePreviewIds ?? [], owners];
     for (const group of groups) {
       for (const id of group) {
-        if (owners.has(id) && (hintPage || (recentSideChecks.get(id) ?? 0) <= now)) ids.push(id);
+        if (owners.has(id) && (opening || hintPage || (recentSideChecks.get(id) ?? 0) <= now)) ids.push(id);
         if (ids.length === THREAD_LIST_ID_LIMIT) break;
       }
       if (ids.length) break;
@@ -8631,9 +8640,10 @@ export function createAgentClient({
       for (const id of recentActiveHints) activity.set(id, null);
       recentActiveHints.clear();
     }
-    const batch = recentSideRequest = { hint, activity, ids: hint ? owners : new Set(ids), controller: new AbortController(),
+    const batch = recentSideRequest = { opening, hint, activity, ids: hint ? owners : new Set(ids), controller: new AbortController(),
       removed: new Set(), updated: new Set(), discovery: new Map() };
-    batch.done = request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal)
+    const read = opening?.promise ?? request("web/sideConversation/recent", hint ? { activeThreadId: hint } : { threadIds: ids }, undefined, batch.controller.signal);
+    batch.done = read
       .then(result => {
         if (recentSideRequest !== batch || !Array.isArray(result?.chats)) return;
         if (hint) {
@@ -8662,13 +8672,14 @@ export function createAgentClient({
           seen.add(chat.id);
           const update = batch.discovery.get(chat.id);
           const active = batch.activity.get(chat.id) ?? update?.active ?? chat.active;
+          const idle = update?.idle ?? (active === chat.active && chat.idle === true);
           const name = update && Object.hasOwn(update, "name") ? update.name : chat.name;
           const updatedAt = update?.at !== undefined && (update.turn || chat.active !== active)
             ? Math.max(chat.updatedAt, update.at) : chat.updatedAt;
           if (active) recentActiveHints.delete(chat.id);
           if (!rows.has(chat.parentId)) rows.set(chat.parentId, new Map());
-          rows.get(chat.parentId).set(chat.id, active === chat.active && name === chat.name && updatedAt === chat.updatedAt
-            ? chat : { ...chat, name, active, updatedAt });
+          rows.get(chat.parentId).set(chat.id, active === chat.active && idle === (chat.idle === true) && name === chat.name && updatedAt === chat.updatedAt
+            ? chat : { ...chat, name, active, idle, updatedAt });
         }
         let nextSides = state.recentSideChats;
         for (const parent of batch.ids) {
@@ -8696,6 +8707,7 @@ export function createAgentClient({
       })
       .catch(error => {
         if (recentSideRequest !== batch) return;
+        if (opening) handshake.clearRecentSides?.();
         if (hint && (error.code === -32601 || error.code === -32602)) {
           recentHintsUnsupported = true;
           recentActiveHints.clear();
@@ -8705,10 +8717,12 @@ export function createAgentClient({
         if (recentSideRequest !== batch) return;
         recentSideRequest = null;
         refreshRecentSides();
+        if (opening) changed();
       });
   }
 
   function invalidateRecentSides(parent) {
+    if (openingSidePages.length) openingSidePages = openingSidePages.filter(page => !page.params.threadIds.includes(parent));
     if (!uuid.test(parent) || (parent !== state.mainId && !hasCatalogMembership(parent))) return;
     recentSideChecks.set(parent, 0);
     recentSideRequest?.ids.delete(parent);
@@ -8721,6 +8735,7 @@ export function createAgentClient({
     const start = method === "turn/started", end = method === "turn/completed", status = method === "thread/status/changed";
     const prompt = method === "item/completed" && p.item?.type === "userMessage";
     if (!removed && !closed && !start && !end && !status && !prompt && method !== "thread/name/updated") return;
+    if (openingSidePages.length) openingSidePages = [];
     if (removed || (closed && state.temporarySideId === id)) {
       recentSideRequest?.removed.add(id);
       recentActiveHints.delete(id);
@@ -8728,14 +8743,17 @@ export function createAgentClient({
     let chat = recentSideById.get(id);
     let parent = chat?.parentId;
     const pending = recentSideRequest?.discovery;
+    const active = start || (status && p.status?.type === "active");
+    const idle = end || (status && p.status?.type === "idle");
     const rename = method === "thread/name/updated" && (p.threadName == null || typeof p.threadName === "string");
     if (!chat && pending && id && id === exactSessionId(id) && id !== state.mainId &&
-        (rename || start || end || (status && ["idle", "active", "notLoaded", "systemError"].includes(p.status?.type))) && !catalogRow(id)) {
+        (rename || start || end || closed || (status && ["idle", "active", "notLoaded", "systemError"].includes(p.status?.type))) && !catalogRow(id)) {
       // The lookup must confirm the side and its owner before any event becomes visible.
       const update = pending.get(id) ?? {};
       if (rename) update.name = p.threadName ?? null;
       else {
-        update.active = start || (status && p.status.type === "active");
+        update.active = active;
+        update.idle = idle;
         update.at = Math.floor(Date.now() / 1000);
         update.turn ||= start || end;
       }
@@ -8743,13 +8761,12 @@ export function createAgentClient({
       if (pending.size > THREAD_LIST_ID_LIMIT) recentSideRequest.discovery = null;
     }
     if (recentSideRequest?.activity.has(id) && (start || end || status || closed)) {
-      const active = start || (status && p.status?.type === "active");
       if (active && recentSideRequest.activity.get(id) === false && recentActiveHints.size < THREAD_LIST_ID_LIMIT)
         recentActiveHints.add(id);
       if (!active) recentActiveHints.delete(id);
       recentSideRequest.activity.set(id, active);
     }
-    if (status && p.status?.type !== "active" && !chat?.active) return;
+    if (status && !active && !chat?.active && (!chat || (chat.idle === true) === idle)) return;
     if (!chat && (start || end || status || prompt)) {
       const listed = state.sideChats.find(item => item.id === id);
       if (listed && state.mainId && state.sideStorage) {
@@ -8765,7 +8782,8 @@ export function createAgentClient({
       recentActiveHints.add(id);
       refreshRecentSides();
     }
-    if (!chat || (closed && chat.storage !== "temporary")) return;
+    if (!chat) return;
+    if (closed && chat.storage === "attached" && !chat.active && !chat.idle) return;
     if (chat.storage === "temporary" && id !== state.temporarySideId) return;
     const preview = prompt && !chat.name && !chat.preview ? sidePromptPreview(p.item) : "";
     if (prompt && !preview) return;
@@ -8774,15 +8792,16 @@ export function createAgentClient({
         state.sideChats = state.sideChats.map(row => row.id === id ? { ...row, preview } : row);
     }
     const siblings = (state.recentSideChats.get(parent) ?? []).filter(item => item.id !== id);
-    if (!removed && !closed) {
+    if (!removed && (!closed || chat.storage === "attached")) {
       const fields = prompt ? { preview, updatedAt: Math.floor(Date.now() / 1000) } :
         method === "thread/name/updated" ? { name: p.threadName ?? null } :
-        { active: start || (status && p.status?.type === "active"), updatedAt: Math.floor(Date.now() / 1000) };
+        { active, idle, updatedAt: start || end || active !== chat.active
+          ? Math.max(chat.updatedAt ?? 0, Math.floor(Date.now() / 1000)) : chat.updatedAt };
       siblings.push({ ...chat, ...fields });
     }
     if (recentSideRequest?.ids.has(parent)) recentSideRequest.updated.add(id);
     publishRecentSides(updateRecentSides(state.recentSideChats, parent, siblings, id));
-    if (removed || closed) invalidateRecentSides(parent);
+    if (removed || (closed && chat.storage === "temporary")) invalidateRecentSides(parent);
   }
 
   function resetSideChats() {
@@ -12517,6 +12536,7 @@ export function createAgentClient({
       return;
     }
     if (method === "web/sideConversation/changed") {
+      handshake.clearRecentSides?.();
       invalidateRecentSides(id);
       if (state.mainId === id) {
         nextSideCheck = 0;
@@ -13351,6 +13371,7 @@ export function createAgentClient({
     // A buffered membership change can follow the lookup reply before the application takes over.
     const sideLink = adopted?.sideLink && !buffered.some(frame => frame.method && (handshake.catalogNotice(frame) ||
       frame.method === "web/sideConversation/changed" || frame.method === "web/daemon/drainState")) && adopted.sideLink;
+    openingSidePages = adoptCatalog(adopted?.recentSides)?.pages ?? [];
     bootCatalog = adoptCatalog(sideLink ? [sideLink] : adopted?.catalog, adopted?.boundedCatalog);
     bootOpening = null;
     const expectOpening = (threadId, promise) => {
@@ -14435,6 +14456,7 @@ export function createAgentClient({
       focusedCheckout = row && { cwd: localWorktreeDirectory(row.environments, row.cwd), revision: 0 };
       if (id) loadPreviews();
     },
+    get adoptingRecentSides() { return openingSidePages.length > 0 || Boolean(recentSideRequest?.opening); },
     pendingRecentSides(parent) {
       if (recentSideRequest && (recentSideRequest.ids.has(parent) ||
           (hasCatalogMembership(parent) && (recentSideChecks.get(parent) ?? 0) <= Date.now())))

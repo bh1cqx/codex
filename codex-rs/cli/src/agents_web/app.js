@@ -2148,41 +2148,7 @@ function sideFilterText() {
 }
 let sideChoiceLost = false;
 let diffRouteWaiting = false;
-function sideTitle(chat, fallback = "Side conversation") {
-  return (
-    chat?.name?.trim() ||
-    ccxBoot.promptPreviewLabel(chat?.preview?.trim() || "").split("\n", 1)[0] ||
-    fallback
-  );
-}
-const recentSideTitles = new WeakMap(), sideChooserTitles = new WeakMap();
-function sideLabels(chats, chooser = false) {
-  const cache = chooser ? sideChooserTitles : recentSideTitles;
-  let labels = cache.get(chats);
-  if (!labels) {
-    labels = new Map();
-    const names = new Set(), repeated = new Set(), tails = new Set(), shared = new Set();
-    for (const chat of chats) {
-      const title = sideTitle(chat, chooser ? "Side conversation" : "");
-      const key = title.toLocaleLowerCase(), tail = chat.id.slice(-8);
-      if (names.has(key)) repeated.add(key);
-      if (tails.has(tail)) shared.add(tail);
-      names.add(key);
-      tails.add(tail);
-      labels.set(chat.id, { title, key, tail });
-    }
-    for (const [id, label] of labels) {
-      if (!label.title || repeated.has(label.key))
-        label.identity = shared.has(label.tail) ? id : label.tail;
-    }
-    cache.set(chats, labels);
-  }
-  return labels;
-}
-function recentSideTitle(chat, siblings) {
-  const { title, identity } = sideLabels(siblings).get(chat.id);
-  return identity ? `${title || "Side chat"} · ${identity}` : title;
-}
+const { sideTitle, sideLabels, recentSideTitle, paintSideBadge } = ccxBoot;
 function updateRecentSideTitle(button, chat, siblings, match = null) {
   const { title, identity } = sideLabels(siblings).get(chat.id);
   const label = recentSideTitle(chat, siblings);
@@ -2422,7 +2388,7 @@ function renderRecentSideChats(parent) {
     },
     update(pick) {
       updateRecentSideTitle(pick, chat, chats);
-      pick.lastElementChild.hidden = !chat.active;
+      paintSideBadge(pick.lastElementChild, chat);
       const selected = chat.id === state.selectedId;
       if (selected && pick.ariaCurrent !== "page") {
         selectedSideObserver ??= new ResizeObserver(revealSelectedSide);
@@ -2508,7 +2474,7 @@ function renderSideNavigation(checkAvailability = true) {
   }
   sideChooserVersion = version;
   const labels = sideLabels(chats, true);
-  const active = new Set(recent?.filter(chat => chat.active).map(chat => chat.id));
+  const byId = new Map(recent?.map(chat => [chat.id, chat]));
   const matches = term ? chats.filter((chat) => sideMatches(chat, term)) : chats;
   const error = state.sideError;
   const busy = opening || state.sideLoading;
@@ -2573,7 +2539,7 @@ function renderSideNavigation(checkAvailability = true) {
         const pick = li.firstElementChild;
         const { title: label, identity } = labels.get(chat.id);
         const title = pick.querySelector(".side-chat-title");
-        pick.querySelector(".pill").hidden = !active.has(chat.id);
+        paintSideBadge(pick.querySelector(".pill"), byId.get(chat.id));
         if (title.firstChild.data !== label) title.firstChild.data = label;
         let detail = pick.querySelector(".side-chat-id");
         if (identity) {
@@ -7050,6 +7016,8 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const row = li.querySelector(".session-row");
   if (opening) {
     ccxBoot.openingCatalogRows.set(thread.id, null);
+    li.openingSides?.remove();
+    delete li.openingSides;
     delete li.openingTitle;
     delete li.openingNeedsInput;
     row.onkeydown = row.onpointerdown = row.onauxclick = null;
@@ -7161,7 +7129,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, chats, match, ha
       const pick = item.firstElementChild;
       pick.toggleAttribute("data-query-result", hasMatches);
       updateRecentSideTitle(pick, chat, siblings, match);
-      pick.lastElementChild.hidden = !chat.active;
+      paintSideBadge(pick.lastElementChild, chat);
       pick.disabled = state.connection !== "connected";
       if (selected === chat.id) pick.setAttribute("aria-current", "true");
       else pick.removeAttribute("aria-current");
@@ -9425,9 +9393,11 @@ function renderCatalog(calendarChanged = false) {
     clearOpeningCatalog();
   }
   if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading") {
+    if (ccxBoot.hasOpeningSides) return;
     if (!threads.length && (query || filter !== "all")) return;
     for (const id of ccxBoot.openingCatalogRows.keys()) if (!client.catalogRow(id)) return;
   }
+  if (ccxBoot.hasOpeningSides && ccxBoot.handshake.showingCatalog && client.adoptingRecentSides) return;
   const defaultPage = grouping === "recent" && filter === "all" &&
     !query && !catalogColor && !catalogDirectory && client.catalogPageLimit === THREAD_PAGE;
   const byCreation = creationOrder(grouping) !== null;
@@ -25010,12 +24980,17 @@ function render() {
     focusDraftEnd();
   }
 }
-ccxBoot.handleCatalogPress?.((id, opening, event) => {
+ccxBoot.handleCatalogPress?.((id, opening, event, side) => {
   if (!state || state.selectedId || draftScope.pending || accountResetting) return;
   if (!opening && (state.connection !== "connected" || catalogOwner !== state.catalogAccount)) return;
   const entry = opening ? ccxBoot.openingCatalogRows?.get(id) : $(`session-entry-${id}`);
   const row = entry?.querySelector(".session-row");
   if (!row?.getClientRects().length || row.disabled || row.closest("[inert]")) return;
+  if (side) {
+    if (opening && entry.querySelector(`.catalog-side-chat[data-side-id="${CSS.escape(side)}"]`))
+      openThread(id, true, side);
+    return;
+  }
   if (!opening && client.catalogSessionById(id)) row.click();
   else if ((opening || state.catalogStatus === "loading") &&
       sessionSelection.activate(event ?? new MouseEvent("click"), id, row))

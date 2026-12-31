@@ -686,6 +686,9 @@
             <template id="opening-catalog-group">
               <li class="group-row"><h2><span class="group-toggle"><span class="group-label"></span><span class="group-count"></span></span></h2></li>
             </template>
+            <template id="opening-catalog-side">
+              <li><button type="button" class="catalog-side-chat" data-query-result><svg class="icon" aria-hidden="true"><use href="#side-chat-icon" /></svg><bdi></bdi><span class="pill" data-status="working">Active</span></button></li>
+            </template>
             <template id="catalog-session-row">
               <li class="session-entry">
                 <session-face class="session-face">
@@ -2342,7 +2345,7 @@
           <legend>Fonts</legend>
           <div class="general-font"></div>
           <div class="font-family-overrides"></div>
-          <p class="appearance-hint">List titles start in Palatino. Choosing a title font applies it across views. Missing fonts use a similar face on this device.</p>
+          <p class="appearance-hint">List titles default to Palatino and code to monospace. View choices override the general font. A title choice applies across views.</p>
           <button id="restore-fonts" class="secondary" type="button"
             aria-describedby="restore-fonts-scope">Restore default fonts</button>
           <p class="appearance-hint" id="restore-fonts-scope">Restores font families and text sizes on desktop and mobile, including file and diff viewers.</p>

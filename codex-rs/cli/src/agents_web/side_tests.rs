@@ -1039,7 +1039,8 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         json!({"id":id,"attachedToThreadId":parent,"ephemeral":false,"path":path(id),"name":name,
             "updatedAt":updated,"status":{"type":if active {"active"} else {"idle"}}})
     };
-    let tied_row = row(later_tie, now - 2, false, Some("Newer identifier"));
+    let mut tied_row = row(later_tie, now - 2, false, Some("Newer identifier"));
+    tied_row["status"]["type"] = json!("notLoaded");
     let running_row = row(running, now - 4 * 86_400, true, Some("Running"));
     let busy_rows = busy.map(|id| row(id, now, true, Some("Active sibling")));
     let recent = [
@@ -1217,6 +1218,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             preview: "Local note".into(),
             updated_at: now,
             active: true,
+            idle: false,
             storage: "temporary",
         });
         let page = side_recent::list(&socket, &home, parents.clone(), hint, local).await?;
@@ -1235,7 +1237,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             assert!(
                 chats
                     .iter()
-                    .all(|chat| chat.active && chat.parent_id == parent)
+                    .all(|chat| chat.active && !chat.idle && chat.parent_id == parent)
             );
             continue;
         }
@@ -1249,6 +1251,9 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         );
         assert!(chats.iter().all(|chat| chat.parent_id == parent));
         assert!(chats[0].active);
+        for chat in &chats {
+            assert_eq!(chat.idle, chat.id == newest);
+        }
         assert_eq!(
             chats[0].storage,
             if temporary { "temporary" } else { "attached" }

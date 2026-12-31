@@ -213,6 +213,7 @@ impl Temporary {
             preview: self.preview.clone(),
             updated_at: self.updated_at,
             active: self.active_turn.is_some(),
+            idle: self.active_turn.is_none() && self.snapshot["thread"]["status"]["type"] == "idle",
             storage: "temporary",
         }
     }
@@ -452,7 +453,10 @@ impl Temporary {
             )
         {
             let params = &msg["params"];
-            if method == "turn/started" {
+            if method == "thread/status/changed" {
+                self.snapshot["thread"]["status"] = params["status"].clone();
+            } else if method == "turn/started" {
+                self.snapshot["thread"]["status"]["type"] = json!("active");
                 self.active_turn =
                     Some(json!({"id":params["turn"]["id"],"status":"inProgress","items":[]}));
             } else if method == "turn/completed"
@@ -462,6 +466,9 @@ impl Temporary {
                     .is_some_and(|t| t["id"] == params["turn"]["id"])
             {
                 self.active_turn = None;
+                if self.snapshot["thread"]["status"]["type"] == "active" {
+                    self.snapshot["thread"]["status"] = json!({"type":"idle"});
+                }
             } else if self.preview.is_empty()
                 && method == "item/completed"
                 && params["item"]["type"] == "userMessage"

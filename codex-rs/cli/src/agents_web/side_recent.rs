@@ -45,6 +45,7 @@ pub(super) struct Chat {
     pub(super) preview: String,
     pub(super) updated_at: i64,
     pub(super) active: bool,
+    pub(super) idle: bool,
     pub(super) storage: &'static str,
 }
 
@@ -291,6 +292,7 @@ async fn keep_rows(
             preview: String::new(),
             updated_at,
             active,
+            idle: row["status"]["type"] == "idle",
             storage: "attached",
         };
         let siblings = kept.entry(parent).or_default();

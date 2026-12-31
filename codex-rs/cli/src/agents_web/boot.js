@@ -242,6 +242,16 @@ const ccxBoot = (() => {
         if (pending || catalogPeer) (openingStatuses ??= new Map()).set(params.threadId, params.status);
         const entry = openingCatalogRows?.get(params.threadId);
         if (entry) paintOpeningStatus(entry, params.status);
+        for (const [parent, chats] of earlySides) {
+          const index = chats.findIndex(chat => chat.id === params.threadId);
+          if (index < 0) continue;
+          const chat = chats[index], active = params.status.type === "active", idle = params.status.type === "idle";
+          if (chat.active !== active || (chat.idle === true) !== idle) {
+            const updatedAt = active !== chat.active ? Math.max(chat.updatedAt, Math.floor(Date.now() / 1000)) : chat.updatedAt;
+            earlySides.set(parent, rankedOpeningSides(chats.with(index, { ...chat, active, idle, updatedAt })));
+          }
+          break;
+        }
         if ((recentRows || pinnedRows) && refreshCatalog) queueCatalogRefresh();
       }
       return true;
@@ -276,9 +286,11 @@ const ccxBoot = (() => {
     },
     get showingCatalog() { return Boolean(catalogPeer); },
     clearCatalog,
+    clearRecentSides,
     takeFrames(peer) {
       if (peer !== pending) return;
       const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, boundedCatalog, resume, locating, turnCursor, sideLink };
+      if (saved && !recheckCatalog && sameVisit()) saved.recentSides = earlySideReads;
       if (catalog && openingCatalogRows && sameVisit()) {
         catalogPeer = peer;
         syncOpeningSelection?.();
@@ -536,6 +548,177 @@ const ccxBoot = (() => {
     list.addEventListener("pointerout", catalogTitlePointer);
   }
   let openingCatalogRows, openingStatuses, catalogPeer, recheckCatalog = false;
+  let earlySideLinks = false, earlySideRead, earlySideReads = [], earlySideSerial = 0;
+  const earlySideOwners = new Set(), earlySides = new Map();
+  function readOpeningSides(owners) {
+    if (!earlySideLinks || !pending || !catalog || direct || sideLink || earlySideRead) return;
+    const threadIds = [...owners].filter(id => !earlySideOwners.has(id));
+    if (!threadIds.length) return;
+    for (const id of threadIds) earlySideOwners.add(id);
+    const read = { id: "web-boot-sides-" + ++earlySideSerial, method: "web/sideConversation/recent", params: { threadIds } };
+    earlySideReads.push(read);
+    earlySideRead = read;
+    pending.send(JSON.stringify(read));
+  }
+  function receiveOpeningSides(msg) {
+    if (!earlySideRead || msg.id !== earlySideRead.id || msg.method !== undefined) return;
+    const current = earlySideReads.includes(earlySideRead);
+    const owners = new Set(earlySideRead.params.threadIds);
+    earlySideRead = undefined;
+    if (!catalog || direct || sideLink) return;
+    if (!current) return refreshCatalog?.();
+    if (!Array.isArray(msg.result?.chats)) {
+      if (msg.error?.code === -32601) earlySideLinks = false;
+      return;
+    }
+    const seen = new Set(), cutoff = Math.floor(Date.now() / 1000) - 86400;
+    for (const chat of msg.result.chats) {
+      if (!chat || !owners.has(chat.parentId) || typeof chat.id !== "string" || !sessionIdPattern.test(chat.id) ||
+          chat.id !== chat.id.toLowerCase() || chat.id === chat.parentId || seen.has(chat.id) || chat.storage !== "attached" ||
+          typeof chat.active !== "boolean" || !Number.isSafeInteger(chat.updatedAt) || Math.abs(chat.updatedAt) > 8640000000000 ||
+          (!chat.active && chat.updatedAt < cutoff) || (chat.name != null && typeof chat.name !== "string") ||
+          typeof chat.preview !== "string") continue;
+      seen.add(chat.id);
+      const latest = openingStatuses?.get(chat.id);
+      if (!earlySides.has(chat.parentId)) earlySides.set(chat.parentId, []);
+      earlySides.get(chat.parentId).push(latest ? { ...chat, active: latest.type === "active", idle: latest.type === "idle" } : chat);
+    }
+    for (const id of owners) {
+      const chats = earlySides.get(id);
+      if (chats) earlySides.set(id, rankedOpeningSides(chats));
+    }
+    refreshCatalog?.();
+  }
+  function rankedOpeningSides(chats) {
+    chats.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+    return chats.filter((chat, i) => chat.active || i < 3);
+  }
+  function clearOpeningSides() {
+    earlySideLinks = false;
+    earlySideRead = undefined;
+    earlySideReads = [];
+    earlySideOwners.clear();
+    earlySides.clear();
+  }
+  function invalidateOpeningSides(parent) {
+    if (!earlySideOwners.has(parent)) return;
+    earlySideReads = earlySideReads.filter(read => {
+      if (!read.params.threadIds.includes(parent)) return true;
+      for (const id of read.params.threadIds) {
+        earlySideOwners.delete(id);
+        earlySides.delete(id);
+      }
+      return false;
+    });
+    queueCatalogRefresh();
+  }
+  function openSideLink(parent, child, newTab = false) {
+    if (!earlySides.get(parent)?.some(chat => chat.id === child && (openingFilter !== "working" || chat.active)) || document.hidden ||
+        !sameVisit() || (pending ?? catalogPeer)?.readyState !== WebSocket.OPEN) return;
+    if (newTab) return openCatalogTab(parent, child);
+    if (catalogPeer) return openCatalogRow?.(parent, true, undefined, child);
+    if (!catalog || sideLink) return;
+    hideCatalog();
+    clearPreview();
+    catalog = null;
+    const url = new URL(location.href);
+    rememberToken(fragmentToken());
+    url.searchParams.set("thread", parent);
+    url.searchParams.set("side", child);
+    openingSearch = url.search;
+    history.pushState({}, "", url);
+    sideLink = { id: "web-boot-side", method: "web/catalog/linkedSide", params: { threadId: parent, sideThreadId: child, forOpen: true } };
+    pending.send(JSON.stringify(sideLink));
+  }
+  function openCatalogTab(parent, child) {
+    const url = new URL(location.href);
+    url.search = new URLSearchParams({ thread: parent, ...(child && { side: child }), view: "session" });
+    url.hash = url.protocol === "http:" && initialToken ? new URLSearchParams({ token: initialToken }) : "";
+    window.open(url.href, "_blank", "noopener,noreferrer");
+  }
+  function paintSideBadge(badge, chat) {
+    const status = chat?.active === true ? "working" : chat?.idle === true ? "idle" : null;
+    badge.hidden = !status;
+    if (status && badge.dataset.status !== status) {
+      badge.dataset.status = status;
+      badge.textContent = status === "working" ? "Active" : "Idle";
+    }
+  }
+  function paintOpeningSides(entry, parent, chats) {
+    if (!chats?.length) {
+      entry.openingSides?.remove();
+      entry.openingSides = undefined;
+      return;
+    }
+    const list = entry.openingSides ??= document.createElement("ul");
+    if (!list.parentNode) {
+      list.className = "catalog-side-chats";
+      list.setAttribute("aria-label", "Recent side chats for " + entry.openingTitle.fullTitle);
+      entry.append(list);
+    }
+    const previous = new Map(Array.from(list.children, li => [li.firstElementChild.dataset.sideId, li]));
+    let next = list.firstElementChild;
+    for (const chat of chats) {
+      const found = previous.get(chat.id);
+      const li = found ?? document.getElementById("opening-catalog-side").content.firstElementChild.cloneNode(true);
+      const button = li.firstElementChild;
+      const label = recentSideTitle(chat, earlySides.get(parent));
+      if (button.title !== label) {
+        button.querySelector("bdi").textContent = label;
+        button.title = label;
+      }
+      paintSideBadge(button.lastElementChild, chat);
+      if (!found) {
+        button.dataset.sideId = chat.id;
+        const open = event => {
+          if (event.defaultPrevented || !button.isConnected || button.closest("[hidden], [inert]")) return;
+          event.preventDefault();
+          openSideLink(parent, chat.id, event.button === 1 || event.ctrlKey || event.metaKey);
+        };
+        button.onclick = open;
+        button.onauxclick = event => { if (event.button === 1) open(event); };
+        button.onkeydown = event => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing &&
+              event.keyCode !== 229 && !event.repeat && !event.altKey && !event.shiftKey) open(event);
+        };
+      }
+      previous.delete(chat.id);
+      if (li === next) next = next.nextElementSibling;
+      else list.insertBefore(li, next);
+    }
+    for (const li of previous.values()) li.remove();
+  }
+  function sideTitle(chat, fallback = "Side conversation") {
+    return chat?.name?.trim() || promptPreviewLabel(chat?.preview?.trim() || "").split("\n", 1)[0] || fallback;
+  }
+  const recentSideTitles = new WeakMap(), sideChooserTitles = new WeakMap();
+  function sideLabels(chats, chooser = false) {
+    const cache = chooser ? sideChooserTitles : recentSideTitles;
+    let labels = cache.get(chats);
+    if (!labels) {
+      labels = new Map();
+      const names = new Set(), repeated = new Set(), tails = new Set(), shared = new Set();
+      for (const chat of chats) {
+        const title = sideTitle(chat, chooser ? "Side conversation" : "");
+        const key = title.toLocaleLowerCase(), tail = chat.id.slice(-8);
+        if (names.has(key)) repeated.add(key);
+        if (tails.has(tail)) shared.add(tail);
+        names.add(key);
+        tails.add(tail);
+        labels.set(chat.id, { title, key, tail });
+      }
+      for (const [id, label] of labels) {
+        if (!label.title || repeated.has(label.key))
+          label.identity = shared.has(label.tail) ? id : label.tail;
+      }
+      cache.set(chats, labels);
+    }
+    return labels;
+  }
+  function recentSideTitle(chat, siblings) {
+    const { title, identity } = sideLabels(siblings).get(chat.id);
+    return identity ? `${title || "Side chat"} · ${identity}` : title;
+  }
   const emptyOpeningCounts = { all: 0, working: 0, attention: 0, idle: 0, saved: 0 };
   let openingFilter = "all", openingFilterBar, adoptedFilter;
   function updateOpeningActivity(counts) {
@@ -571,6 +754,11 @@ const ccxBoot = (() => {
   function clearCatalog() {
     if (catalogPeer) hideCatalog();
     else openingCatalogRows?.clear();
+  }
+  function clearRecentSides() {
+    if (!earlySides.size && !earlySideRead) return;
+    clearOpeningSides();
+    if (catalogPeer) refreshCatalog?.();
   }
   function appendOpeningExcerpt(snippet, excerpt) {
     snippet.append(document.getElementById("opening-catalog-excerpt").content.cloneNode(true));
@@ -634,10 +822,7 @@ const ccxBoot = (() => {
           button.closest("[data-boot-rows]") !== list) return;
       event.preventDefault();
       if (document.hidden || !sameVisit() || (catalogPeer ?? pending)?.readyState !== WebSocket.OPEN) return;
-      const url = new URL(location.href);
-      url.search = new URLSearchParams({ thread: id, view: "session" });
-      url.hash = url.protocol === "http:" && initialToken ? new URLSearchParams({ token: initialToken }) : "";
-      window.open(url.href, "_blank", "noopener,noreferrer");
+      openCatalogTab(id);
     };
     button.onclick = event => {
       if (!button.isConnected || button.closest("[data-boot-rows]") !== list) return;
@@ -696,6 +881,7 @@ const ccxBoot = (() => {
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
+      const displayedSides = new Map();
       const counts = { ...emptyOpeningCounts };
       for (const [page, group] of [[pinnedRows, pins], [recentRows, recent]]) {
         for (const row of page ?? []) {
@@ -711,13 +897,24 @@ const ccxBoot = (() => {
           const bucket = ["approval", "input", "error"].includes(key) ? "attention" : key;
           counts.all++;
           if (Object.hasOwn(counts, bucket)) counts[bucket]++;
-          if (openingFilter !== "all" && openingFilter !== bucket) continue;
+          const siblings = earlySides.get(row.id);
+          const active = siblings?.filter(chat => chat.active);
+          counts.working += active?.length ?? 0;
+          const sideContext = openingFilter === "working" && bucket !== "working" && active?.length;
+          if (openingFilter !== "all" && openingFilter !== bucket && !sideContext) continue;
+          let chats = openingFilter === "working" ? active : siblings;
+          let rootMatch = !sideContext;
           if (match) {
             const preview = typeof row.preview === "string" ? promptPreviewLabel(row.preview) : "";
             const title = row.name || preview || row.agentNickname || "Untitled session";
-            if (![title, row.cwd, row.id, label, preview, row.model, row.modelProvider, row.gitInfo?.branch]
-              .some(text => typeof text === "string" && match.test(text))) continue;
+            const sideMatches = chats?.filter(chat => match.test(recentSideTitle(chat, siblings)));
+            const matchesRoot = [title, row.cwd, row.id, label, preview, row.model, row.modelProvider, row.gitInfo?.branch]
+              .some(text => typeof text === "string" && match.test(text));
+            if (!sideMatches?.length && !matchesRoot) continue;
+            rootMatch &&= matchesRoot;
+            if (sideMatches?.length) chats = sideMatches;
           }
+          if (chats?.length) displayedSides.set(row.id, { chats, rootMatch });
           group.push(row);
         }
       }
@@ -729,6 +926,7 @@ const ccxBoot = (() => {
       const hasPage = seen.size || (pinnedRows && recentRows);
       updateOpeningFilters(hasPage ? counts : {}, openingFilter);
       if (!hasPage) return;
+      readOpeningSides(seen);
       openingCatalogRows = new Map();
       let next = list.firstElementChild;
       const batch = !next && document.createDocumentFragment();
@@ -771,6 +969,9 @@ const ccxBoot = (() => {
           entry.classList.toggle("no-preview", !excerpt);
           const snippet = entry.querySelector(".snippet-line.user bdi");
           if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
+          const side = displayedSides.get(row.id);
+          entry.querySelector(".session-row").toggleAttribute("data-query-result", side?.rootMatch !== false);
+          paintOpeningSides(entry, row.id, side?.chats);
           place(row.id, entry);
         }
       }
@@ -831,7 +1032,7 @@ const ccxBoot = (() => {
       const list = document.getElementById("session-list");
       const field = document.getElementById("query");
       const fromQuery = event.target === field;
-      const fromRow = event.target.closest?.("#session-list[data-boot-rows] .session-row");
+      const fromRow = event.target.closest?.("#session-list[data-boot-rows] :is(.session-row, .catalog-side-chat)");
       if (!list?.hasAttribute("data-boot-rows") || (!fromQuery && !fromRow) || document.hidden ||
           !sameVisit() || pending.readyState !== WebSocket.OPEN) return;
       if (key === "Escape") {
@@ -853,7 +1054,8 @@ const ccxBoot = (() => {
       const query = field.value.trim();
       if (fromQuery && (query !== openingQuery || (key === "Enter" && !query))) return;
       function buttons() {
-        return [...list.querySelectorAll(".session-row:enabled:not([hidden] *, [inert] *)")];
+        const selector = fromQuery ? "[data-query-result]" : ":is(.session-row, .catalog-side-chat)";
+        return [...list.querySelectorAll(selector + ":enabled:not([hidden] *, [inert] *)")];
       }
       let rows = buttons();
       if (catalogFrame) {
@@ -869,7 +1071,7 @@ const ccxBoot = (() => {
       const step = key === "ArrowUp" ? -1 : 1;
       let target;
       if (fromQuery) {
-        target = id ? rows.find(row => row.dataset.threadId.toLowerCase() === id) : rows.at(step > 0 ? 0 : -1);
+        target = id ? rows.find(row => (row.dataset.threadId ?? row.dataset.sideId)?.toLowerCase() === id) : rows.at(step > 0 ? 0 : -1);
       } else {
         const index = rows.indexOf(fromRow);
         if (index < 0) return;
@@ -915,6 +1117,9 @@ const ccxBoot = (() => {
     }
     frameSize += data.length;
     frames.push(msg);
+    receiveOpeningSides(msg);
+    if (msg.method === "web/sideConversation/changed") invalidateOpeningSides(msg.params?.threadId);
+    if (sideLink && earlySideReads.length && handshake.catalogNotice(msg)) clearOpeningSides();
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
       if (handshake.applyCatalogStatus(msg)) {
@@ -922,6 +1127,7 @@ const ccxBoot = (() => {
         recheckCatalog = true;
       } else if (handshake.catalogNotice(msg)) {
         clearRowPress();
+        clearOpeningSides();
         if (typeof msg.method !== "string" || msg.method.startsWith("account/")) openingFilter = "all";
         hideCatalog();
         if (!direct) clearPreview();
@@ -963,6 +1169,7 @@ const ccxBoot = (() => {
           openSavedSession(combined, combined && msg.result.webInitialOpening === direct);
         } else if (ordinaryCatalog && msg.result?.webCatalogBoot === true) {
           boundedCatalog = msg.result.webBoundedCatalogPages === true;
+          earlySideLinks = msg.result.webSideLinkOpen === true;
           const pages = catalogPages();
           pendingCatalogPages = new Map(pages.map(q => [q.id, q]));
           catalog = [...pages, ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
@@ -1058,6 +1265,7 @@ const ccxBoot = (() => {
   function releaseOpeningPages() {
     openingStatuses = recentRows = pinnedRows = undefined;
     pinOrderComplete = false;
+    clearOpeningSides();
   }
   function discard({ keepRetryFocus = false } = {}) {
     const peer = pending;
@@ -1091,7 +1299,9 @@ const ccxBoot = (() => {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
+    get hasOpeningSides() { return earlySides.size > 0; },
     get openingQuery() { return openingQuery; },
+    sideTitle, sideLabels, recentSideTitle, paintSideBadge,
     get openingFilter() { return openingFilter; },
     onOpeningFilter(change) {
       adoptedFilter = change;
