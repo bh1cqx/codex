@@ -35,7 +35,12 @@ function fitsWebFrame(text, bodyBytes = 0) {
   return new TextEncoder().encodeInto(text, buffer).read === text.length;
 }
 
-export function promptUploadFits(threadId, file) {
+function binaryFileHeader(id, threadId, name) {
+  return JSON.stringify({ id, threadId, name }) + "\n";
+}
+
+export function promptUploadFits(threadId, file, binary = false) {
+  if (binary) return fitsWebFrame(binaryFileHeader(longestWebRequestId, threadId, file.name), file.size);
   const dataBytes = 4 * Math.ceil(file.size / 3);
   if (dataBytes >= MAX_WEB_FRAME_BYTES) return false;
   // The request ID can grow between selection and Send.
@@ -1918,6 +1923,7 @@ export function createAgentClient({
   let unavailableParent = null;
   let openingOrigin;
   let subscription = null;
+  let binaryPromptFiles = false;
   let savedOpeningSupported = false, bootOpening, bootResume, linkedLocation;
   let scopedDirect = directThreadId, directAccount = null;
   function checkingDirectSession(id) {
@@ -3218,6 +3224,15 @@ export function createAgentClient({
       }
       try {
         if (adoptId !== undefined) return;
+        if (method === promptUploadMethod && params.blob instanceof Blob) {
+          const header = new Blob([binaryFileHeader(id, params.threadId, params.name)]);
+          if (header.size > 4096) throw new Error("Choose a filename of up to 255 bytes.");
+          const frame = new Blob([header, params.blob]);
+          if (frame.size > MAX_WEB_FRAME_BYTES)
+            throw new Error(`“${params.name}” exceeds the 16 MiB upload limit. Choose a smaller file.`);
+          socket.send(frame);
+          return;
+        }
         const message = JSON.stringify({ id, method, params });
         if (
           (Array.isArray(params?.input) || method === "web/queue/edit" || method === promptUploadMethod) &&
@@ -13356,6 +13371,7 @@ export function createAgentClient({
         turnLocationSupported = initialized?.webTurnLocation === true;
         sideLinkOpenSupported = initialized?.webSideLinkOpen === true;
         sideResumeSupported = initialized?.webSideResume === true;
+        binaryPromptFiles = initialized?.webBinaryPromptFiles === true;
         queuePreviewSupported = initialized?.webQueuePreview === true;
         queueSupportsExpectedInput = false;
         queueRevisionEdits = queuePreviewSupported && initialized?.webQueueRevisionEdits === true;
@@ -13917,13 +13933,16 @@ export function createAgentClient({
           for (const [i, part] of entries) {
             if (uploadError) return;
             if (part?.type !== "file") continue;
-            const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
+            const params = { threadId, name: part.name };
+            if (binaryPromptFiles && part.blob instanceof Blob) params.blob = part.blob;
+            else {
+              const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
+              if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
+              params.dataBase64 = url.slice(PROMPT_FILE_URL.length);
+            }
             if (uploadError) return;
             checkDelivery();
-            if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
-            const { path } = await request(promptUploadMethod, {
-              threadId, name: part.name, dataBase64: url.slice(PROMPT_FILE_URL.length),
-            });
+            const { path } = await request(promptUploadMethod, params);
             checkDelivery();
             if (typeof path !== "string" || !absoluteHostPath.test(path))
               throw new Error(`CCX did not return a file path for “${part.name}”.`);
@@ -14012,6 +14031,7 @@ export function createAgentClient({
 
   return {
     state,
+    get binaryPromptFiles() { return binaryPromptFiles; },
     recheckRestart,
     forceDaemonRestart,
     sessionVisit,

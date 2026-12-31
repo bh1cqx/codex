@@ -1328,8 +1328,17 @@ async fn relay(
                     }
                 }
             }
-            message = browser.recv() => match message.transpose()? {
-                Some(BrowserMessage::Text(text)) => match client_message(&text, &mut tab, &state.cwd) {
+            message = browser.recv() => {
+                let request = match message.transpose()? {
+                    Some(BrowserMessage::Text(text)) => client_message(&text, &mut tab, &state.cwd),
+                    Some(BrowserMessage::Binary(frame)) => {
+                        tab.received_message = true;
+                        prompt_attachment::binary_request(frame, &tab).map(Some)
+                    }
+                    Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => continue,
+                    _ => break,
+                };
+                match request {
                     Ok(Some(BrowserRequest::PrepareReconnect(id, thread, round))) => {
                         if ballot.as_ref().is_some_and(|(current, _)| *current == round) && reconnect_request.is_none() {
                             reconnect_request = Some(id.clone());
@@ -1840,9 +1849,7 @@ async fn relay(
                     }
                     Ok(None) => (),
                     Err(error) => browser.send(BrowserMessage::text(error)).await?,
-                },
-                Some(BrowserMessage::Ping(_) | BrowserMessage::Pong(_)) => (),
-                _ => break,
+                }
             },
             update = async { file_preview.as_mut().expect("active file preview").next().await }, if file_preview.is_some() => {
                 if let Some(message) = update {
@@ -5334,7 +5341,8 @@ impl BrowserTab {
             }
             _ => (),
         }
-        if req.method == "thread/list" && self.requested_catalog_gzip && self.matching_daemon_build {
+        if req.method == "thread/list" && self.requested_catalog_gzip && self.matching_daemon_build
+        {
             req.method = "thread/list/compressed".into();
         }
         if let Some(projection) = saved_output::Projection::take(req, self.matching_daemon_build)? {
@@ -5789,6 +5797,7 @@ fn browser_daemon_envelope<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
+        result.insert("webBinaryPromptFiles".to_owned(), true.into());
         if tab.requested_drain && tab.supports_drain {
             result.insert("webDaemonDrain".to_owned(), true.into());
         } else {

@@ -7072,6 +7072,42 @@ test("uploads prompt files on the selected thread and delivers their paths", asy
   assert.equal(deliveries.length, 3);
 });
 
+test("sends document bytes in a Blob when the web server advertises binary uploads", async t => {
+  const accepted = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { webBinaryPromptFiles: true });
+    else if (q.method === "thread/resume") p.respond(q, {thread: row(sideParent), initialTurnsPage: page()});
+    else if (q.method === "turn/start") { accepted.push(q.params.input); p.respond(q, {}); }
+    else return;
+    return true;
+  });
+  await client.openThread(sideParent);
+  const bytes = Uint8Array.of(80, 75, 3, 4, 10, 0, 255);
+  const name = 'Résumé "集".docx';
+  const path = "/uploads/" + name;
+  const send = peer.send.bind(peer);
+  const uploads = [];
+  peer.send = frame => {
+    if (frame instanceof Blob) uploads.push(frame);
+    else send(frame);
+  };
+  const delivery = client.send("", [{type: "file", name, blob: new Blob([bytes])}]);
+  await until(() => uploads.length === 1);
+  const frame = Buffer.from(await uploads[0].arrayBuffer());
+  const end = frame.indexOf(10);
+  const header = JSON.parse(frame.subarray(0, end));
+  assert.deepEqual(header, {id: header.id, threadId: sideParent, name});
+  assert.match(header.id, /^web-\d+$/);
+  assert.deepEqual(frame.subarray(end + 1), Buffer.from(bytes));
+  peer.respond(header, {path});
+  await delivery;
+  assert.equal(accepted[0][0].text, "Attached file " + JSON.stringify(path));
+  const longest = {...header, id: "web-" + Number.MAX_SAFE_INTEGER};
+  const max = MAX_WEB_FRAME_BYTES - Buffer.byteLength(JSON.stringify(longest) + "\n");
+  assert(promptUploadFits(sideParent, { name, size: max }, true));
+  assert(!promptUploadFits(sideParent, { name, size: max + 1 }, true));
+});
+
 test("overlaps two file uploads, preserves order and stops a failed batch before retry", async t => {
   const uploads = [], turns = [];
   const {client, peer} = await fixture(t, (p, q) => {

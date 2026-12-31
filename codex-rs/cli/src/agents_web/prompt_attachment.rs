@@ -1,8 +1,12 @@
 //! Stores opaque prompt files on the daemon host.
 
+use super::BrowserRequest;
 use super::BrowserTab;
 use super::DaemonRpc;
 use super::catalog_membership;
+use super::rpc_error;
+use axum::body::Bytes;
+use codex_app_server_protocol::RequestId;
 use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde_json::Value;
@@ -11,6 +15,20 @@ use std::path::PathBuf;
 
 const SELECT: &str = "Open a session that can receive prompts before attaching a file.";
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+const MAX_BINARY_HEADER: usize = 4096;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BinaryHeader {
+    id: RequestId,
+    thread_id: ThreadId,
+    name: String,
+}
+
+enum FileData {
+    Base64(String),
+    Raw(Bytes),
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -23,7 +41,7 @@ struct Params {
 pub(super) struct Upload {
     pub(super) thread_id: ThreadId,
     name: String,
-    data_base64: String,
+    data: FileData,
     home: PathBuf,
     saved_queue: Option<(Option<String>, PathBuf)>,
 }
@@ -61,6 +79,15 @@ impl Upload {
             name,
             data_base64,
         } = serde_json::from_value(params.ok_or(invalid)?).map_err(|_| invalid)?;
+        Self::new(thread_id, name, FileData::Base64(data_base64), tab)
+    }
+
+    fn new(
+        thread_id: ThreadId,
+        name: String,
+        data: FileData,
+        tab: &BrowserTab,
+    ) -> Result<Self, &'static str> {
         if !selected(tab, thread_id) {
             return Err(SELECT);
         }
@@ -77,7 +104,7 @@ impl Upload {
         Ok(Self {
             thread_id,
             name,
-            data_base64,
+            data,
             home,
             saved_queue,
         })
@@ -97,18 +124,43 @@ impl Upload {
             .await?;
         }
         tokio::task::spawn_blocking(move || {
-            let bytes = codex_app_server::prompt_files::decode_upload(self.data_base64)
-                .map_err(anyhow::Error::msg)?;
+            let bytes = match self.data {
+                FileData::Base64(encoded) => codex_app_server::prompt_files::decode_upload(encoded)
+                    .map_err(anyhow::Error::msg)?
+                    .into(),
+                FileData::Raw(bytes) => bytes,
+            };
             codex_app_server::prompt_files::store(&self.home, self.thread_id, &self.name, &bytes)
         })
         .await?
     }
 }
 
+// A binary upload starts with one line of JSON followed by the original file bytes.
+pub(super) fn binary_request(frame: Bytes, tab: &BrowserTab) -> Result<BrowserRequest, String> {
+    let invalid = || rpc_error(None, -32600, "Invalid binary file header.");
+    let end = frame
+        .iter()
+        .take(MAX_BINARY_HEADER)
+        .position(|&b| b == b'\n')
+        .ok_or_else(invalid)?;
+    let header: BinaryHeader = serde_json::from_slice(&frame[..end]).map_err(|_| invalid())?;
+    if frame.len() > MAX_FRAME {
+        return Err(rpc_error(
+            Some(&header.id),
+            -32602,
+            "The file exceeds the 16 MiB upload limit.",
+        ));
+    }
+    let data = FileData::Raw(frame.slice(end + 1..));
+    let upload = Upload::new(header.thread_id, header.name, data, tab)
+        .map_err(|err| rpc_error(Some(&header.id), -32602, err))?;
+    Ok(BrowserRequest::PromptAttachment(header.id, upload))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents_web::BrowserRequest;
     use crate::agents_web::client_message;
     use crate::agents_web::forward_daemon;
     use base64::Engine;
@@ -312,6 +364,43 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn binary_upload_uses_the_selected_thread_and_preserves_original_bytes()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let thread = ThreadId::new();
+        let mut tab = BrowserTab {
+            home: Some(home.path().to_owned()),
+            ..Default::default()
+        };
+        let name = "Résumé.docx";
+        let mut frame = serde_json::to_vec(&json!({"id":"web-12","threadId":thread,"name":name}))?;
+        let bytes = b"PK\x03\x04\n\0\xff";
+        frame.push(b'\n');
+        frame.extend_from_slice(bytes);
+        let frame = Bytes::from(frame);
+        assert!(binary_request(frame.clone(), &tab).is_err());
+        open(&mut tab, metadata(thread));
+        let Ok(BrowserRequest::PromptAttachment(id, upload)) = binary_request(frame.clone(), &tab)
+        else {
+            panic!("expected a file upload");
+        };
+        assert_eq!(id, RequestId::String("web-12".to_owned()));
+        let path = upload.save(Path::new("unused")).await?;
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let legacy = request(&mut tab, thread, name, &STANDARD.encode(bytes)).unwrap();
+        assert_eq!(legacy.save(Path::new("unused")).await?, path);
+
+        let mut limit = frame.to_vec();
+        limit.resize(MAX_FRAME + 1, 0);
+        let limit = Bytes::from(limit);
+        assert!(binary_request(limit.slice(..MAX_FRAME), &tab).is_ok());
+        assert!(binary_request(limit, &tab).is_err());
+        assert!(binary_request(Bytes::from_static(b"{}\n"), &tab).is_err());
+        assert!(binary_request(Bytes::from(vec![0; MAX_BINARY_HEADER]), &tab).is_err());
         Ok(())
     }
 
