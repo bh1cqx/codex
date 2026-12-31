@@ -13,6 +13,20 @@ use std::path::PathBuf;
 impl Cli {
     pub const USAGE: &'static str =
         "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]";
+
+    pub(crate) fn apply_daemon(&mut self) -> anyhow::Result<()> {
+        if self.daemon {
+            anyhow::ensure!(
+                self.remote.is_none(),
+                "--daemon cannot be used with --remote"
+            );
+            self.remote = Some("unix://".into());
+            if self.command.is_none() && self.shared.cwd.is_none() {
+                self.shared.cwd = Some(std::env::current_dir()?);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -44,6 +58,11 @@ pub struct Cli {
 
     #[command(flatten)]
     pub conversation: crate::ConversationOptions,
+
+    /// Use the running local daemon so the Command Center can write to this session.
+    /// New sessions start in the current directory unless --cd is supplied.
+    #[arg(long, global = true, conflicts_with = "exec_remote")]
+    pub daemon: bool,
 
     /// Connect to an existing app server.
     /// Use --cd to start a new thread in a local directory over a Unix socket.

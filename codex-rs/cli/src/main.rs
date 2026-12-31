@@ -1384,6 +1384,10 @@ async fn dispatch_cli(
                 .await??;
         }
         Some(Subcommand::Exec(mut exec_cli)) => {
+            anyhow::ensure!(
+                !(exec_cli.daemon && interactive.no_daemon),
+                "--daemon cannot be used with --no-daemon"
+            );
             exec_cli.cloud.inherit(interactive.cloud);
             if exec_cli.cloud.enabled
                 && (interactive.approval_policy.is_some() || interactive.web_search)

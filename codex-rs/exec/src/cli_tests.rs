@@ -2,6 +2,35 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn daemon_exec_selects_the_local_socket_and_a_directory_for_new_sessions() {
+    for (args, shared, dir) in [
+        (vec!["hello"], false, None),
+        (
+            vec!["--daemon", "hello"],
+            true,
+            Some(std::env::current_dir().unwrap()),
+        ),
+        (
+            vec!["--daemon", "--cd", "checkout", "hello"],
+            true,
+            Some(PathBuf::from("checkout")),
+        ),
+        (vec!["resume", "session", "--daemon", "hello"], true, None),
+    ] {
+        let mut cli = Cli::try_parse_from(std::iter::once("codex-exec").chain(args)).unwrap();
+        cli.apply_daemon().unwrap();
+        assert_eq!(cli.remote.as_deref(), shared.then_some("unix://"));
+        assert_eq!(cli.shared.cwd, dir);
+    }
+    assert!(
+        Cli::try_parse_from(["codex-exec", "--remote", "unix://", "--daemon", "hello"]).is_err()
+    );
+    let mut cli = Cli::try_parse_from(["codex-exec", "--daemon", "hello"]).unwrap();
+    cli.remote = Some("unix://inherited.sock".into());
+    assert!(cli.apply_daemon().is_err());
+}
+
+#[test]
 fn cloud_exec_rejects_unsupported_options_before_starting_a_thread() {
     for args in [
         vec!["--cloud", "--ephemeral", "hello"],

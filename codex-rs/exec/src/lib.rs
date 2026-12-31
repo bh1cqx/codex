@@ -302,6 +302,7 @@ fn exec_stderr_env_filter() -> (EnvFilter, Option<mcp_log_filter::McpWorkerFilte
 }
 
 pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    cli.apply_daemon()?;
     cli.apply_launch_flags()?;
     cli.apply_conversation_options()?;
     let use_memories = cli.memory_preference()?;
@@ -328,6 +329,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         prompt_options: _,
         conversation,
         mut command,
+        daemon: _,
         remote: _,
         remote_auth_token_env: _,
         cloud,
