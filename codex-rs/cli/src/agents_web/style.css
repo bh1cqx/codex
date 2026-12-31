@@ -88,8 +88,12 @@
 #terminal-screens {
   --mono: var(--font-mono);
 }
-#conversation-title, #session-full-title, #inbox-owner, #side-main-name, .side-chat-title, #recent-side-chats button > bdi {
+#conversation-title, #session-full-title, #inbox-owner, #side-main-name, .side-chat-title,
+#recent-side-chats button > bdi, #child-agent-list a {
   font-family: var(--title-font-family, var(--session-font-family, inherit));
+}
+.agent-parent-context > bdi, .linked-result-labels > .finder-session-title {
+  font-family: var(--catalog-title-font);
 }
 #catalog-preview-title, #archive-preview-name, .finder-session-title, .menu-session-title,
 .catalog-side-chat > bdi, .inbox-session {
@@ -5827,6 +5831,10 @@ approval-command[data-wrap] code {
   white-space: nowrap;
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
+}
+.group-count.pill {
+  padding: 1px 6px;
+  font-size: inherit;
 }
 .group-toggle[data-group="pinned"] {
   color: var(--input);

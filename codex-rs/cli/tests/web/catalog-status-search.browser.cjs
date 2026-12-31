@@ -438,6 +438,7 @@ async function verifyScheduledClockReuse(browser) {
     id: "00000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
     name: "Report " + i, cwd: "/sample", status: idle, updatedAt: now / 1000 - i,
   }));
+  rows.at(-1).status = { type: "notLoaded" };
   const wakes = Object.fromEntries(rows.map((row, i) => [row.id, { atMs: now + (i + 1) * 60_000, unit: "daily" }]));
   try {
     await page.clock.setFixedTime(new Date(now));
@@ -470,8 +471,15 @@ async function verifyScheduledClockReuse(browser) {
         date.toLocaleString(undefined, { timeZoneName: "short" })];
     }, wakes[rows[0].id].atMs);
     const badge = page.locator(`.session-row[data-thread-id="${rows[0].id}"] .pill`);
-    assert.equal(await badge.textContent(), "Wakes at " + clock);
+    assert.equal(await badge.textContent(), "Idle · Wakes at " + clock);
+    assert.equal(await badge.getAttribute("aria-label"), await badge.textContent());
     assert.equal(await badge.getAttribute("title"), "Idle · daily · " + detail);
+    const saved = page.locator(`.session-row[data-thread-id="${rows.at(-1).id}"] .pill`);
+    assert.match(await saved.textContent(), /^Saved · Wakes at /);
+    assert.equal(await saved.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    await page.locator("#query").fill("Idle");
+    await badge.locator("mark").filter({ hasText: /^Idle$/ }).waitFor();
+    await saved.waitFor({ state: "hidden" });
   } finally { await page.close(); }
 }
 

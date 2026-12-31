@@ -878,9 +878,9 @@ function scheduledTimeFormats() {
   queueMicrotask(() => { checkedWakeFormats = undefined; });
   return wakeFormats;
 }
-function scheduledStatus(wake, today = new Date(Date.now()), format = scheduledTimeFormats()) {
+function scheduledStatus(wake, statusLabel, today = new Date(Date.now()), format = scheduledTimeFormats()) {
   const when = new Date(wake.atMs);
-  const label = `${wake.check ? "Checks" : "Wakes"} at ${format.clock.format(when)}`;
+  const label = `${statusLabel} · ${wake.check ? "Checks" : "Wakes"} at ${format.clock.format(when)}`;
   const date =
     when.toDateString() === today.toDateString()
       ? ""
@@ -895,7 +895,7 @@ function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
   if (label === responseWaitLabel) return `Working · ${label}`;
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
   if (!wake) return label;
-  const scheduled = scheduledStatus(wake);
+  const scheduled = scheduledStatus(wake, label);
   return scheduled.label + scheduled.date;
 }
 function pill(thread, previous, [key, label] = status(thread), match) {
@@ -917,12 +917,12 @@ function pill(thread, previous, [key, label] = status(thread), match) {
     node.scheduledWake = wake;
     node.classList.add("scheduled");
     node.refreshClock = (today, currentFormat = scheduledTimeFormats()) => {
-      const scheduled = scheduledStatus(wake, today, currentFormat);
+      const scheduled = scheduledStatus(wake, label, today, currentFormat);
       node.wakeFormat = currentFormat;
       node.textContent = scheduled.label;
       if (scheduled.date) node.append(el("span", "wake-date", scheduled.date));
       node.title = `${label} · ${wake.unit} · ${currentFormat.details.format(scheduled.when)}`;
-      node.setAttribute("aria-label", `${label}. ${node.textContent}`);
+      node.setAttribute("aria-label", node.textContent);
       markStatusMatch(node, match);
     };
     node.refreshClock(new Date(Date.now()), format);
@@ -6994,7 +6994,7 @@ function linkedSessionRow(query, link, title, detail, requested) {
   row.dataset.linkTarget = link.side || link.main;
   row.setAttribute("data-query-result", "");
   const labels = el("span", "linked-result-labels");
-  const name = el("strong", "", title);
+  const name = el("strong", link.review ? "" : "finder-session-title", title);
   const context = el("small", "", detail);
   for (const field of [name, context]) {
     field.dir = "auto";
@@ -8296,13 +8296,18 @@ function catalogEntries(
           toggle.dataset.group = key;
           if (directory || projectId || branch) toggle.title = label;
           const chevron = el("span", "group-chevron");
+          const count = el("span", "group-count");
+          if (key === "working" || key === "idle") {
+            count.classList.add("pill");
+            count.dataset.status = key;
+          }
           toggle.append(
             chevron,
             projectId || branch
               ? distinctGroupLabel(base, suffix, visibleId, branchTail)
               : el("span", "group-label", name),
             el("span", "group-waiting"),
-            el("span", "group-count"),
+            count,
           );
           if (swatch) {
             const marker = el("span", "session-color-swatch");
@@ -20602,7 +20607,7 @@ function openPreferences(initial) {
   const familyNames = {
     system: "System UI", inter: "Inter", verdana: "Verdana", georgia: "Georgia", palatino: "Palatino", mono: "Monospace",
   };
-  const familyDefaults = { general: "App default", title: "Automatic", code: "Default monospace" };
+  const familyDefaults = { general: "Inter or system UI", title: "Use view default", code: "Default monospace" };
   for (const role of FONT_FAMILY_ROLES) {
     const label = el("label", "", familyLabels[role]);
     const select = el("select");

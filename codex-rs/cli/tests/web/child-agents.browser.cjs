@@ -109,6 +109,10 @@ function setup() {
       peers.add(peer);
       calls.push([method, params]);
       const send = (result) => peer.send(JSON.stringify({ id, result }));
+      if (method === "web/preferences/get") {
+        send({ colorScheme: "system", palette: "github", fontFamilies: { title: "georgia", session: "verdana" } });
+        return true;
+      }
       if (method === "thread/list") {
         send({
           data:
@@ -202,6 +206,8 @@ async function verify(browser, fixed) {
     );
     await summary.click();
     assert.equal(await rows.count(), expected);
+    assert.match(await rows.first().locator("a").evaluate(el => getComputedStyle(el).fontFamily), /Georgia/);
+    assert.match(await status(alpha).evaluate(el => getComputedStyle(el).fontFamily), /Verdana/);
     assert.equal(await status(alpha).textContent(), "Running");
     assert.equal(await status(beta).textContent(), "Unknown");
     assert.equal(await status(gamma).textContent(), "Interrupted");

@@ -298,6 +298,12 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
           );
           await page.locator("#grouping").selectOption("status");
           await page.locator("h2 button.group-toggle").first().waitFor();
+          for (const state of ["working", "idle", "saved"]) {
+            const count = page.locator(`.group-toggle[data-group="${state}"] .group-count`);
+            const bg = await count.evaluate(el => getComputedStyle(el).backgroundColor);
+            const badge = page.locator(`.session-row .pill[data-status="${state}"]`).first();
+            assert.equal(bg, await badge.evaluate(el => getComputedStyle(el).backgroundColor));
+          }
           all.push(
             ...(await renderedContrast(
               page,
