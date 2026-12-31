@@ -2362,9 +2362,10 @@ async fn relay(
             }
             message = daemon.next() => match message.transpose()? {
                 Some(DaemonMessage::Text(text)) => {
+                    let envelope = serde_json::from_str::<DaemonEnvelope<'_>>(&text).ok();
                     if ballot.is_some() || approved.is_some() || reconnect_request.is_some() {
-                        if unrelated_restart_notification(&text, &tab) { continue; }
-                        let harmless = serde_json::from_str::<DaemonEnvelope<'_>>(&text).is_ok_and(|envelope| {
+                        if envelope.as_ref().is_some_and(|frame| unrelated_restart_notification(&text, frame, &tab)) { continue; }
+                        let harmless = envelope.as_ref().is_some_and(|envelope| {
                             if envelope.method.is_none() && envelope.id.is_some() {
                                 return reconnect_request.take_if(|id| Some(&*id) == envelope.id.as_ref()).is_some()
                                     || envelope.id.as_ref().is_some_and(|id| tab.catalog_refreshes.contains(id));
@@ -2375,7 +2376,8 @@ async fn relay(
                             retry_round = Some(round);
                         }
                     }
-                    if text.contains(session_directory::INTERNAL_ID_PREFIX)
+                    if envelope.as_ref().is_none_or(|frame| matches!(&frame.id,
+                        Some(RequestId::String(id)) if id.starts_with(session_directory::INTERNAL_ID_PREFIX)))
                         && let Ok(reply)=serde_json::from_str::<serde_json::Value>(&text)
                         && session_directory::accept_internal(&reply,&mut directory_reads) {continue;}
                     let mut cancelled_view = None;
@@ -2386,7 +2388,8 @@ async fn relay(
                         let service = Arc::clone(&state);
                         durable_answers.spawn(async move { async_replies::verify_recorded(&service.socket, thread, &turn, &item, claim).await });
                     }
-                    if text.contains("thread/reverted") || text.contains("thread/deleted") || text.contains("account/updated") {
+                    if envelope.as_ref().is_none_or(|frame| matches!(frame.method,
+                        Some("thread/reverted" | "thread/deleted" | "account/updated"))) {
                         if let Ok(note) = serde_json::from_str::<serde_json::Value>(&text) {
                             match note["method"].as_str() {
                                 Some("account/updated") if !workspace_routing_ready(&note["params"]) => {
@@ -2431,7 +2434,7 @@ async fn relay(
                     let projects_before = tab.catalog_projects_generation;
                     if let Some(response) = tab.terminal_response(&text).or_else(|| tab.goal_response(&text)) {
                         browser.send(BrowserMessage::text(response)).await?;
-                    } else if let Some(message) = browser_daemon_message(&text, &mut tab, true) {
+                    } else if let Some(message) = envelope.and_then(|frame| browser_daemon_envelope(&text, &mut tab, true, frame)) {
                         let bytes = match message {
                             Cow::Borrowed(_) => axum::body::Bytes::from(text),
                             Cow::Owned(projected) => axum::body::Bytes::from(projected),
@@ -5675,10 +5678,11 @@ fn workspace_routing_ready(params: &serde_json::Value) -> bool {
 }
 
 // Only well-formed notifications with no relay work may leave a restart round untouched.
-fn unrelated_restart_notification(text: &str, tab: &BrowserTab) -> bool {
-    let Ok(envelope) = serde_json::from_str::<DaemonEnvelope<'_>>(text) else {
-        return false;
-    };
+fn unrelated_restart_notification(
+    text: &str,
+    envelope: &DaemonEnvelope<'_>,
+    tab: &BrowserTab,
+) -> bool {
     if envelope.id.is_some() {
         return false;
     }
@@ -5729,7 +5733,15 @@ fn browser_daemon_message<'a>(
     tab: &mut BrowserTab,
     main_connection: bool,
 ) -> Option<Cow<'a, str>> {
-    let envelope: DaemonEnvelope<'_> = serde_json::from_str(text).ok()?;
+    browser_daemon_envelope(text, tab, main_connection, serde_json::from_str(text).ok()?)
+}
+
+fn browser_daemon_envelope<'a>(
+    text: &'a str,
+    tab: &mut BrowserTab,
+    main_connection: bool,
+    envelope: DaemonEnvelope<'_>,
+) -> Option<Cow<'a, str>> {
     if matches!(
         envelope.method,
         Some(

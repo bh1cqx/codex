@@ -1673,6 +1673,7 @@ async fn upgrade_checks_host_origin_and_capability_before_contacting_the_daemon(
 #[cfg(unix)]
 #[tokio::test]
 async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()> {
+    let reply = r#"{"id":3,"result":{"data":[{"preview":"account/updated in web-session-directory:"}]}}"#;
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("test.sock");
     let source = tokio::net::UnixListener::bind(&path)?;
@@ -1689,8 +1690,9 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
         let request: Value = serde_json::from_str(&text)?;
         assert_eq!(request["method"], "thread/list");
         daemon
-            .send(DaemonMessage::text(r#"{"id":3,"result":{"data":[]}}"#))
+            .send(DaemonMessage::text(r#"{"id":"web-session-directory:closed","result":{}}"#))
             .await?;
+        daemon.send(DaemonMessage::text(reply)).await?;
         anyhow::Ok(())
     });
     let (mut tab, upgrade) = connect_async(request(
@@ -1709,10 +1711,7 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
         .await?
         .context("bridge closed")??
         .into_text()?;
-    assert_eq!(
-        serde_json::from_str::<Value>(&response)?,
-        json!({"id":3,"result":{"data":[]}})
-    );
+    assert_eq!(response.as_str(), reply);
     fake.await??;
     Ok(())
 }
