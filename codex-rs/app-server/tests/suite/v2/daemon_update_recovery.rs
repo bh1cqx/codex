@@ -1044,7 +1044,7 @@ async fn a_queued_thread_recovers_while_another_loads_configuration() -> Result<
     let second = TempDir::new()?;
     let (release, gate) = oneshot::channel();
     let (mock, _) = start_streaming_sse_server(vec![
-        partial_reply(gate, "Original reply"),
+        partial_reply(gate, "Original reply", /*total_tokens*/ 0),
         vec![stream_chunk(None, "Independent reply")?],
         vec![stream_chunk(None, "Slower reply")?],
     ])
@@ -1832,7 +1832,7 @@ async fn managed_restart_interrupts_a_v1_wait_without_claiming_a_child_result() 
     Ok(())
 }
 
-#[test_case::test_case(false; "final answer")]
+#[test_case::test_case(false; "final answer skips a post-turn summary")]
 #[test_case::test_case(true; "user cancellation")]
 #[tokio::test]
 async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
@@ -1840,8 +1840,17 @@ async fn terminal_outcome_during_drain_supersedes_the_saved_continuation(
 ) -> Result<()> {
     let home = TempDir::new()?;
     let (release, gate) = oneshot::channel();
-    let (mock, _) = start_streaming_sse_server(vec![partial_reply(gate, "Work complete")]).await;
+    let (mock, _) =
+        start_streaming_sse_server(vec![partial_reply(gate, "Work complete", 60_000)]).await;
     create_config_toml(home.path(), mock.uri(), "never")?;
+    let config = home.path().join("config.toml");
+    let base = std::fs::read_to_string(&config)?;
+    std::fs::write(
+        config,
+        format!(
+            "model_context_window = 100_000\nmodel_post_turn_compact_threshold_percent = 50\n{base}"
+        ),
+    )?;
     let socket = home.path().join("control/server.sock");
     let mut first = spawn_server(home.path(), &socket)?;
     let mut client = connect_default_daemon_client(&socket).await?;
@@ -2238,7 +2247,7 @@ async fn managed_drain_waits_for_the_tool_then_continues_before_queued_input(
         "yield_time_ms": 10_000
     });
     let (mock, _completions) = start_streaming_sse_server(vec![
-        partial_reply(guard_gate, "Guard completed"),
+        partial_reply(guard_gate, "Guard completed", /*total_tokens*/ 0),
         vec![
             StreamingSseChunk {
                 gate: None,
@@ -2831,7 +2840,11 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
     Ok(())
 }
 
-fn partial_reply(gate: oneshot::Receiver<()>, text: &str) -> Vec<StreamingSseChunk> {
+fn partial_reply(
+    gate: oneshot::Receiver<()>,
+    text: &str,
+    total_tokens: i64,
+) -> Vec<StreamingSseChunk> {
     use core_test_support::responses;
     vec![
         StreamingSseChunk {
@@ -2846,7 +2859,7 @@ fn partial_reply(gate: oneshot::Receiver<()>, text: &str) -> Vec<StreamingSseChu
             gate: Some(gate),
             body: responses::sse(vec![
                 responses::ev_assistant_message("reply", text),
-                responses::ev_completed("in-progress"),
+                responses::ev_completed_with_tokens("in-progress", total_tokens),
             ]),
         },
     ]

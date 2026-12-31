@@ -1123,6 +1123,11 @@ pub(crate) async fn run_turn(
                         && config.model_post_turn_compact_threshold_percent > 0
                         && !sess.has_input_for_sampling(&turn_context).await?
                         && !cancellation_token.is_cancelled()
+                        && !sess
+                            .services
+                            .local_agent_runtime
+                            .daemon_drain
+                            .is_cancelled()
                     {
                         let token_status = super::context_window::context_window_token_status(
                             sess.as_ref(),

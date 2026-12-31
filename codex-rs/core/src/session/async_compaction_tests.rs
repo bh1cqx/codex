@@ -15,10 +15,11 @@ use codex_protocol::protocol::TokenUsage;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
 
-#[test_case::test_case(CompactionTrigger::Auto; "optional ready adoption")]
-#[test_case::test_case(CompactionTrigger::Manual; "manual ready reuse")]
+#[test_case::test_case(Some(CompactionTrigger::Auto); "optional ready adoption")]
+#[test_case::test_case(Some(CompactionTrigger::Manual); "manual ready reuse")]
+#[test_case::test_case(None; "managed restart skips a new launch")]
 #[tokio::test]
-async fn cancelled_turn_skips_launch_but_preserves_existing_work(trigger: CompactionTrigger) {
+async fn stopping_work_skips_speculative_launch(reuse: Option<CompactionTrigger>) {
     let phase = CompactionPhase::MidTurn;
     let server = responses::start_mock_server().await;
     let mut provider =
@@ -119,15 +120,19 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(trigger: Compac
     let status = super::super::context_window::context_window_token_status(&sess, &turn).await;
     assert!(!status.token_limit_reached);
     let world_state = Arc::new(WorldState::default());
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
+    let launch_token = CancellationToken::new();
+    if reuse.is_some() {
+        launch_token.cancel();
+    } else {
+        sess.services.local_agent_runtime.daemon_drain.cancel();
+    }
     let auth = sess.services.model_client.auth_owner();
     maybe_start(
         &sess,
         &step,
         &world_state,
         phase,
-        &cancelled,
+        &launch_token,
         &status,
         (Some("routing".to_string()), auth.clone()),
     )
@@ -141,6 +146,9 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(trigger: Compac
             .is_none()
     );
     assert_eq!(request.requests().len(), 0);
+    let Some(trigger) = reuse else {
+        return;
+    };
 
     // The same eligible work can launch on a live turn, then outlive its cancellation.
     maybe_start(
