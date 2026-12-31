@@ -147,7 +147,10 @@ async fn matching_turn_ids(
 ) -> Result<Vec<String>> {
     let mut selected = Vec::new();
     let mut seen = HashSet::new();
-    let maximum = limit.unwrap_or(usize::MAX);
+    let mut maximum = limit.unwrap_or(usize::MAX);
+    if filter.turn_id.is_some() {
+        maximum = maximum.min(1);
+    }
     if maximum == 0 {
         return Ok(selected);
     }
@@ -157,7 +160,7 @@ async fn matching_turn_ids(
         search_term,
         filter,
         direction,
-        usize::MAX,
+        SearchLimit::DistinctTurns(maximum),
         thread.history_mode,
         |hit| {
             if !seen.contains(&hit.turn_id) {
@@ -476,16 +479,31 @@ async fn occurrence_page(
     server.request_handle().request_typed(request).await
 }
 
+enum SearchLimit {
+    Occurrences(usize),
+    DistinctTurns(usize),
+}
+
+impl From<usize> for SearchLimit {
+    fn from(limit: usize) -> Self {
+        Self::Occurrences(limit)
+    }
+}
+
 async fn stream_pages(
     server: &mut AppServerSession,
     thread_id: &str,
     search_term: &str,
     filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
-    maximum: usize,
+    limit: impl Into<SearchLimit>,
     mode: ThreadHistoryMode,
     mut visit: impl FnMut(ThreadSearchOccurrence) -> io::Result<ControlFlow<()>>,
 ) -> Result<usize> {
+    let (maximum, first_page_limit) = match limit.into() {
+        SearchLimit::Occurrences(n) => (n, n),
+        SearchLimit::DistinctTurns(n) => (usize::MAX, n),
+    };
     let mut remaining = maximum;
     let mut request_filter = filter;
     let mut requested_options_confirmed = None;
@@ -499,7 +517,7 @@ async fn stream_pages(
         let limit = if filter_locally {
             OCCURRENCE_PAGE_LIMIT
         } else if cursor.is_none() {
-            remaining.min(OCCURRENCE_PAGE_LIMIT as usize) as u32
+            first_page_limit.min(OCCURRENCE_PAGE_LIMIT as usize) as u32
         } else {
             remaining.min(OCCURRENCE_CONTINUATION_LIMIT as usize) as u32
         };

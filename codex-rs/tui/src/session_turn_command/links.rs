@@ -11,6 +11,7 @@ use super::read_turn_headers;
 use super::read_turn_ids;
 use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
+use crate::named_session_lookup::saved_side_of;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::compact_method_unavailable;
 use codex_app_server_protocol::ClientRequest;
@@ -67,6 +68,10 @@ pub(crate) async fn checked_link_owner(
     let (main, side) = if let Some(parent) = &thread.attached_to_thread_id {
         let main = ThreadId::from_string(parent).wrap_err("Invalid side-chat parent ID.")?;
         ensure!(main != owner, "The saved side chat is its own parent.");
+        ensure!(
+            saved_side_of(thread, parent),
+            "The app server did not identify this attached thread as a saved side chat."
+        );
         (main, Some(owner))
     } else {
         ensure!(

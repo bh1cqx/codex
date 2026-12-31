@@ -72,8 +72,11 @@ async fn turn_links_limit_distinct_turns_and_keep_the_newest_match_order() -> Re
                     continue;
                 }
                 reads += 1;
+                if !fallback && params.cursor.is_none() {
+                    assert_eq!(params.limit, Some(2));
+                }
                 let (ids, cursor): (&[&str], _) = if reverse {
-                    (&["a", "a", "c"], Some("unused"))
+                    (&["a", "c"], Some("unused"))
                 } else if params.cursor.is_none() {
                     (&["a", "a"], Some("more"))
                 } else {
