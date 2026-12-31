@@ -124,6 +124,7 @@ fn recorded_error(status: &TurnStatus, error: Option<SavedTurnError>) -> Option<
 
 #[derive(Clone, Copy, Default)]
 pub struct SavedTurnFilter<'a> {
+    pub turn_id: Option<&'a str>,
     pub statuses: &'a [TurnStatus],
     pub started: HistoryTimeRange,
     pub min_duration_ms: Option<i64>,
@@ -207,8 +208,8 @@ pub async fn visit_saved_turns(
     .await
 }
 
-pub async fn visit_filtered_saved_turns(
-    target: &str,
+pub async fn visit_filtered_saved_turns<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -222,8 +223,8 @@ pub async fn visit_filtered_saved_turns(
 }
 
 /// Include the recorded error on failed and interrupted attempts.
-pub async fn visit_saved_turns_with_errors(
-    target: &str,
+pub async fn visit_saved_turns_with_errors<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -294,8 +295,8 @@ async fn native_counts(
     Ok(Some((total, counts)))
 }
 
-pub async fn count_filtered_saved_turns(
-    target: &str,
+pub async fn count_filtered_saved_turns<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -305,8 +306,9 @@ pub async fn count_filtered_saved_turns(
         return Ok(0);
     }
     let (mut server, thread) = open_saved_turns(target, options).await?;
-    if let Some((total, _)) =
-        native_counts(&mut server, &thread.id, direction, filter, limit).await?
+    if filter.turn_id.is_none()
+        && let Some((total, _)) =
+            native_counts(&mut server, &thread.id, direction, filter, limit).await?
     {
         return Ok(total);
     }
@@ -322,8 +324,8 @@ pub async fn count_filtered_saved_turns(
     .await
 }
 
-pub async fn count_saved_turns_by_status(
-    target: &str,
+pub async fn count_saved_turns_by_status<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -333,8 +335,9 @@ pub async fn count_saved_turns_by_status(
         return Ok(count_rows(ThreadTurnsCountByStatusResponse::default()));
     }
     let (mut server, thread) = open_saved_turns(target, options).await?;
-    if let Some((_, rows)) =
-        native_counts(&mut server, &thread.id, direction, filter, limit).await?
+    if filter.turn_id.is_none()
+        && let Some((_, rows)) =
+            native_counts(&mut server, &thread.id, direction, filter, limit).await?
     {
         return Ok(rows);
     }
@@ -371,8 +374,8 @@ async fn confirm_paged_count<T: PartialEq>(
     Ok(count)
 }
 
-pub async fn visit_filtered_saved_turn_ids(
-    target: &str,
+pub async fn visit_filtered_saved_turn_ids<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -396,19 +399,20 @@ async fn read_turn_ids(
     mut visit: impl FnMut(&str) -> io::Result<ControlFlow<()>>,
 ) -> Result<TurnPageRevision> {
     let id = ThreadId::from_string(&thread.id).wrap_err("invalid saved session ID")?;
-    if let Some(revision) = read_id_pages(
-        server,
-        id,
-        direction,
-        match thread.history_mode {
-            ThreadHistoryMode::Paginated => TurnIdMode::Paginated,
-            ThreadHistoryMode::Legacy => TurnIdMode::LegacyAttempts,
-        },
-        filter,
-        limit,
-        &mut visit,
-    )
-    .await?
+    if filter.turn_id.is_none()
+        && let Some(revision) = read_id_pages(
+            server,
+            id,
+            direction,
+            match thread.history_mode {
+                ThreadHistoryMode::Paginated => TurnIdMode::Paginated,
+                ThreadHistoryMode::Legacy => TurnIdMode::LegacyAttempts,
+            },
+            filter,
+            limit,
+            &mut visit,
+        )
+        .await?
     {
         return Ok(revision);
     }
@@ -523,8 +527,8 @@ async fn read_id_pages(
     Ok(Some(revision))
 }
 
-async fn visit_turn_headers<E: HeaderError>(
-    target: &str,
+async fn visit_turn_headers<'a, E: HeaderError>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -540,6 +544,26 @@ async fn visit_turn_headers<E: HeaderError>(
 }
 
 async fn read_turn_headers<E: HeaderError>(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    direction: SortDirection,
+    filter: SavedTurnFilter<'_>,
+    limit: Option<usize>,
+    mut visit: impl FnMut(SavedTurnRow, Option<E>) -> io::Result<ControlFlow<()>>,
+) -> Result<TurnPageRevision> {
+    if let Some(turn) = filter.turn_id {
+        if limit != Some(0) {
+            let (row, error) = read_selected_header::<E>(server, thread, turn).await?;
+            if filter.matches(&row.status, row.started_at, row.duration_ms) {
+                let _ = visit(row, error)?;
+            }
+        }
+        return Ok(TurnPageRevision::default());
+    }
+    read_all_turn_headers::<E>(server, thread, direction, filter, limit, visit).await
+}
+
+async fn read_all_turn_headers<E: HeaderError>(
     server: &mut AppServerSession,
     thread: &Thread,
     direction: SortDirection,
@@ -586,6 +610,71 @@ async fn read_turn_headers<E: HeaderError>(
         }
     }
     Ok(TurnPageRevision::default())
+}
+
+async fn read_selected_header<E: HeaderError>(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    target: &str,
+) -> Result<(SavedTurnRow, Option<E>)> {
+    let id = ThreadId::from_string(&thread.id)?;
+    if same_history_build(server) {
+        match crate::session_export_command::locate_turn(server, id, target).await {
+            Ok(Some(cursor)) => {
+                ensure!(!cursor.is_empty(), "Invalid saved history cursor.");
+                let errors = if E::OMIT_ERRORS {
+                    TurnErrorProjection::Omit
+                } else {
+                    TurnErrorProjection::All
+                };
+                let page = server
+                    .read_saved_turn_page::<TurnHeader<E>>(
+                        id,
+                        Some(cursor.clone()),
+                        1,
+                        SortDirection::Desc.into(),
+                        thread.history_mode,
+                        errors,
+                    )
+                    .await?;
+                let [row] = <[_; 1]>::try_from(page.data)
+                    .map_err(|_| color_eyre::eyre::eyre!("The linked turn changed. Try again."))?;
+                ensure!(
+                    row.id == target && page.backwards_cursor.as_deref() == Some(&cursor),
+                    "The linked turn changed. Try again."
+                );
+                return Ok(row.into_parts());
+            }
+            Ok(None) => return Err(color_eyre::eyre::eyre!("No saved turn matches that ID.")),
+            Err(error) if compact_method_unavailable(&error) => {}
+            Err(error) => return Err(error).wrap_err("Could not locate the saved turn."),
+        }
+    }
+    let mut selected = None;
+    read_all_turn_headers::<E>(
+        server,
+        thread,
+        SortDirection::Desc,
+        SavedTurnFilter::default(),
+        None,
+        |row, error| {
+            if row.id == target {
+                if selected.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "The saved turn ID is ambiguous.",
+                    ));
+                }
+                selected = Some((row, error));
+                if thread.history_mode == ThreadHistoryMode::Paginated {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    selected.ok_or_else(|| color_eyre::eyre::eyre!("No saved turn matches that ID."))
 }
 
 async fn read_legacy_headers<E: DeserializeOwned>(

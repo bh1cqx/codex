@@ -1855,12 +1855,8 @@ async fn dispatch_cli(
             worktree_cmd::run(cmd.target, cmd.json, options).await?;
         }
         Some(Subcommand::Turns(cmd)) => {
-            let options = session_options(
-                cmd.session.remote,
-                cmd.session.config_overrides,
-                interactive,
-            )?;
-            turns_cmd::run(&cmd.session.target, cmd.list, options).await?;
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            turns_cmd::run(cmd.target, cmd.list, options).await?;
         }
         Some(Subcommand::Find(cmd)) => {
             let options = session_options(

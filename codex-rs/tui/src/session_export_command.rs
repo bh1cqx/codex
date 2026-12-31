@@ -16,6 +16,7 @@ use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_list_command::compact_method_unavailable;
+use crate::session_turn_command::SavedTurnFilter;
 use crate::session_turn_command::TurnPagePrefix;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -118,7 +119,7 @@ pub async fn export_linked_session(
     let owner = SavedSessionTarget::Linked { main, side }
         .read(&mut server, &home)
         .await?;
-    export_read_session(&mut server, &owner, selection).await
+    export_read_session(&mut server, &owner, selection, SavedTurnFilter::default()).await
 }
 
 pub(super) async fn export_session(
@@ -128,13 +129,14 @@ pub(super) async fn export_session(
     selection: SavedTranscriptSelection<'_>,
 ) -> Result<String> {
     let metadata = read_saved_session(app_server, codex_home, target).await?;
-    export_read_session(app_server, &metadata, selection).await
+    export_read_session(app_server, &metadata, selection, SavedTurnFilter::default()).await
 }
 
 async fn export_read_session(
     app_server: &mut AppServerSession,
     metadata: &Thread,
     selection: SavedTranscriptSelection<'_>,
+    filter: SavedTurnFilter<'_>,
 ) -> Result<String> {
     let id = ThreadId::from_string(&metadata.id).wrap_err("invalid saved session ID")?;
     let turns = saved_turns(app_server, id, metadata, selection).await?;
@@ -145,6 +147,13 @@ async fn export_read_session(
         "The server returned incomplete saved turn contents."
     );
     let range = selection.range(&turns).map_err(|message| eyre!(message))?;
+    if filter.turn_id.is_some() {
+        let turn = &turns[range.start];
+        ensure!(
+            filter.matches(&turn.status, turn.started_at, turn.duration_ms),
+            "No saved turn matches number 1."
+        );
+    }
     let show_raw = show_raw_reasoning(app_server, metadata, &turns[range.clone()]).await?;
     render_saved_transcript_range(id, metadata.cwd.as_path(), turns, show_raw, range)
         .map_err(|message| eyre!(message))
@@ -264,18 +273,7 @@ async fn paged_turns(
         {
             Ok(Some(cursor.clone()))
         } else {
-            let request = ClientRequest::ThreadTurnsLocate {
-                request_id: app_server.next_request_id(),
-                params: ThreadTurnsLocateParams {
-                    thread_id: id.to_string(),
-                    turn_id: target.to_owned(),
-                },
-            };
-            app_server
-                .request_handle()
-                .request_typed::<ThreadTurnsLocateResponse>(request)
-                .await
-                .map(|location| location.turn_cursor)
+            locate_turn(app_server, id, target).await
         };
         match location {
             Ok(cursor) => {
@@ -389,6 +387,25 @@ async fn paged_turns(
     );
     turns.reverse();
     Ok(turns)
+}
+
+pub(super) async fn locate_turn(
+    app_server: &mut AppServerSession,
+    id: ThreadId,
+    target: &str,
+) -> std::result::Result<Option<String>, TypedRequestError> {
+    let request = ClientRequest::ThreadTurnsLocate {
+        request_id: app_server.next_request_id(),
+        params: ThreadTurnsLocateParams {
+            thread_id: id.to_string(),
+            turn_id: target.to_owned(),
+        },
+    };
+    app_server
+        .request_handle()
+        .request_typed::<ThreadTurnsLocateResponse>(request)
+        .await
+        .map(|location| location.turn_cursor)
 }
 
 async fn turn_at_cursor(

@@ -6,32 +6,17 @@ use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::agents_web::resolve_current_worktree;
 use crate::history_output::finish_output;
-use crate::session_link;
-use crate::sessions_cmd::current_session_id;
+use crate::session_link::SessionLinkTarget;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::write_json_line;
-use anyhow::Context;
 use clap::Args;
-use codex_tui::SavedSessionTarget;
 use codex_tui::SessionArchiveCommandOptions;
-
-#[derive(Debug, Args)]
-#[group(required = current_session_id().is_none(), multiple = false)]
-pub(super) struct WorktreeTarget {
-    /// Session UUID or exact name. Defaults to the current session inside a session shell.
-    #[arg(value_name = "SESSION")]
-    session: Option<String>,
-
-    /// Locate the current checkout of the session or saved side chat in a copied CCX link.
-    #[arg(long, value_name = "URL")]
-    from_link: Option<String>,
-}
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
 pub(super) struct WorktreeCommand {
     #[command(flatten)]
-    pub(super) target: WorktreeTarget,
+    pub(super) target: SessionLinkTarget,
     #[command(flatten)]
     pub(super) remote: InteractiveRemoteOptions,
     #[command(flatten)]
@@ -43,24 +28,11 @@ pub(super) struct WorktreeCommand {
 }
 
 pub(super) async fn run(
-    target: WorktreeTarget,
+    mut target: SessionLinkTarget,
     json: bool,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let session = target.session.or_else(current_session_id);
-    let target = if let Some(url) = target.from_link {
-        let link = session_link::from_url(&url)?;
-        SavedSessionTarget::Linked {
-            main: link.main,
-            side: link.side,
-        }
-    } else {
-        SavedSessionTarget::NameOrId(
-            session
-                .as_deref()
-                .context("A session or --from-link is required.")?,
-        )
-    };
+    let (target, _) = target.resolve()?;
     let (cwd, command) = codex_tui::session_worktree_directories(target, options)
         .await
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;

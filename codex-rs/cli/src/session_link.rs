@@ -1,8 +1,46 @@
 use std::num::NonZeroUsize;
 
+use crate::sessions_cmd::current_session_id;
+use clap::Args;
 use codex_protocol::ThreadId;
+use codex_tui::SavedSessionTarget;
 use codex_tui::SavedTranscriptSelection;
 use url::Url;
+
+#[derive(Debug, Args)]
+#[group(required = current_session_id().is_none(), multiple = false)]
+pub(super) struct SessionLinkTarget {
+    /// Session UUID or exact name. Defaults to the current session inside a session shell.
+    #[arg(value_name = "SESSION")]
+    pub(super) session: Option<String>,
+
+    /// Use a copied CCX session, saved side-chat or turn link on the selected daemon.
+    #[arg(long, value_name = "URL")]
+    pub(super) from_link: Option<String>,
+}
+
+impl SessionLinkTarget {
+    pub(super) fn resolve(&mut self) -> anyhow::Result<(SavedSessionTarget<'_>, Option<String>)> {
+        if let Some(url) = &self.from_link {
+            let link = from_url(url)?;
+            return Ok((
+                SavedSessionTarget::Linked {
+                    main: link.main,
+                    side: link.side,
+                },
+                link.turn,
+            ));
+        }
+        if self.session.is_none() {
+            self.session = current_session_id();
+        }
+        let session = self
+            .session
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("A session or --from-link is required."))?;
+        Ok((SavedSessionTarget::NameOrId(session), None))
+    }
+}
 
 pub(super) struct SessionLink {
     pub(super) main: ThreadId,

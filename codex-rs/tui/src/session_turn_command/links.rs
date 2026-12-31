@@ -11,6 +11,7 @@ use super::read_turn_headers;
 use super::read_turn_ids;
 use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::saved_side_of;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::compact_method_unavailable;
@@ -31,8 +32,8 @@ use serde::de::IgnoredAny;
 pub(super) const REPEATED_TURN_ID: &str = "A matching turn ID belongs to multiple attempts. Use ccx turns --export N to select an attempt by position.";
 
 /// Visit matching turn IDs with their main session and optional saved side chat.
-pub async fn visit_filtered_saved_turn_targets(
-    target: &str,
+pub async fn visit_filtered_saved_turn_targets<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     limit: Option<usize>,
@@ -44,7 +45,7 @@ pub async fn visit_filtered_saved_turn_targets(
     }
     let (mut server, thread) = open_saved_turns(target, options).await?;
     let (main, side) = checked_link_owner(&mut server, &thread).await?;
-    if thread.history_mode == ThreadHistoryMode::Legacy {
+    if thread.history_mode == ThreadHistoryMode::Legacy && filter.turn_id.is_none() {
         let selected = read_legacy_link_ids(&mut server, &thread, direction, filter, limit).await?;
         for id in selected {
             if visit(main, side, &id)?.is_break() {

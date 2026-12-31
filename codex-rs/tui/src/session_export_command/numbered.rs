@@ -10,7 +10,7 @@ use crate::app::transcript_export::render_saved_transcript_range;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::TurnPageQuery;
 use crate::app_server_session::is_method_not_found;
-use crate::named_session_lookup::read_saved_session;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
@@ -61,8 +61,8 @@ pub async fn export_saved_turn_number(
     .await
 }
 
-pub async fn export_filtered_saved_turn_number(
-    target: &str,
+pub async fn export_filtered_saved_turn_number<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     direction: SortDirection,
     filter: SavedTurnFilter<'_>,
     ordinal: NonZeroUsize,
@@ -75,7 +75,20 @@ pub async fn export_filtered_saved_turn_number(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::Export)
             .await?;
-    let thread = read_saved_session(&mut server, home.as_path(), target).await?;
+    let thread = target.into().read(&mut server, home.as_path()).await?;
+    if let Some(target) = filter.turn_id {
+        ensure!(
+            ordinal.get() == 1,
+            "No saved turn matches number {ordinal}."
+        );
+        return super::export_read_session(
+            &mut server,
+            &thread,
+            crate::SavedTranscriptSelection::Turn(target),
+            filter,
+        )
+        .await;
+    }
     let same_build = same_history_build(&server);
     export_numbered(&mut server, &thread, direction, filter, ordinal, same_build).await
 }
@@ -630,6 +643,7 @@ mod tests {
                 &thread,
                 direction,
                 SavedTurnFilter {
+                    turn_id: None,
                     statuses: &[TurnStatus::Completed],
                     started: crate::HistoryTimeRange {
                         since: Some(1),

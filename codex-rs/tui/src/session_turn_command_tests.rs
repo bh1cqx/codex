@@ -8,6 +8,68 @@ use codex_app_server_protocol::TurnItemsView;
 use serde_json::Value;
 use serde_json::json;
 
+#[tokio::test]
+async fn linked_legacy_header_checks_ids_before_outcome_and_limit() -> Result<()> {
+    let id = ThreadId::new();
+    let thread = serde_json::from_value(json!({
+        "id":id,"sessionId":id,"preview":"","ephemeral":false,"modelProvider":"test",
+        "createdAt":1,"updatedAt":2,"status":{"type":"idle"},"cwd":"/project",
+        "cliVersion":"test","source":"cli","historyMode":"legacy","turns":[]
+    }))?;
+    let (client, mut requests, _events) = CloudClient::channel(1);
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Remote,
+    );
+    let peer = tokio::spawn(async move {
+        for last in ["other", "chosen"] {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadTurnsList { params, .. } = *call else {
+                panic!("expected turn headers")
+            };
+            assert_eq!(params.items_view, Some(TurnItemsView::NotLoaded));
+            assert!(params.error_filter.is_none());
+            request.response.send(Ok(Ok(json!({"data":[{"id":"chosen","status":"failed","error":{"message":"field error"}},{"id":last,"status":"completed"}],"nextCursor":null})))).unwrap();
+        }
+    });
+    let filter = SavedTurnFilter {
+        turn_id: Some("chosen"),
+        statuses: &[TurnStatus::Failed],
+        ..Default::default()
+    };
+    let mut rows = Vec::new();
+    let mut read = async || {
+        read_turn_headers::<SavedTurnError>(
+            &mut server,
+            &thread,
+            SortDirection::Desc,
+            filter,
+            Some(1),
+            |row, error| {
+                rows.push((row.id, recorded_error(&row.status, error)));
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await
+    };
+    read().await?;
+    assert!(
+        read()
+            .await
+            .is_err_and(|e| e.to_string().contains("ambiguous"))
+    );
+    assert_eq!(
+        rows,
+        [("chosen".to_owned(), Some("field error".to_owned()))]
+    );
+    peer.await?;
+    Ok(())
+}
+
 #[test]
 fn saved_turn_errors_only_report_recorded_terminal_messages() -> Result<()> {
     let raw = " first line\nsecond line ";
@@ -159,6 +221,7 @@ async fn filter_before_limit_and_stream_metadata_in_requested_order() -> Result<
         let mut output = TurnOutput {
             remaining: 1,
             filter: SavedTurnFilter {
+                turn_id: None,
                 statuses: &[TurnStatus::Failed],
                 started: HistoryTimeRange {
                     since: Some(1),
@@ -390,6 +453,7 @@ async fn compact_turn_ids_keep_sparse_pages_and_repeated_legacy_attempts() -> Re
                 SortDirection::Asc,
                 mode,
                 SavedTurnFilter {
+                    turn_id: None,
                     statuses: &[TurnStatus::InProgress, TurnStatus::Completed],
                     started: HistoryTimeRange {
                         since: Some(9),
@@ -754,6 +818,7 @@ async fn annotated_listing_requests_only_errors_eligible_for_display() -> Result
         });
         let mut output = TurnOutput {
             filter: SavedTurnFilter {
+                turn_id: None,
                 statuses: &statuses,
                 started,
                 min_duration_ms,
@@ -848,6 +913,7 @@ async fn mixed_legacy_listing_uses_the_first_page_only_when_it_satisfies_the_lim
         let mut output = TurnOutput {
             remaining: limit,
             filter: SavedTurnFilter {
+                turn_id: None,
                 statuses: &[TurnStatus::Failed],
                 started: HistoryTimeRange {
                     since: Some(1),

@@ -1,6 +1,7 @@
 //! List saved turns or export one by its position in the list.
 
-use crate::SessionArchiveCommand;
+use crate::InteractiveRemoteOptions;
+use crate::SessionArchiveConfigOverrides;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::JsonRows;
@@ -8,8 +9,8 @@ use crate::history_output::finish_output;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
 use crate::session_link;
+use crate::session_link::SessionLinkTarget;
 use crate::sessions_cmd::TimeBound;
-use crate::sessions_cmd::current_session_default;
 use crate::sessions_cmd::parse_duration;
 use crate::sessions_cmd::parse_time_bound;
 use crate::sessions_cmd::single_line;
@@ -33,10 +34,13 @@ use std::time::SystemTime;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
-#[command(mut_arg("target", current_session_default))]
 pub(super) struct TurnsCommand {
     #[command(flatten)]
-    pub(super) session: SessionArchiveCommand,
+    pub(super) target: SessionLinkTarget,
+    #[command(flatten)]
+    pub(super) remote: InteractiveRemoteOptions,
+    #[command(flatten)]
+    pub(super) config_overrides: SessionArchiveConfigOverrides,
 
     #[command(flatten)]
     pub(super) list: ListOptions,
@@ -135,11 +139,15 @@ fn status_parser() -> impl clap::builder::TypedValueParser<Value = TurnStatus> {
 }
 
 pub(super) async fn run(
-    target: &str,
+    mut target: SessionLinkTarget,
     list: ListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let (target, turn_id) = target.resolve()?;
+    codex_tui::SavedTranscriptSelection::new(None, turn_id.as_deref())
+        .map_err(anyhow::Error::msg)?;
     let filter = SavedTurnFilter {
+        turn_id: turn_id.as_deref(),
         statuses: &list.status,
         started: time_range(list.since, list.before, SystemTime::now())?,
         min_duration_ms: list
@@ -378,6 +386,33 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn copied_turn_links_combine_with_filters_and_exclude_an_explicit_session() {
+        let url =
+            "https://ccx.example/?thread=00000000-0000-4000-8000-000000000001&focusTurn=first";
+        let parse = |args: &[&str]| {
+            MultitoolCli::try_parse_from(["ccx", "turns"].into_iter().chain(args.iter().copied()))
+        };
+        let Some(Subcommand::Turns(mut cmd)) =
+            parse(&["--from-link", url, "--status", "failed", "--ids", "--json"])
+                .unwrap()
+                .subcommand
+        else {
+            panic!("expected turns")
+        };
+        let (owner, turn) = cmd.target.resolve().unwrap();
+        assert!(matches!(
+            owner,
+            codex_tui::SavedSessionTarget::Linked { side: None, .. }
+        ));
+        assert_eq!(turn.as_deref(), Some("first"));
+        assert!(cmd.list.ids && cmd.list.output.json);
+        assert_eq!(
+            parse(&["notes", "--from-link", url]).unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
     fn turn_links_accept_listing_filters_and_conflict_with_other_projections() {
         let parse = |rest: &[&str]| {
             MultitoolCli::try_parse_from(
@@ -521,7 +556,7 @@ mod tests {
         let Some(Subcommand::Turns(cmd)) = cli.subcommand else {
             panic!("expected turns")
         };
-        assert_eq!(cmd.session.target, "notes");
+        assert_eq!(cmd.target.session.as_deref(), Some("notes"));
         assert_eq!(
             cmd.list.status,
             [TurnStatus::InProgress, TurnStatus::Failed]
