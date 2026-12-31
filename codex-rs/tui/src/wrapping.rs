@@ -52,6 +52,10 @@ struct ProjectedText<'a> {
 /// Source boundaries recover original byte offsets, while grapheme boundaries keep placeholders
 /// indivisible and preserve leading whitespace as a wrapping opportunity.
 fn project_complex_graphemes(text: &str, mode: AmbiguousWidth) -> Option<ProjectedText<'_>> {
+    // CRLF is the only multi-codepoint ASCII grapheme.
+    if text.is_ascii() && !text.contains("\r\n") {
+        return None;
+    }
     let needs_projection = |g: &str| {
         g.chars().nth(1).is_some() || g.contains(['\u{FF9E}', '\u{FF9F}']) || mode.widens(g)
     };
@@ -1461,12 +1465,10 @@ fn slice_line_spans<'a>(
     let start_byte = range.start;
     let end_byte = range.end;
     let mut acc: Vec<Span<'a>> = Vec::new();
-    for (i, (range, style)) in span_bounds.iter().enumerate() {
+    let first = span_bounds.partition_point(|(bounds, _)| bounds.end <= start_byte);
+    for ((range, style), span) in span_bounds[first..].iter().zip(&original.spans[first..]) {
         let s = range.start;
         let e = range.end;
-        if e <= start_byte {
-            continue;
-        }
         if s >= end_byte {
             break;
         }
@@ -1475,7 +1477,7 @@ fn slice_line_spans<'a>(
         if seg_end > seg_start {
             let local_start = seg_start - s;
             let local_end = seg_end - s;
-            let content = original.spans[i].content.as_ref();
+            let content = span.content.as_ref();
             let slice = &content[local_start..local_end];
             acc.push(Span {
                 style: *style,
@@ -1973,6 +1975,32 @@ them."#
         // The function should recover and return the mapped prefix range.
         let range = map_owned_wrapped_line_to_range("hello world", /*cursor*/ 0, "helloX", "");
         assert_eq!(range, 0..5);
+    }
+
+    #[test]
+    fn styled_ranges_skip_empty_spans_and_keep_utf8_offsets() {
+        let color = ratatui::style::Style::default().fg(ratatui::style::Color::Green);
+        let line = Line::from(vec![
+            Span::raw("a"),
+            Span::raw(""),
+            Span::styled("界b", color),
+            Span::raw(""),
+            Span::raw("c"),
+        ]);
+        let (_, bounds) = flatten_line(&line);
+        let source = crate::terminal_hyperlinks::LogicalLineSource::from_line(&line);
+        for (range, expected) in [
+            (1..4, Line::from(Span::styled("界", color))),
+            (
+                4..6,
+                Line::from(vec![Span::styled("b", color), Span::raw("c")]),
+            ),
+            (4..4, Line::default()),
+            (6..7, Line::default()),
+        ] {
+            assert_eq!(slice_line_spans(&line, &bounds, &range), expected);
+            assert_eq!(source.styled_range(range), expected);
+        }
     }
 
     #[test]
