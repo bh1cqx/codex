@@ -55,6 +55,17 @@ test("aligns ordinal replacement lines and highlights Unicode-safe changed text 
   );
 });
 
+test("listing patch counts leaves line pairing until the patch is displayed", () => {
+  const patch = parsePatch("@@ -1 +1 @@\n-const old = 3\n+const new = 3\n");
+  assert.deepEqual([patch.added, patch.removed], [1, 1]);
+  const old = patch.lines[1];
+  assert.equal(old.highlight, undefined);
+  const rows = patch.rows;
+  assert.equal(rows[1].old, old);
+  assert.equal(old.text.slice(...old.highlight), "old");
+  assert.equal(patch.rows, rows);
+});
+
 test("retains blank rows and GNU no-newline records without counting them as changes", () => {
   const text =
     "@@ -2,2 +4,2 @@\n \n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";

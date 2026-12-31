@@ -164,7 +164,13 @@ export function parsePatch(text, kind) {
     }
     if (!hunkInFile || old.left || next.left) return model;
   }
-  return { ...model, lines, rows: splitRows(lines), added, removed };
+  let rows;
+  return {
+    text, lines, added, removed,
+    get rows() {
+      return rows ??= splitRows(lines);
+    },
+  };
 }
 
 function lineElement(line, placement) {
@@ -216,6 +222,8 @@ export function renderPatch(model, layout = "unified", lineBodies = []) {
     return pre;
   }
   const fragment = document.createDocumentFragment();
+  // Pair the lines for inline highlights in both layouts.
+  const rows = model.rows;
   function cell(line, placement, index) {
     const node = lineElement(line, placement);
     node.dataset.patchLine = index;
@@ -226,7 +234,7 @@ export function renderPatch(model, layout = "unified", lineBodies = []) {
     const indices = new Map(model.lines.map((line, i) => [line, i]));
     const grid = document.createElement("span");
     grid.className = "diff-split-grid";
-    for (const { old, next, wide } of model.rows) {
+    for (const { old, next, wide } of rows) {
       if (wide) {
         grid.append(cell(wide, "diff-wide", indices.get(wide)));
         continue;
