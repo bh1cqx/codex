@@ -114,7 +114,7 @@ const ccxBoot = (() => {
   const startupProtocol = "codex-web-startup-v1";
   const connect = (token, route) => new WebSocket(url, [
     "codex-web", `codex-token.${token}`,
-    ...(route ? [startupProtocol, `codex-route.${route}`, ...(catalogGzip ? ["codex-catalog-gzip"] : [])] : []),
+    ...(route ? [startupProtocol, `codex-route.${route}`, "codex-binary-prompt-files", ...(catalogGzip ? ["codex-catalog-gzip"] : [])] : []),
   ]);
 
   async function inflateCatalog(result) {
@@ -256,6 +256,7 @@ const ccxBoot = (() => {
       webSideLinkOpen: true,
       webSideResume: true,
       webQueuePreview: true,
+      webBinaryPromptFiles: true,
       webSavedOpening: true,
       webDaemonDrain: true,
       webModelLaunchDefaults: true,

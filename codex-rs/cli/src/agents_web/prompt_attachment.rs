@@ -145,6 +145,13 @@ pub(super) fn binary_request(frame: Bytes, tab: &BrowserTab) -> Result<BrowserRe
         .position(|&b| b == b'\n')
         .ok_or_else(invalid)?;
     let header: BinaryHeader = serde_json::from_slice(&frame[..end]).map_err(|_| invalid())?;
+    if !tab.requested_binary_prompt_files {
+        return Err(rpc_error(
+            Some(&header.id),
+            -32602,
+            "Binary file uploads were not negotiated.",
+        ));
+    }
     if frame.len() > MAX_FRAME {
         return Err(rpc_error(
             Some(&header.id),
@@ -382,8 +389,12 @@ mod tests {
         frame.push(b'\n');
         frame.extend_from_slice(bytes);
         let frame = Bytes::from(frame);
+        tab.requested_binary_prompt_files = true;
         assert!(binary_request(frame.clone(), &tab).is_err());
         open(&mut tab, metadata(thread));
+        tab.requested_binary_prompt_files = false;
+        assert!(binary_request(frame.clone(), &tab).is_err());
+        tab.requested_binary_prompt_files = true;
         let Ok(BrowserRequest::PromptAttachment(id, upload)) = binary_request(frame.clone(), &tab)
         else {
             panic!("expected a file upload");

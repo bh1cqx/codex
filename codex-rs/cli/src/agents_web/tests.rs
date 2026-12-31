@@ -1627,6 +1627,13 @@ fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
     assert_eq!(catalog["method"], "initialize");
     assert_eq!(catalog["params"]["webCatalogPages"], true);
     assert!(catalog["params"].get("webBoundedCatalogPages").is_none());
+    assert!(catalog["params"].get("webBinaryPromptFiles").is_none());
+    let files = parse(&format!(
+        "{startup}, codex-route.catalog, codex-binary-prompt-files"
+    ))?
+    .context("binary uploads")?;
+    assert_eq!(files["params"]["webBinaryPromptFiles"], true);
+
     let bounded =
         parse(&format!("{startup}, codex-route.catalog-budget"))?.context("bounded catalog")?;
     assert_eq!(bounded["params"]["webCatalogPages"], true);
@@ -1698,7 +1705,8 @@ async fn upgrade_checks_host_origin_and_capability_before_contacting_the_daemon(
 #[cfg(unix)]
 #[tokio::test]
 async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()> {
-    let reply = r#"{"id":3,"result":{"data":[{"preview":"account/updated in web-session-directory:"}]}}"#;
+    let reply =
+        r#"{"id":3,"result":{"data":[{"preview":"account/updated in web-session-directory:"}]}}"#;
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("test.sock");
     let source = tokio::net::UnixListener::bind(&path)?;
@@ -1715,7 +1723,9 @@ async fn forwards_messages_on_the_existing_daemon_socket() -> anyhow::Result<()>
         let request: Value = serde_json::from_str(&text)?;
         assert_eq!(request["method"], "thread/list");
         daemon
-            .send(DaemonMessage::text(r#"{"id":"web-session-directory:closed","result":{}}"#))
+            .send(DaemonMessage::text(
+                r#"{"id":"web-session-directory:closed","result":{}}"#,
+            ))
             .await?;
         daemon.send(DaemonMessage::text(reply)).await?;
         anyhow::Ok(())

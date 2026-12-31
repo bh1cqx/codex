@@ -1062,6 +1062,9 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webModelLaunchDefaults": true,
         "webIdleRestart": true,
     });
+    if browser_protocols(headers).any(|p| p == "codex-binary-prompt-files") {
+        params["webBinaryPromptFiles"] = true.into();
+    }
     if browser_protocols(headers).any(|p| p == "codex-catalog-gzip") {
         params["webCatalogGzip"] = true.into();
     }
@@ -3836,6 +3839,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webCatalogMessageExcerpts"] == true);
+            tab.requested_binary_prompt_files = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webBinaryPromptFiles"] == true);
             tab.requested_queue_preview = req
                 .params
                 .as_ref()
@@ -4601,6 +4608,7 @@ struct BrowserTab {
     requested_catalog_excerpts: bool,
     requested_catalog_gzip: bool,
     requested_item_types: bool,
+    requested_binary_prompt_files: bool,
     requested_queue_preview: bool,
     queue_previews: HashMap<RequestId, ThreadScope>,
     requested_user_search_edits: bool,
@@ -5797,7 +5805,11 @@ fn browser_daemon_envelope<'a>(
             .get_mut("result")
             .and_then(serde_json::Value::as_object_mut)
     {
-        result.insert("webBinaryPromptFiles".to_owned(), true.into());
+        if tab.requested_binary_prompt_files {
+            result.insert("webBinaryPromptFiles".to_owned(), true.into());
+        } else {
+            result.remove("webBinaryPromptFiles");
+        }
         if tab.requested_drain && tab.supports_drain {
             result.insert("webDaemonDrain".to_owned(), true.into());
         } else {
