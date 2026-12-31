@@ -5681,10 +5681,7 @@ impl ThreadRequestProcessor {
                 stored_thread
             };
             let (thread_history, stored_thread) = self
-                .load_resume_initial_history_from_stored_thread(
-                    stored_thread,
-                    prepared_history,
-                )
+                .load_resume_initial_history_from_stored_thread(stored_thread, prepared_history)
                 .await?;
             permit.check_id(stored_thread.thread_id)?;
             if permit.is_shared() && !resume_permit::source_can_share(&stored_thread) {
@@ -5947,7 +5944,10 @@ impl ThreadRequestProcessor {
                     state: config_state,
                     config,
                     history: match thread_history {
-                        InitialHistory::Resumed(history) if history.history_revision.is_some() => {
+                        InitialHistory::Resumed(history)
+                            if history.history_revision.is_some()
+                                && (paginated_resume || self.local_store().is_some()) =>
+                        {
                             Some(history)
                         }
                         _ => None,
