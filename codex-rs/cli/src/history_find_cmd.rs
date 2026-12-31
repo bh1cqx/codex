@@ -1,6 +1,8 @@
 use crate::SessionArchiveCommand;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::JsonRows;
+use crate::history_output::finish_output;
 use crate::history_output::stdout_supports_highlighting;
 use crate::history_output::write_count;
 use crate::history_output::write_markdown;
@@ -9,6 +11,8 @@ use crate::sessions_cmd::flatten_line;
 use crate::sessions_cmd::message_query;
 use crate::sessions_cmd::role_parser;
 use crate::sessions_cmd::single_line;
+use crate::sessions_cmd::stream_result;
+use crate::sessions_cmd::write_json_line;
 use clap::Args;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadSearchOccurrence;
@@ -61,6 +65,10 @@ pub(super) struct SearchOptions {
     /// Exclude matches next to Unicode identifier characters, including underscores.
     #[arg(long)]
     whole_words: bool,
+
+    /// Print one Command Center link per matching turn. The limit counts turns.
+    #[arg(long, value_name = "WEB_URL", conflicts_with_all = ["count", "export"])]
+    links: Option<String>,
 
     /// List the most recent matching occurrences first.
     #[arg(long)]
@@ -127,6 +135,36 @@ pub(super) async fn run(
         return Ok(write_markdown(io::stdout().lock(), &markdown)?);
     }
     let limit = search.output.limit();
+    if let Some(address) = &search.links {
+        let page = session_link::page_address(address)?;
+        let (main, side, turns) =
+            codex_tui::find_saved_turn_targets(target, &text, filter, direction, limit, options)
+                .await
+                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let mut array = JsonRows::default();
+        let mut out = io::stdout().lock();
+        for turn in turns {
+            let url = session_link::turn_url(&page, main, side, &turn)?;
+            if search.output.json {
+                array.push(url.as_str(), serde_json::ser::CompactFormatter)?;
+            } else {
+                let result = if search.output.jsonl {
+                    write_json_line(&mut out, &url.as_str())
+                } else {
+                    writeln!(out, "{url}")
+                };
+                if stream_result(result)?.is_break() {
+                    break;
+                }
+            }
+        }
+        if search.output.json {
+            finish_output(array.finish(out))?;
+        } else {
+            finish_output(out.flush())?;
+        }
+        return Ok(());
+    }
     if search.output.count {
         let count = codex_tui::count_saved_occurrences(target, &text, filter, limit, options)
             .await
@@ -346,6 +384,36 @@ mod tests {
             };
             assert_eq!(highlighted_snippet(&row), expected);
         }
+    }
+
+    #[test]
+    fn links_accept_output_formats_and_conflict_with_count_and_export() {
+        let parse = |extra: &[&str]| {
+            MultitoolCli::try_parse_from(
+                [
+                    "ccx",
+                    "find",
+                    "Notes",
+                    "tide",
+                    "--links",
+                    "https://ccx.example",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        for output in [
+            vec!["--limit", "2"],
+            vec!["--json", "--all"],
+            vec!["--jsonl", "--newest-first"],
+        ] {
+            let Some(Subcommand::Find(cmd)) = parse(&output).unwrap().subcommand else {
+                panic!("expected find")
+            };
+            assert_eq!(cmd.search.links.as_deref(), Some("https://ccx.example"));
+        }
+        assert!(parse(&["--count"]).is_err());
+        assert!(parse(&["--export", "1"]).is_err());
     }
 
     #[test]

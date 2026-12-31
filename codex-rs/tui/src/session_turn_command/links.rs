@@ -42,19 +42,7 @@ pub async fn visit_filtered_saved_turn_targets(
         return Ok(());
     }
     let (mut server, thread) = open_saved_turns(target, options).await?;
-    let owner = ThreadId::from_string(&thread.id).wrap_err("Invalid saved session ID.")?;
-    let (main, side) = if let Some(parent) = &thread.attached_to_thread_id {
-        let main = ThreadId::from_string(parent).wrap_err("Invalid side-chat parent ID.")?;
-        ensure!(main != owner, "The saved side chat is its own parent.");
-        (main, Some(owner))
-    } else {
-        ensure!(
-            !matches!(&thread.thread_source, Some(codex_app_server_protocol::ThreadSource::Feature(feature)) if feature == codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT),
-            "The app server did not report the saved side chat’s parent."
-        );
-        (owner, None)
-    };
-    check_active_link_target(&mut server, main, side).await?;
+    let (main, side) = checked_link_owner(&mut server, &thread).await?;
     if thread.history_mode == ThreadHistoryMode::Legacy {
         let selected = read_legacy_link_ids(&mut server, &thread, direction, filter, limit).await?;
         for id in selected {
@@ -68,6 +56,58 @@ pub async fn visit_filtered_saved_turn_targets(
         })
         .await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn checked_link_owner(
+    server: &mut AppServerSession,
+    thread: &Thread,
+) -> Result<(ThreadId, Option<ThreadId>)> {
+    let owner = ThreadId::from_string(&thread.id).wrap_err("Invalid saved session ID.")?;
+    let (main, side) = if let Some(parent) = &thread.attached_to_thread_id {
+        let main = ThreadId::from_string(parent).wrap_err("Invalid side-chat parent ID.")?;
+        ensure!(main != owner, "The saved side chat is its own parent.");
+        (main, Some(owner))
+    } else {
+        ensure!(
+            !matches!(&thread.thread_source, Some(codex_app_server_protocol::ThreadSource::Feature(feature)) if feature == codex_protocol::protocol::ThreadSource::TUI_SIDE_CHAT),
+            "The app server did not report the saved side chat’s parent."
+        );
+        (owner, None)
+    };
+    check_active_link_target(server, main, side).await?;
+    Ok((main, side))
+}
+
+/// Check all attempts, including those that did not contain search results.
+pub(crate) async fn check_legacy_search_ids(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    selected: &[String],
+) -> Result<()> {
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let mut counts: HashMap<&str, usize> = selected.iter().map(|id| (id.as_str(), 0)).collect();
+    read_turn_headers::<IgnoredAny>(
+        server,
+        thread,
+        SortDirection::Asc,
+        SavedTurnFilter::default(),
+        None,
+        |row, _| {
+            if let Some(count) = counts.get_mut(row.id.as_str()) {
+                *count += 1;
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    ensure!(counts.values().all(|count| *count <= 1), REPEATED_TURN_ID);
+    ensure!(
+        counts.values().all(|count| *count != 0),
+        "A matching turn disappeared from saved history. Search again."
+    );
     Ok(())
 }
 

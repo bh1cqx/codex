@@ -1,6 +1,7 @@
 //! Search one saved conversation without opening it.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -13,6 +14,8 @@ use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_list_command::compact_method_unavailable;
+use crate::session_turn_command::check_legacy_search_ids;
+use crate::session_turn_command::checked_link_owner;
 use crate::session_turn_command::open_saved_turns;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -113,6 +116,99 @@ pub async fn visit_saved_occurrences<'a>(
     )
     .await
     .map(|_| ())
+}
+
+/// Return distinct matching turns in search order with their verified web destination.
+pub async fn find_saved_turn_targets<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
+    search_term: &str,
+    filter: SavedOccurrenceFilter<'a>,
+    direction: SortDirection,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<(ThreadId, Option<ThreadId>, Vec<String>)> {
+    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
+    let (main, side) = checked_link_owner(&mut server, &thread).await?;
+    let selected =
+        matching_turn_ids(&mut server, &thread, search_term, filter, direction, limit).await?;
+    if thread.history_mode == ThreadHistoryMode::Legacy {
+        check_legacy_search_ids(&mut server, &thread, &selected).await?;
+    }
+    Ok((main, side, selected))
+}
+
+async fn matching_turn_ids(
+    server: &mut AppServerSession,
+    thread: &Thread,
+    search_term: &str,
+    filter: SavedOccurrenceFilter<'_>,
+    direction: SortDirection,
+    limit: Option<usize>,
+) -> Result<Vec<String>> {
+    let mut selected = Vec::new();
+    let mut seen = HashSet::new();
+    let maximum = limit.unwrap_or(usize::MAX);
+    if maximum == 0 {
+        return Ok(selected);
+    }
+    let result = stream_pages(
+        server,
+        &thread.id,
+        search_term,
+        filter,
+        direction,
+        usize::MAX,
+        thread.history_mode,
+        |hit| {
+            if !seen.contains(&hit.turn_id) {
+                seen.insert(hit.turn_id.clone());
+                selected.push(hit.turn_id);
+            }
+            Ok(if selected.len() >= maximum {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        },
+    )
+    .await;
+    if result
+        .as_ref()
+        .is_err_and(|error| direction == SortDirection::Desc && reverse_unavailable(error, filter))
+    {
+        // Keep the most recent distinct IDs while an older peer searches forwards.
+        let mut tail = BTreeSet::new();
+        let mut last_seen = HashMap::new();
+        let mut sequence = 0usize;
+        stream_pages(
+            server,
+            &thread.id,
+            search_term,
+            filter,
+            SortDirection::Asc,
+            usize::MAX,
+            thread.history_mode,
+            |hit| {
+                if let Some(previous) = last_seen.insert(hit.turn_id.clone(), sequence) {
+                    tail.remove(&(previous, hit.turn_id.clone()));
+                }
+                tail.insert((sequence, hit.turn_id));
+                sequence += 1;
+                if tail.len() > maximum
+                    && let Some((_, expired)) = tail.pop_first()
+                {
+                    last_seen.remove(&expired);
+                }
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await?;
+        selected.clear();
+        selected.extend(tail.into_iter().rev().map(|(_, id)| id));
+    } else {
+        result?;
+    }
+    Ok(selected)
 }
 
 /// Count visible message occurrences without requesting their excerpts on supporting servers.
@@ -299,13 +395,7 @@ async fn ordered_pages(
     )
     .await;
     match result {
-        Err(ref error)
-            if matches!(
-                error.downcast_ref::<TypedRequestError>(),
-                Some(error @ TypedRequestError::Server { method, .. })
-                    if method == "thread/searchOccurrences/reverse"
-                        && (is_method_not_found(error) || (filter.role.is_some() && rejects_field(error, "role")))
-            ) => {}
+        Err(ref error) if reverse_unavailable(error, filter) => {}
         result => return result,
     }
 
@@ -345,6 +435,15 @@ async fn ordered_pages(
         }
     }
     Ok(reported)
+}
+
+fn reverse_unavailable(error: &color_eyre::Report, filter: SavedOccurrenceFilter<'_>) -> bool {
+    matches!(
+        error.downcast_ref::<TypedRequestError>(),
+        Some(error @ TypedRequestError::Server { method, .. })
+            if method == "thread/searchOccurrences/reverse"
+                && (is_method_not_found(error) || (filter.role.is_some() && rejects_field(error, "role")))
+    )
 }
 
 const OCCURRENCE_PAGE_LIMIT: u32 = 100;

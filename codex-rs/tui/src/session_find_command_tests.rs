@@ -45,6 +45,81 @@ fn error(code: i64, message: &str) -> JSONRPCErrorError {
 }
 
 #[tokio::test]
+async fn turn_links_limit_distinct_turns_and_keep_the_newest_match_order() -> Result<()> {
+    for (direction, fallback, expected) in [
+        (SortDirection::Asc, false, ["a", "b"]),
+        (SortDirection::Desc, false, ["a", "c"]),
+        (SortDirection::Desc, true, ["a", "c"]),
+    ] {
+        let (mut server, mut requests) = server();
+        let thread = saved_thread(ThreadId::new())?;
+        let peer = tokio::spawn(async move {
+            let mut reads = 0;
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected lookup")
+                };
+                let (params, reverse) = match *call {
+                    ClientRequest::ThreadSearchOccurrencesReverse { params, .. } => (params, true),
+                    ClientRequest::ThreadSearchOccurrences { params, .. } => (params, false),
+                    _ => panic!("unexpected lookup"),
+                };
+                if reverse && fallback {
+                    request
+                        .response
+                        .send(Ok(Err(error(-32601, "Method not found"))))
+                        .unwrap();
+                    continue;
+                }
+                reads += 1;
+                let (ids, cursor): (&[&str], _) = if reverse {
+                    (&["a", "a", "c"], Some("unused"))
+                } else if params.cursor.is_none() {
+                    (&["a", "a"], Some("more"))
+                } else {
+                    (&["b", "c", "a", "a"], None)
+                };
+                let hits: Vec<_> = ids
+                    .iter()
+                    .map(|id| {
+                        let mut hit = occurrence(id, Some(ThreadSearchRole::User));
+                        hit["turnId"] = json!(id);
+                        hit
+                    })
+                    .collect();
+                request
+                    .response
+                    .send(Ok(Ok(json!({"data":hits,"nextCursor":cursor}))))
+                    .unwrap();
+            }
+            assert_eq!(
+                reads,
+                if direction == SortDirection::Desc && !fallback {
+                    1
+                } else {
+                    2
+                }
+            );
+        });
+        assert_eq!(
+            matching_turn_ids(
+                &mut server,
+                &thread,
+                "tide",
+                Default::default(),
+                direction,
+                Some(2)
+            )
+            .await?,
+            expected
+        );
+        drop(server);
+        peer.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ignored_case_options_research_the_full_message_instead_of_filtering_snippets() -> Result<()>
 {
     let (mut server, mut requests) = server();

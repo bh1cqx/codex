@@ -2,7 +2,9 @@
 
 mod links;
 pub(crate) use links::check_active_link_target;
+pub(super) use links::check_legacy_search_ids;
 pub(crate) use links::check_resume_web_link;
+pub(super) use links::checked_link_owner;
 pub use links::visit_filtered_saved_turn_targets;
 
 use std::collections::HashSet;
