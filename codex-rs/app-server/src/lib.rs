@@ -1153,6 +1153,7 @@ pub async fn run_main_with_transport_options(
                         active_admissions,
                         running_turns.waiting_for_user,
                         running_turns.child_agent_turns,
+                        running_turns.pause_requested_turns,
                     );
                 }
                 if let Some(deadline) = force_deadline

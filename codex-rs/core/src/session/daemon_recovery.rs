@@ -51,7 +51,7 @@ impl CodexThread {
         self: &Arc<Self>,
         turn_id: &str,
         environment: TurnEnvironmentSelection,
-    ) {
+    ) -> bool {
         if let Some(recorded) = self
             .current_turn_extension_data::<RecordedTurnInput>(turn_id)
             .await
@@ -66,7 +66,9 @@ impl CodexThread {
                 });
                 true
             });
+            return true;
         }
+        false
     }
 }
 

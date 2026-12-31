@@ -201,9 +201,14 @@ impl ThreadRequestProcessor {
                             .is_some_and(|path| path.as_path() == saved)
                     })
         });
-        if same_cwd && same_roots {
-            thread
+        if same_cwd
+            && same_roots
+            && thread
                 .request_pause_for_daemon_restart(&turn_id, environment)
+                .await
+        {
+            self.thread_watch_manager
+                .note_daemon_pause_requested(&id.to_string(), turn_id)
                 .await;
         }
         Ok(())

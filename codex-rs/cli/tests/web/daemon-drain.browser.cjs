@@ -222,6 +222,13 @@ async function check(browser, popout) {
     }
     await page.clock.fastForward(4 * 60_000);
     await expect(progress).toHaveText("2 active turns · 4 min elapsed");
+    current = {...current, pauseRequestedTurns:1};
+    publish();
+    await expect(progress).toContainText("1 asked to pause");
+    current = {...current, pauseRequestedTurns:0};
+    publish();
+    await expect(progress).toContainText("0 asked to pause");
+    delete current.pauseRequestedTurns;
     current = {...current, countsChangedAt:current.startedAt + 170};
     publish();
     await expect(progress).toHaveText("2 active turns · 4 min elapsed · Counts unchanged for 1 min");

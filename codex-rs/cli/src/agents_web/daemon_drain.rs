@@ -91,11 +91,13 @@ fn observer_disconnected(state: &mut DrainState) -> bool {
     let requests = state.pending_requests.take();
     let waiting = state.waiting_for_user.take();
     let children = state.child_agent_turns.take();
+    let pausing = state.pause_requested_turns.take();
     let changed_at = state.counts_changed_at.take();
     turns.is_some()
         || requests.is_some()
         || waiting.is_some()
         || children.is_some()
+        || pausing.is_some()
         || changed_at.is_some()
         || could_force
 }
@@ -400,6 +402,7 @@ mod tests {
             pending_requests: Some(1),
             waiting_for_user: Some(1),
             child_agent_turns: Some(1),
+            pause_requested_turns: Some(1),
             started_at: Some(100),
             counts_changed_at: Some(110),
             ..old

@@ -263,13 +263,14 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         read(observer.next().await.expect("initial status")?)?,
         DrainState::default()
     );
-    control.set_progress(3, 1, 1, 2);
+    control.set_progress(3, 1, 1, 2, 0);
     control.begin(2, 0, 0, 0);
     let active = read(observer.next().await.expect("drain started")?)?;
     assert!(active.draining && active.can_force);
     assert_eq!(active.running_turns, Some(2));
     assert_eq!(active.pending_requests, Some(0));
     assert_eq!(active.child_agent_turns, Some(0));
+    assert_eq!(active.pause_requested_turns, Some(0));
     assert!(active.started_at.is_some());
     assert_eq!(active.counts_changed_at, active.started_at);
     let id = active.drain_id.expect("current drain id");
@@ -279,7 +280,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
         read(reconnected.next().await.expect("same drain")?)?,
         active
     );
-    control.set_progress(2, 1, 1, 1);
+    control.set_progress(2, 1, 1, 1, 1);
     let changed = read(observer.next().await.expect("pending request")?)?;
     assert!(changed.counts_changed_at >= active.started_at);
     assert_eq!(
@@ -288,6 +289,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
             pending_requests: Some(1),
             waiting_for_user: Some(1),
             child_agent_turns: Some(1),
+            pause_requested_turns: Some(1),
             counts_changed_at: changed.counts_changed_at,
             ..active
         }
@@ -299,7 +301,7 @@ async fn force_restart_requires_the_observed_drain_on_a_managed_socket() -> anyh
             serde_json::from_str::<serde_json::Value>(legacy.to_text()?)?,
             serde_json::json!({"draining":true,"drainId":id,"canForce":true})
         );
-        control.set_progress(remaining, 0, 0, 0);
+        control.set_progress(remaining, 0, 0, 0, 0);
         let progress = read(observer.next().await.expect("progress")?)?;
         assert!(progress.counts_changed_at.is_some());
         assert_eq!(
