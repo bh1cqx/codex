@@ -89,6 +89,41 @@ async fn indexed_name_snapshot(
     Ok(Some(names))
 }
 
+async fn page_indexed_names(
+    store: &LocalThreadStore,
+    params: &ListThreadsParams,
+    page: &codex_state::ThreadsPage,
+    names: Option<Arc<HashMap<ThreadId, String>>>,
+    resolve: bool,
+) -> ThreadStoreResult<Arc<HashMap<ThreadId, String>>> {
+    if !resolve {
+        return Ok(Default::default());
+    }
+    if let Some(names) = names {
+        return Ok(names);
+    }
+    let ids: HashSet<_> = page
+        .items
+        .iter()
+        .filter(|row| needs_indexed_name(row.history_mode, row))
+        .map(|row| row.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let populate = params.cursor.is_some()
+        && params.page_size >= BULK_NAME_PAGE_SIZE
+        && page.next_anchor.is_some();
+    if params.use_state_db_only
+        && let Ok(Some(names)) = indexed_name_snapshot(store, populate).await
+    {
+        return Ok(names);
+    }
+    indexed_thread_names(store, &ids, params.use_state_db_only)
+        .await
+        .map(Arc::new)
+}
+
 pub(super) async fn list_threads(
     store: &LocalThreadStore,
     params: ListThreadsParams,
@@ -127,7 +162,7 @@ pub(super) async fn list_for_catalog(
             store,
             &params,
             search,
-            names.as_deref().filter(|_| resolve_names),
+            names.clone(),
             unavailable.as_ref(),
             resolve_names,
         )
@@ -175,44 +210,14 @@ pub(super) async fn list_for_catalog(
     let page = match page {
         LocalThreadsPage::State(page) => {
             let unresolved = unresolved_names(&page, unavailable.as_ref(), search, resolve_names);
-            let names = if term.is_none()
-                && params.use_state_db_only
-                && params.cursor.is_some()
-                && resolve_names
-                && page
-                    .items
-                    .iter()
-                    .any(|row| needs_indexed_name(row.history_mode, row))
-            {
-                let populate =
-                    params.page_size >= BULK_NAME_PAGE_SIZE && page.next_anchor.is_some();
-                indexed_name_snapshot(store, populate).await.ok().flatten()
-            } else {
-                names
-            };
-            if let Some(names) = names.as_deref().filter(|_| resolve_names) {
-                return Ok((
-                    thread_page_from_state(
-                        page,
-                        names,
-                        params.archived,
-                        &store.config.default_model_provider_id,
-                    ),
-                    unresolved,
-                ));
-            }
-            let name_ids = page
-                .items
-                .iter()
-                .filter(|row| {
-                    resolve_names
-                        && unavailable.is_none()
-                        && needs_indexed_name(row.history_mode, row)
-                })
-                .map(|row| row.id)
-                .collect();
-            let indexed_names =
-                indexed_thread_names(store, &name_ids, params.use_state_db_only).await?;
+            let indexed_names = page_indexed_names(
+                store,
+                &params,
+                &page,
+                names,
+                resolve_names && unavailable.is_none(),
+            )
+            .await?;
             return Ok((
                 thread_page_from_state(
                     page,
@@ -343,7 +348,7 @@ async fn list_section_threads(
     store: &LocalThreadStore,
     params: &ListThreadsParams,
     search: Option<codex_state::ThreadTitleSearch<'_>>,
-    names: Option<&HashMap<ThreadId, String>>,
+    names: Option<Arc<HashMap<ThreadId, String>>>,
     unavailable: Option<&std::io::Error>,
     resolve_names: bool,
 ) -> ThreadStoreResult<(ThreadPage, Option<(String, HashSet<ThreadId>)>)> {
@@ -431,6 +436,14 @@ async fn list_section_threads(
     })?;
 
     let unresolved = unresolved_names(&page, unavailable, search, resolve_names);
+    let names = page_indexed_names(
+        store,
+        params,
+        &page,
+        names,
+        resolve_names && unavailable.is_none(),
+    )
+    .await?;
     let codex_state::ThreadsPage {
         items: metadata_items,
         parent_thread_ids,
@@ -442,7 +455,7 @@ async fn list_section_threads(
         .map(|metadata| {
             let parent_thread_id = parent_thread_ids.get(&metadata.id).copied();
             let indexed_name = names
-                .and_then(|names| names.get(&metadata.id))
+                .get(&metadata.id)
                 .filter(|_| needs_indexed_name(metadata.history_mode, &metadata))
                 .cloned();
             let mut thread = stored_thread_from_state_metadata(store, metadata, parent_thread_id);
@@ -735,6 +748,21 @@ mod tests {
         codex_rollout::append_thread_name(home.path(), thread_id, "indexed rename")
             .await
             .expect("write indexed name");
+        runtime
+            .move_thread_to_section(thread_id, Some(codex_state::PINNED_THREAD_SECTION_ID), None)
+            .await
+            .unwrap();
+        let pinned = ListThreadsParams {
+            search_term: None,
+            sort_key: ThreadSortKey::SectionPosition,
+            section: Some(Some(codex_state::PINNED_THREAD_SECTION_ID.to_owned())),
+            ..params.clone()
+        };
+        let pinned_name = |page: ThreadPage| page.items.into_iter().next().unwrap().name;
+        assert_eq!(
+            pinned_name(store.list_threads(pinned.clone()).await.unwrap()).as_deref(),
+            Some("indexed rename")
+        );
         let params = ListThreadsParams {
             included_thread_ids: Some(vec![thread_id]),
             search_term: Some("preview".to_string()),
@@ -789,6 +817,10 @@ mod tests {
         codex_rollout::append_thread_name(home.path(), thread_id, "replacement")
             .await
             .unwrap();
+        assert_eq!(
+            pinned_name(store.list_threads(pinned).await.unwrap()).as_deref(),
+            Some("replacement")
+        );
         assert!(
             store
                 .list_threads(search("dexed ren"))
