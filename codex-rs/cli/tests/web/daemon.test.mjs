@@ -539,6 +539,28 @@ test("unchanged polls retain catalog rows and preserve changes outside the previ
   assert.equal(client.state.threads[0].status[activityOrder], order);
 });
 
+test("catalog refreshes finish while wake times are pending and discard an earlier account's reply", async t => {
+  const entry = projectRow(1), requests = [];
+  const {client, peer} = await fixture(t, (p,q) => {
+    if (q.method === "web/scheduledWakes") requests.push(q);
+    else if (q.method === "thread/list") p.respond(q, page(q.params.sectionId || q.params.sourceKinds.length ? [] : [entry]));
+    else return;
+    return true;
+  }, {visiblePreviewIds: new Set()});
+  await until(() => client.state.catalogStatus === "ready");
+  assert(client.hasCatalogMembership(entry.id));
+  await client.refresh(true);
+  assert.equal(requests.length, 1);
+  peer.notify("account/updated", {});
+  await until(() => requests.length === 2 && client.state.catalogStatus === "ready");
+  const wake = {atMs: Date.now() + 60_000, unit: "survey.timer", check: false};
+  peer.respond(requests[1], {wakes: {[entry.id]: wake}});
+  await until(() => client.state.wakes[entry.id]?.unit === "survey.timer");
+  peer.respond(requests[0], {wakes: {}});
+  await setImmediate();
+  assert.deepEqual(client.state.wakes, {[entry.id]: wake});
+});
+
 test("polls retain the host wake snapshot until the schedule changes", async t => {
   const entry = projectRow(1);
   t.mock.timers.enable({apis: ["Date"], now: new Date("2026-06-12T12:00:00Z")});

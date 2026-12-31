@@ -1876,7 +1876,7 @@ export function createAgentClient({
   let removedSavedSearchRows;
   let visible = THREAD_PAGE;
   let catalogCreationOrder = null;
-  let listing, catalogPeer, sessionBatch;
+  let listing, catalogPeer, sessionBatch, wakeRead;
   // Loaded attached sessions stay out of the main catalog.
   let attachedReadUntil = new Map();
   let catalogAgents, scopedCatalogAgents = true;
@@ -7541,6 +7541,21 @@ export function createAgentClient({
     return true;
   }
 
+  function refreshWakes(peer, account) {
+    if (wakeRead?.peer === peer && wakeRead.account === account) return;
+    const read = wakeRead = { peer, account };
+    request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })).then(result => {
+      if (read !== wakeRead) return;
+      wakeRead = null;
+      const wakes = result?.wakes ?? {};
+      if (socket === peer && catalogAccount === account && !sameCatalogData(state.wakes, wakes)) {
+        state.wakes = wakes;
+        state.catalogMetadataRevision++;
+        changed();
+      }
+    });
+  }
+
   function refresh(recentOnly = false) {
     if (recentOnly) previewAfterSelection = undefined;
     if (filePreviewOnly || singleThreadId || state.connection !== "connected")
@@ -7576,6 +7591,7 @@ export function createAgentClient({
     };
     const peer = socket;
     listing = batch;
+    refreshWakes(peer, batch.account);
     const currentListing = () => listing === batch && socket === peer && batch.account === catalogAccount;
     // Show confirmed roots as either first page arrives, until the complete batch takes over.
     let firstPins = [], firstRecent = [], completePins = false;
@@ -7613,9 +7629,8 @@ export function createAgentClient({
         if (rows?.length) showFirstPage(rows, true);
         return rows;
       }),
-      request("web/scheduledWakes", {}).catch(() => ({ wakes: {} })),
     ])
-      .then(async ([pages, loaded, sharedRows, schedules]) => {
+      .then(async ([pages, loaded, sharedRows]) => {
         if (!currentListing()) return;
         const stored = new Map(
           pages.flatMap((page) => page.rows.map((row) => [row.id, row])),
@@ -7885,11 +7900,6 @@ export function createAgentClient({
         const now = Date.now();
         if (now >= projectNameRetryAt) {
           projectNameRetryAt = Infinity;
-          state.catalogMetadataRevision++;
-        }
-        const wakes = schedules.wakes ?? {};
-        if (!sameCatalogData(state.wakes, wakes)) {
-          state.wakes = wakes;
           state.catalogMetadataRevision++;
         }
         const ordered = mergeCatalogSearchRows(rows, state.threads, pinnedIds);
