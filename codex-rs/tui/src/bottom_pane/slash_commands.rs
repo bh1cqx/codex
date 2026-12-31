@@ -421,6 +421,7 @@ mod tests {
                 SlashCommand::Raw,
                 SlashCommand::Diff,
                 SlashCommand::Mention,
+                SlashCommand::Attach,
                 SlashCommand::Status,
                 SlashCommand::Daemon,
                 SlashCommand::Rc,

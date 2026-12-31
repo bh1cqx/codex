@@ -161,6 +161,8 @@ impl App {
             && !matches!(
                 &event,
                 AppEvent::RetryReconnect
+                    | AppEvent::StagePromptFile { .. }
+                    | AppEvent::PromptFileReady { .. }
                     | AppEvent::CloudAccountAccessLost { .. }
                     | AppEvent::CloudAccountLoginChecked { .. }
                     | AppEvent::CloudAccountSkillsLoaded { .. }
@@ -632,6 +634,12 @@ impl App {
             AppEvent::CopyWarning(text) => {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
+            }
+            AppEvent::StagePromptFile { thread_id, path } => {
+                self.start_prompt_file_upload(app_server, thread_id, path);
+            }
+            AppEvent::PromptFileReady { thread_id, cancel, reference } => {
+                self.chat_widget.finish_prompt_file(thread_id, cancel, reference);
             }
             AppEvent::OpenTranscriptExportFilePrompt { alternative_to, loaded_only } => {
                 match alternative_to {

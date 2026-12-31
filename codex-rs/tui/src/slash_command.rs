@@ -55,6 +55,7 @@ pub enum SlashCommand {
     Tui,
     Diff,
     Mention,
+    Attach,
     Status,
     Daemon,
     #[strum(to_string = "rc", serialize = "remote")]
@@ -124,6 +125,7 @@ impl SlashCommand {
             SlashCommand::Tui => "choose the TUI mode for the next launch",
             SlashCommand::Diff => "show git diff (including untracked files)",
             SlashCommand::Mention => "mention a file",
+            SlashCommand::Attach => "attach a local file to the prompt",
             SlashCommand::Skills => "use skills to improve how Codex performs specific tasks",
             SlashCommand::Import => "import setup, this project, and recent chats from Claude Code",
             SlashCommand::Hooks => "view and manage lifecycle hooks",
@@ -188,7 +190,8 @@ impl SlashCommand {
     pub fn supports_inline_args(self) -> bool {
         matches!(
             self,
-            SlashCommand::Review
+            SlashCommand::Attach
+                | SlashCommand::Review
                 | SlashCommand::Model
                 | SlashCommand::Permissions
                 | SlashCommand::Title
@@ -228,6 +231,7 @@ impl SlashCommand {
                 | SlashCommand::Raw
                 | SlashCommand::Diff
                 | SlashCommand::Mention
+                | SlashCommand::Attach
                 | SlashCommand::Status
                 | SlashCommand::Daemon
                 | SlashCommand::Rc
@@ -326,6 +330,7 @@ impl SlashCommand {
             | SlashCommand::Tui
             | SlashCommand::Rename
             | SlashCommand::Mention
+            | SlashCommand::Attach
             | SlashCommand::Skills
             | SlashCommand::Hooks
             | SlashCommand::Status

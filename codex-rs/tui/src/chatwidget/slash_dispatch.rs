@@ -657,6 +657,7 @@ impl ChatWidget {
                     cwd: self.session_cwd().clone(),
                 });
             }
+            SlashCommand::Attach => self.open_prompt_file_path(),
             SlashCommand::Mention => {
                 self.insert_str("@");
             }
@@ -990,6 +991,7 @@ impl ChatWidget {
                     ),
                 });
             }
+            SlashCommand::Attach => self.stage_prompt_file(trimmed),
             SlashCommand::Cd => self.request_working_directory_change(trimmed),
             SlashCommand::Pwd => {
                 self.add_error_message("Usage: /pwd".to_string());
@@ -1519,6 +1521,7 @@ impl ChatWidget {
             | SlashCommand::Raw
             | SlashCommand::Vim
             | SlashCommand::Daybreak
+            | SlashCommand::Attach
             | SlashCommand::Diff
             | SlashCommand::App
             | SlashCommand::Rename

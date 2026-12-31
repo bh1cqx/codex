@@ -179,6 +179,8 @@ Use `ccx queue --from-link 'COPIED_URL' --message "Check the remaining items"` t
 
 Use `ccx queue --attach ./report.pdf --message "Review the totals"` to queue a file, or omit `--message` to queue just the file. Repeat `--attach FILE` to include several, in order. The CLI uploads the original bytes to the selected daemon, including with `--remote`, and queues its quoted file paths. Each CLI attachment can contain up to 12 MB (12,000,000 bytes). Retrying the same filenames and contents reuses their stored paths.
 
+In the interactive terminal, enter `/attach` and type a local filename, or enter `/attach "Tide guide.docx"`. CCX copies the file to the session host and adds its filename to your draft. When you send, the model receives the quoted path to that copy. Add instructions and press Enter to send. Relative paths start in the directory where you launched the terminal client. The same 12,000,000-byte limit applies.
+
 Use `ccx exec --attach ./report.docx "Review the totals"` to start a turn with a file. Repeat `--attach` to include files in order, or omit the message to send the files alone. The same option works on saved sessions with `exec resume`, `exec fork`, and `exec --daemon` or `exec --remote ENDPOINT`. The session host stores a private copy of each file, up to 12,000,000 bytes per file.
 
 The queue shows attached files by name. Open a queued message to see the full file paths, view images, or play recordings. Choose **Copy CLI command** in a saved queued message to read that prompt from the terminal on the same installation. The queue list loads text and attachment labels first. If an attachment fails to load, choose **Retry attachments** in the message.

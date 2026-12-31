@@ -2642,8 +2642,17 @@ impl BottomPane {
         !self.has_active_view() && self.composer.image_paste_is_current()
     }
 
+    pub(crate) fn reserve_file_attachment(&mut self, cancel: CancellationToken) {
+        self.prepare_composer_clipboard_paste();
+        self.composer.reserve_file_attachment(cancel);
+    }
+
     pub(crate) fn finish_image_paste(&mut self, paths: Vec<tempfile::TempPath>) {
         self.composer.finish_image_paste(paths);
+    }
+
+    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) {
+        self.composer.finish_file_attachment(name, reference);
     }
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {

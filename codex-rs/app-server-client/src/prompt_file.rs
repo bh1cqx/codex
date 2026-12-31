@@ -89,7 +89,8 @@ pub async fn upload_prompt_files(
         .await
 }
 
-async fn upload_prompt_file(
+/// Upload one file and return its quoted daemon-host path as prompt text.
+pub async fn upload_prompt_file(
     handle: AppServerRequestHandle,
     request_id: RequestId,
     thread_id: ThreadId,

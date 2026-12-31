@@ -15,6 +15,12 @@ impl ChatComposer {
         self.footer.image_submit_blocked = false;
     }
 
+    pub(crate) fn reserve_file_attachment(&mut self, cancel: CancellationToken) {
+        self.draft.implicit_image_paste = None;
+        self.draft.textarea.reserve_file_attachment(cancel);
+        self.footer.image_submit_blocked = false;
+    }
+
     // Only an explicit image paste can take precedence over a leading shell command.
     pub(super) fn prepare_shell_prefix(&mut self) -> bool {
         if let Some(cancel) = self.draft.implicit_image_paste.take() {
@@ -45,5 +51,77 @@ impl ChatComposer {
         let paths = self.app_event_tx.pasted_images.register_clipboard(files);
         self.attach_images_at(paths, target);
         self.sync_popups();
+    }
+
+    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) {
+        self.flush_pending_paste_burst();
+        let Some(target) = self.draft.textarea.pending_image_target() else {
+            return;
+        };
+        let started = self.begin_direct_edit();
+        let mut label = format!("[File: {name}] ");
+        let mut number = 1;
+        while self
+            .draft
+            .pending_pastes
+            .iter()
+            .any(|(key, _)| key == &label)
+        {
+            number += 1;
+            label = format!("[File {number}: {name}] ");
+        }
+        self.draft.textarea.insert_image_at(target, &label);
+        self.draft
+            .pending_pastes
+            .push((label, format!("{reference} ")));
+        if started {
+            self.finish_edit();
+        }
+        self.sync_popups();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bottom_pane::chat_composer::test_support::new_test_composer;
+
+    #[test]
+    fn file_attachment_preserves_typed_draft_and_distinguishes_equal_names() {
+        let (mut composer, _events) = new_test_composer();
+        let first = CancellationToken::new();
+        composer.reserve_file_attachment(first.clone());
+        assert!(composer.guard_pending_image());
+        composer.insert_str("Review both");
+        composer.finish_file_attachment("memo.docx", r#"Attached file "/a/memo.docx""#.into());
+        first.cancel();
+        assert_eq!(
+            composer.draft.textarea.text(),
+            "[File: memo.docx] Review both"
+        );
+        assert_eq!(
+            composer.draft.textarea.cursor(),
+            composer.draft.textarea.text().len()
+        );
+        composer.insert_str(" ");
+        let second = CancellationToken::new();
+        composer.reserve_file_attachment(second.clone());
+        composer.finish_file_attachment("memo.docx", r#"Attached file "/b/memo.docx""#.into());
+        second.cancel();
+        assert!(!composer.guard_pending_image());
+        assert!(
+            composer
+                .draft
+                .textarea
+                .text()
+                .contains("[File 2: memo.docx]")
+        );
+        let (text, _) = composer
+            .prepare_submission_text(false)
+            .expect("file prompt");
+        assert_eq!(
+            text.trim_end(),
+            r#"Attached file "/a/memo.docx" Review both Attached file "/b/memo.docx""#
+        );
     }
 }

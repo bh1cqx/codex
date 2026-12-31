@@ -1,0 +1,68 @@
+//! Stage ordinary files in the invoking conversation's draft.
+
+use super::*;
+use tokio_util::sync::CancellationToken;
+
+impl ChatWidget {
+    pub(super) fn open_prompt_file_path(&mut self) {
+        let Some(thread_id) = self.thread_id() else {
+            self.add_error_message("Wait for the session to open before attaching a file.".into());
+            return;
+        };
+        let tx = self.event_sender().clone();
+        let view = CustomPromptView::new(
+            "Attach a local file".into(),
+            "Enter a file path on this computer".into(),
+            String::new(),
+            None,
+            Box::new(move |path| {
+                tx.send(AppEvent::StagePromptFile {
+                    thread_id,
+                    path: PathBuf::from(path),
+                });
+            }),
+        );
+        self.bottom_pane.show_text_prompt(view);
+        self.request_redraw();
+    }
+
+    pub(super) fn stage_prompt_file(&mut self, argument: &str) {
+        let Some(thread_id) = self.thread_id() else {
+            self.add_error_message("Wait for the session to open before attaching a file.".into());
+            return;
+        };
+        let Some(path) = crate::clipboard_paste::normalize_pasted_path(argument) else {
+            self.add_error_message(
+                "Use /attach with one file path. Quote paths that contain spaces.".into(),
+            );
+            return;
+        };
+        self.app_event_tx
+            .send(AppEvent::StagePromptFile { thread_id, path });
+    }
+
+    pub(crate) fn reserve_prompt_file(&mut self, cancel: CancellationToken) {
+        self.bottom_pane.reserve_file_attachment(cancel);
+        self.request_redraw();
+    }
+
+    pub(crate) fn finish_prompt_file(
+        &mut self,
+        thread_id: ThreadId,
+        cancel: CancellationToken,
+        reference: Result<(String, String), String>,
+    ) {
+        if cancel.is_cancelled() || self.thread_id() != Some(thread_id) {
+            cancel.cancel();
+            return;
+        }
+        match reference {
+            Ok((name, text)) => self.bottom_pane.finish_file_attachment(&name, text),
+            Err(error) => self.add_error_message(
+                codex_utils_cli::sanitize_terminal_text(error.into()).into_owned(),
+            ),
+        }
+        cancel.cancel();
+        self.request_redraw();
+    }
+}

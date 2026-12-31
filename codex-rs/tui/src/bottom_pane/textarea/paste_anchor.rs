@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct PasteAnchor {
     cancel: CancellationToken,
     _cancel: tokio_util::sync::DropGuard,
+    file: bool,
     range: Range<usize>,
 }
 
@@ -40,11 +41,26 @@ impl TextArea {
     }
 
     pub(crate) fn reserve_image_paste(&mut self, cancel: CancellationToken) {
+        self.reserve_paste(cancel, false);
+    }
+
+    pub(crate) fn reserve_file_attachment(&mut self, cancel: CancellationToken) {
+        self.reserve_paste(cancel, true);
+    }
+
+    fn reserve_paste(&mut self, cancel: CancellationToken, file: bool) {
         self.paste_anchor = Some(PasteAnchor {
             _cancel: cancel.clone().drop_guard(),
             cancel,
+            file,
             range: self.edit_target().range,
         });
+    }
+
+    pub(crate) fn is_file_attachment_pending(&self) -> bool {
+        self.paste_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.file && !anchor.cancel.is_cancelled())
     }
 
     pub(crate) fn pending_image_target(&self) -> Option<EditTarget> {

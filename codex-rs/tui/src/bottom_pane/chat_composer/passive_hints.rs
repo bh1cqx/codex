@@ -269,11 +269,17 @@ impl ChatComposer {
         if self.image_paste_is_current()
             && !options.footer.is_some_and(TranscriptFooter::is_interactive)
         {
-            let reminder = self
-                .footer
-                .image_submit_blocked
-                .then_some(PASTE_REVIEW_HINT);
-            let forms = reminder.into_iter().chain(["Paste pending."]);
+            let file = self.draft.textarea.is_file_attachment_pending();
+            let reminder = self.footer.image_submit_blocked.then_some(if file {
+                "Attaching file. Review the draft before sending."
+            } else {
+                PASTE_REVIEW_HINT
+            });
+            let forms = reminder.into_iter().chain([if file {
+                "Attaching file…"
+            } else {
+                "Paste pending."
+            }]);
             hints.add(Action, forms.map(|text| text.dim().into()));
             return Some(hints);
         }

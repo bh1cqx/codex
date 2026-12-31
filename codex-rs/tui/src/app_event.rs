@@ -1183,6 +1183,16 @@ pub(crate) enum AppEvent {
         result: Result<ConnectorsSnapshot, String>,
     },
 
+    StagePromptFile {
+        thread_id: ThreadId,
+        path: PathBuf,
+    },
+    PromptFileReady {
+        thread_id: ThreadId,
+        cancel: CancellationToken,
+        reference: Result<(String, String), String>,
+    },
+
     /// Start a working tree diff in the invoking conversation.
     OpenDiff {
         thread_id: Option<ThreadId>,

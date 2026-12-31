@@ -396,6 +396,8 @@ impl ThreadView {
             | AppEvent::UpdateLunaReserveReasoning { .. }
             | AppEvent::PersistServiceTierSelection { .. }
             | AppEvent::ExportTranscript { .. }
+            | AppEvent::StagePromptFile { .. }
+            | AppEvent::PromptFileReady { .. }
             | AppEvent::OpenTranscriptExportFilePrompt { .. }
             | AppEvent::OpenReviewBranchPicker(_)
             | AppEvent::OpenReviewCommitPicker(_)

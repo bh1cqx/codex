@@ -30,6 +30,7 @@ mod path;
 mod prompt_file;
 use codex_app_server_remote_client as remote;
 use codex_app_server_remote_client::event_queue;
+pub use prompt_file::upload_prompt_file;
 pub use prompt_file::upload_prompt_files;
 mod remote_addr;
 pub use cloud::CLOUD_RECOVERY_NETWORK_BLOCKED;
