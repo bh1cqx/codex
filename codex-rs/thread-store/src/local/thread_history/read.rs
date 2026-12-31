@@ -286,30 +286,53 @@ impl LocalThreadStore {
         }
         let lineage = walk.finish().await?;
         let mut db = pool.begin().await?;
-        let cwd = 'turns: {
-            for turn in &page.rows {
-                // A continued turn can have items on both sides of its fork boundary.
-                for segment in lineage.segments().iter().rev() {
-                    let mut query = selected_turn_items(
-                        "SELECT item_json -> '$.cwd'",
-                        segment,
-                        std::iter::once(turn.turn_id.as_str()),
-                    )?;
-                    query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution'))
-                             AND json_type(item_json, '$.cwd') != 'null'
-                             ORDER BY rollout_ordinal DESC");
-                    let mut rows = query.build_query_scalar::<String>().fetch(&mut *db);
-                    while let Some(raw) = rows.try_next().await? {
-                        let path: String =
-                            serde_json::from_str(&raw).map_err(super::thread_history_error)?;
-                        if Path::new(&path).is_absolute() {
-                            break 'turns Some(path);
-                        }
+        let mut best = page.rows.len();
+        let mut cwd = None;
+        for segment in lineage.segments().iter().rev() {
+            let mut start = 0;
+            while start < best {
+                let end = best.min(start + 8);
+                let turns = &page.rows[start..end];
+                let mut query = segment_items(
+                    "WITH commands AS NOT MATERIALIZED (SELECT turn_id, rollout_ordinal, item_json",
+                    segment,
+                )?;
+                query.push(" AND (item_type = 'commandExecution' OR (item_type = '' AND json_extract(item_json, '$.type') = 'commandExecution'))
+                             AND json_type(item_json, '$.cwd') != 'null')
+                             SELECT turn_id, item_json -> '$.cwd' FROM commands WHERE turn_id = COALESCE(");
+                // COALESCE stops the indexed seeks at the newest turn containing a candidate.
+                for turn in turns {
+                    query
+                        .push("(SELECT turn_id FROM commands WHERE turn_id = ")
+                        .push_bind(&turn.turn_id)
+                        .push(" ORDER BY rollout_ordinal DESC LIMIT 1),");
+                }
+                query.push("NULL) ORDER BY rollout_ordinal DESC");
+                let mut rows = query.build_query_as::<(String, String)>().fetch(&mut *db);
+                let mut rank = None;
+                while let Some((turn, raw)) = rows.try_next().await? {
+                    let rank = *rank.get_or_insert_with(|| {
+                        start
+                            + turns
+                                .iter()
+                                .position(|row| row.turn_id == turn)
+                                .expect("query selected a requested turn")
+                    });
+                    let path: String =
+                        serde_json::from_str(&raw).map_err(super::thread_history_error)?;
+                    if Path::new(&path).is_absolute() {
+                        best = rank;
+                        cwd = Some(path);
+                        break;
                     }
                 }
+                // All paths in the selected turn can be relative in older histories.
+                start = rank.map_or(end, |rank| rank + 1);
             }
-            None
-        };
+            if best == 0 {
+                break;
+            }
+        }
         db.commit().await?;
         Ok(cwd)
     }
@@ -527,10 +550,9 @@ async fn load_full_turn_items(
     Ok(())
 }
 
-fn selected_turn_items<'a>(
+fn segment_items(
     columns: &'static str,
     segment: &RolloutLineageSegment,
-    turn_ids: impl Iterator<Item = &'a str>,
 ) -> ThreadStoreResult<QueryBuilder<Sqlite>> {
     let mut query = QueryBuilder::new(columns);
     query
@@ -543,6 +565,15 @@ fn selected_turn_items<'a>(
             .push(" AND rollout_ordinal < ")
             .push_bind(sqlite_integer(end, "rollout ordinal")?);
     }
+    Ok(query)
+}
+
+fn selected_turn_items<'a>(
+    columns: &'static str,
+    segment: &RolloutLineageSegment,
+    turn_ids: impl Iterator<Item = &'a str>,
+) -> ThreadStoreResult<QueryBuilder<Sqlite>> {
+    let mut query = segment_items(columns, segment)?;
     query.push(" AND turn_id IN (");
     let mut ids = query.separated(", ");
     for id in turn_ids {
