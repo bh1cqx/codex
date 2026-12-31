@@ -772,6 +772,15 @@ impl RuntimeKeymap {
         }
     }
 
+    pub(crate) fn attach_file_shortcut(&self) -> Option<KeyBinding> {
+        let key = key_hint::plain(KeyCode::F(6));
+        let contexts = KeymapContextSet::new(KeymapContext::Composer)
+            .with(KeymapContext::Editor)
+            .with(KeymapContext::Global)
+            .with(KeymapContext::Chat);
+        (!self.has_binding_or_prefix(KeyCode::F(6).into(), contexts)).then_some(key)
+    }
+
     /// Ctrl paste is reserved. Alt paste yields to any active binding or chord prefix.
     pub(crate) fn allows_image_paste(&self, event: KeyEvent, contexts: KeymapContextSet) -> bool {
         if event.modifiers.contains(KeyModifiers::CONTROL) {

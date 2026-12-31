@@ -92,6 +92,33 @@ mod tests {
     use crate::bottom_pane::chat_composer::test_support::new_test_composer;
 
     #[test]
+    fn file_attachment_shortcut_preserves_the_draft_and_respects_existing_bindings() {
+        let (mut composer, _events) = new_test_composer();
+        composer.insert_str("Review both");
+        let key = KeyCode::F(6).into();
+        let (result, _) = composer.handle_key_event_without_popup(key);
+        assert!(matches!(result, InputResult::Command(SlashCommand::Attach)));
+        assert_eq!(composer.draft.textarea.text(), "Review both");
+
+        let pending = CancellationToken::new();
+        composer.reserve_file_attachment(pending.clone());
+        assert!(matches!(
+            composer.handle_key_event_without_popup(key).0,
+            InputResult::None
+        ));
+        assert!(!pending.is_cancelled());
+        pending.cancel();
+
+        composer.keymap.editor.move_left = vec![key_hint::plain(KeyCode::F(6))];
+        assert!(composer.keymap.attach_file_shortcut().is_none());
+        assert!(matches!(
+            composer.handle_key_event_without_popup(key).0,
+            InputResult::None
+        ));
+        assert!(composer.draft.textarea.cursor() < composer.draft.textarea.text().len());
+    }
+
+    #[test]
     fn file_attachment_preserves_typed_draft_and_distinguishes_equal_names() {
         let (mut composer, _events) = new_test_composer();
         let first = CancellationToken::new();

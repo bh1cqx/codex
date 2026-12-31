@@ -37,6 +37,7 @@
 //! Completion menus stay closed in shell mode so shell syntax remains literal.
 //! Literal leading bangs remain ordinary messages on submission and during same-draft restoration.
 //! A recalled slash stays literal through edits, restore and undo until the slash itself is replaced.
+//! F6 opens the local file prompt without submitting the draft and yields to configured bindings.
 //! Vim Replace preserves the overwritten leading grapheme until Backspace removes an absorbed `!`.
 //! The plain-text preset keeps command prefixes literal, including `!`, so Enter and Tab
 //! submit ordinary text without enabling shell mode.
@@ -3657,6 +3658,22 @@ impl ChatComposer {
 
     /// Handle key event when no popup is visible.
     fn handle_key_event_without_popup(&mut self, key_event: KeyEvent) -> (InputResult, bool) {
+        if key_event.code == KeyCode::F(6)
+            && key_event.kind == KeyEventKind::Press
+            && self.config.slash_commands_enabled
+            && self.input_enabled()
+            && !self.is_bang_shell_command()
+            && self
+                .keymap
+                .attach_file_shortcut()
+                .is_some_and(|key| key.is_press(key_event))
+        {
+            self.flush_pending_input();
+            if self.guard_pending_image() {
+                return (InputResult::None, true);
+            }
+            return (InputResult::Command(SlashCommand::Attach), true);
+        }
         if let Some((result, redraw)) = self.handle_remote_image_selection_key(&key_event) {
             return (result, redraw);
         }

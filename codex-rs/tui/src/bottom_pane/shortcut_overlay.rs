@@ -41,6 +41,7 @@ pub(crate) struct ShortcutGuideKeys {
     view: Option<KeyCode>,
     layer: Option<KeyCode>,
     paste_image: Option<ShortcutHint>,
+    attach_file: Option<ShortcutHint>,
 }
 
 impl ShortcutGuideKeys {
@@ -69,6 +70,7 @@ impl ShortcutGuideKeys {
         Self {
             view: free.next(),
             layer: free.next(),
+            attach_file: keymap.attach_file_shortcut().map(Into::into),
             paste_image: keymap
                 .allows_image_paste(KeyEvent::new(code, modifiers), composer)
                 .then_some(paste_image.into()),
@@ -246,6 +248,7 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
     let compose = vec![
         Entry::key(key_hint::plain(K::Char('/')), "Commands"),
         Entry::key(key_hint::plain(K::Char('@')), "Mention files"),
+        Entry::hint(hints.shortcut_guide.attach_file, "Attach a file"),
         Entry::key(key_hint::plain(K::Char('!')), "Shell command"),
         Entry::hint(hints.insert_newline, "New line"),
         Entry::hint(hints.shortcut_guide.paste_image, "Paste image"),
