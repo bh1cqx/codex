@@ -403,7 +403,7 @@ pub fn search_legacy_turn_occurrences_in_order(
     turns: &[Turn],
     params: &SearchThreadOccurrencesParams,
     direction: SortDirection,
-    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+    turn_cursor: impl FnMut(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
     let mut items = Vec::new();
     let page =
@@ -431,7 +431,7 @@ pub fn count_legacy_turn_occurrences_in_order(
     turns: &[Turn],
     params: &SearchThreadOccurrencesParams,
     direction: SortDirection,
-    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+    turn_cursor: impl FnMut(usize) -> ThreadStoreResult<String>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
     scan_legacy_turn_occurrences(turns, params, direction, turn_cursor, None)
 }
@@ -440,7 +440,7 @@ fn scan_legacy_turn_occurrences(
     turns: &[Turn],
     params: &SearchThreadOccurrencesParams,
     direction: SortDirection,
-    turn_cursor: impl Fn(usize) -> ThreadStoreResult<String>,
+    mut turn_cursor: impl FnMut(usize) -> ThreadStoreResult<String>,
     mut excerpts: Option<&mut Vec<StoredThreadOccurrence>>,
 ) -> ThreadStoreResult<ThreadOccurrenceCountPage> {
     validate_search(params)?;

@@ -1219,10 +1219,7 @@ impl ThreadRequestProcessor {
                     != Some(ThreadHistoryMode::Paginated) =>
             {
                 let turns = self.legacy_turns_for_page(thread_id).await?;
-                let mut matches = turns
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, turn)| turn.id == params.turn_id);
+                let mut matches = turns.iter().filter(|turn| turn.id == params.turn_id);
                 let first = matches.next();
                 if matches.next().is_some() {
                     return Err(invalid_request(
@@ -1230,8 +1227,8 @@ impl ThreadRequestProcessor {
                     ));
                 }
                 first
-                    .map(|(index, _)| {
-                        serialize_thread_turns_cursor(&turns, index, /*include_anchor*/ true)
+                    .map(|turn| {
+                        ThreadTurnsCursor::encode(&turn.id, /*include_anchor*/ true, 0)
                     })
                     .transpose()?
             }
@@ -4924,13 +4921,7 @@ impl ThreadRequestProcessor {
                     return Err(unsupported_thread_store_operation(operation));
                 }
                 let turns = self.legacy_turns_for_page(thread_id).await?;
-                let turn_cursor = |index| {
-                    serialize_thread_turns_cursor(&turns, index, /*include_anchor*/ true).map_err(
-                        |err| ThreadStoreError::Internal {
-                            message: err.message,
-                        },
-                    )
-                };
+                let turn_cursor = legacy_search_turn_cursors(&turns);
                 match search_mode {
                     OccurrenceSearch::Count | OccurrenceSearch::ReverseCount => {
                         codex_thread_store::count_legacy_turn_occurrences_in_order(
@@ -8140,17 +8131,64 @@ fn serialize_thread_turns_cursor(
     index: usize,
     include_anchor: bool,
 ) -> Result<String, JSONRPCErrorError> {
-    let turn_id = &turns[index].id;
-    let occurrence = turns[..index]
-        .iter()
-        .filter(|turn| &turn.id == turn_id)
-        .count();
-    serde_json::to_string(&ThreadTurnsCursor {
-        turn_id: turn_id.clone(),
+    ThreadTurnsCursor::encode(
+        &turns[index].id,
         include_anchor,
-        occurrence: (occurrence > 0).then_some(occurrence),
-    })
-    .map_err(|err| internal_error(format!("failed to serialize cursor: {err}")))
+        legacy_turn_occurrence(turns, index),
+    )
+}
+
+fn legacy_turn_occurrence(turns: &[Turn], index: usize) -> usize {
+    let id = &turns[index].id;
+    turns[..index].iter().filter(|turn| &turn.id == id).count()
+}
+
+impl ThreadTurnsCursor {
+    fn encode(
+        turn_id: &str,
+        include_anchor: bool,
+        occurrence: usize,
+    ) -> Result<String, JSONRPCErrorError> {
+        serde_json::to_string(&Self {
+            turn_id: turn_id.to_owned(),
+            include_anchor,
+            occurrence: (occurrence > 0).then_some(occurrence),
+        })
+        .map_err(|err| internal_error(format!("failed to serialize cursor: {err}")))
+    }
+}
+
+fn legacy_search_turn_cursors(
+    turns: &[Turn],
+) -> impl FnMut(usize) -> Result<String, ThreadStoreError> + '_ {
+    let mut scan_budget = turns.len();
+    let ordinals = std::cell::LazyCell::new(move || {
+        let mut counts = HashMap::<&str, usize>::new();
+        turns
+            .iter()
+            .map(|turn| {
+                let count = counts.entry(&turn.id).or_default();
+                let ordinal = *count;
+                *count += 1;
+                ordinal
+            })
+            .collect::<Vec<_>>()
+    });
+    move |index| {
+        // Index attempts once repeated prefix scans would exceed one pass over the turns.
+        let occurrence = if index <= scan_budget {
+            scan_budget -= index;
+            legacy_turn_occurrence(turns, index)
+        } else {
+            scan_budget = 0;
+            ordinals[index]
+        };
+        ThreadTurnsCursor::encode(&turns[index].id, true, occurrence).map_err(|err| {
+            ThreadStoreError::Internal {
+                message: err.message,
+            }
+        })
+    }
 }
 
 fn parse_thread_turns_cursor(cursor: &str) -> Result<ThreadTurnsCursor, JSONRPCErrorError> {

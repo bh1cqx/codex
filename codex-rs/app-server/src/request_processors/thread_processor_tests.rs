@@ -656,6 +656,24 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
+    fn legacy_search_cursors_keep_attempt_ordinals_across_sparse_and_dense_pages() -> Result<()> {
+        let turns = ["a", "b", "a", "c", "b", "a"].map(|id| {
+            serde_json::from_value::<Turn>(json!({"id":id, "status":"completed", "items":[]}))
+                .unwrap()
+        });
+        for indices in [[0, 2, 4, 5, 5, 1], [5, 3, 2, 0, 4, 5]] {
+            let mut cursor = legacy_search_turn_cursors(&turns);
+            for index in indices {
+                assert_eq!(
+                    cursor(index)?,
+                    serialize_thread_turns_cursor(&turns, index, true).unwrap()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn scoped_legacy_occurrences_keep_repeated_attempt_anchors_and_bind_the_cursor() -> Result<()> {
         let id = " old/É ' ";
         let turn = |id: &str, number: i64| -> Result<Turn> {
