@@ -491,7 +491,7 @@ impl ThreadQueueRequestProcessor {
         let (loaded_thread, source, cwd) = if let Ok(thread) =
             self.thread_manager.get_thread(thread_id).await
         {
-            let snapshot = thread.config_snapshot().await;
+            let snapshot = thread.configured_snapshot().await;
             if snapshot.ephemeral {
                 return Err(invalid_request(format!(
                     "ephemeral thread does not support queued submissions: {thread_id}"

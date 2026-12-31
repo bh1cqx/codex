@@ -41,6 +41,7 @@ use owo_colors::Stream;
 use owo_colors::Style;
 use std::io::Result as IoResult;
 use std::net::SocketAddr;
+use std::ops::Deref;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -281,8 +282,8 @@ pub(crate) async fn run_websocket_connection<M, SinkError, StreamError>(
         .await;
 }
 
-pub(crate) enum IncomingWebSocketMessage {
-    Text(String),
+pub(crate) enum IncomingWebSocketMessage<T> {
+    Text(T),
     Binary(Bytes),
     Ping(Bytes),
     Pong,
@@ -293,13 +294,17 @@ pub(crate) enum IncomingWebSocketMessage {
 /// app-server transport needs, and constructs the only outbound frames it
 /// sends directly.
 pub(crate) trait AppServerWebSocketMessage: Sized {
+    type TextFrame: Deref<Target = str>;
+
     fn text(text: String) -> Self;
     fn binary(payload: Bytes) -> Self;
     fn pong(payload: Bytes) -> Self;
-    fn into_incoming(self) -> Option<IncomingWebSocketMessage>;
+    fn into_incoming(self) -> Option<IncomingWebSocketMessage<Self::TextFrame>>;
 }
 
 impl AppServerWebSocketMessage for AxumWebSocketMessage {
+    type TextFrame = axum::extract::ws::Utf8Bytes;
+
     fn text(text: String) -> Self {
         Self::Text(text.into())
     }
@@ -312,9 +317,9 @@ impl AppServerWebSocketMessage for AxumWebSocketMessage {
         Self::Pong(payload)
     }
 
-    fn into_incoming(self) -> Option<IncomingWebSocketMessage> {
+    fn into_incoming(self) -> Option<IncomingWebSocketMessage<Self::TextFrame>> {
         Some(match self {
-            Self::Text(text) => IncomingWebSocketMessage::Text(text.to_string()),
+            Self::Text(text) => IncomingWebSocketMessage::Text(text),
             Self::Binary(payload) => IncomingWebSocketMessage::Binary(payload),
             Self::Ping(payload) => IncomingWebSocketMessage::Ping(payload),
             Self::Pong(_) => IncomingWebSocketMessage::Pong,
@@ -324,6 +329,8 @@ impl AppServerWebSocketMessage for AxumWebSocketMessage {
 }
 
 impl AppServerWebSocketMessage for TungsteniteWebSocketMessage {
+    type TextFrame = tokio_tungstenite::tungstenite::Utf8Bytes;
+
     fn text(text: String) -> Self {
         Self::Text(text.into())
     }
@@ -336,9 +343,9 @@ impl AppServerWebSocketMessage for TungsteniteWebSocketMessage {
         Self::Pong(payload)
     }
 
-    fn into_incoming(self) -> Option<IncomingWebSocketMessage> {
+    fn into_incoming(self) -> Option<IncomingWebSocketMessage<Self::TextFrame>> {
         Some(match self {
-            Self::Text(text) => IncomingWebSocketMessage::Text(text.to_string()),
+            Self::Text(text) => IncomingWebSocketMessage::Text(text),
             Self::Binary(payload) => IncomingWebSocketMessage::Binary(payload),
             Self::Ping(payload) => IncomingWebSocketMessage::Ping(payload),
             Self::Pong(_) => IncomingWebSocketMessage::Pong,
@@ -427,13 +434,13 @@ async fn run_websocket_inbound_loop<M, StreamError>(
                 break;
             }
         };
-        let text = match message.into_incoming() {
+        let parsed = match message.into_incoming() {
             Some(IncomingWebSocketMessage::Text(text)) => {
                 if decoder.is_some() {
                     warn!("unexpected text on compressed websocket connection");
                     break;
                 }
-                text
+                parse_incoming_message(&text)
             }
             Some(IncomingWebSocketMessage::Binary(payload)) => {
                 let Some(decoder) = &mut decoder else {
@@ -441,7 +448,7 @@ async fn run_websocket_inbound_loop<M, StreamError>(
                     continue;
                 };
                 match decoder.decode(&payload) {
-                    Ok(text) => text,
+                    Ok(text) => parse_incoming_message(&text),
                     Err(err) => {
                         warn!("websocket decompression error: {err}");
                         break;
@@ -465,7 +472,7 @@ async fn run_websocket_inbound_loop<M, StreamError>(
             Some(IncomingWebSocketMessage::Close) => break,
             None => continue,
         };
-        let Some(message) = parse_incoming_message(&text) else {
+        let Some(message) = parsed else {
             continue;
         };
         if !enqueue_incoming_message(

@@ -21,6 +21,20 @@ use tokio_tungstenite::client_async;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[test]
+fn plain_websocket_text_keeps_its_frame_allocation() {
+    fn check<M: AppServerWebSocketMessage>() {
+        let text = String::from("queued file");
+        let original = text.as_ptr();
+        let Some(IncomingWebSocketMessage::Text(frame)) = M::text(text).into_incoming() else {
+            panic!("expected a text frame");
+        };
+        assert_eq!(frame.as_ptr(), original);
+    }
+    check::<AxumWebSocketMessage>();
+    check::<TungsteniteWebSocketMessage>();
+}
+
 #[tokio::test]
 async fn tcp_compression_negotiates_and_retains_history() -> Result<(), Box<dyn Error>> {
     for compression in [WebSocketCompression::Plain, WebSocketCompression::Zstd] {
