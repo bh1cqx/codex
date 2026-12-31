@@ -490,6 +490,21 @@ impl LocalThreadStore {
         live_writer::rollout_path(self, thread_id).await
     }
 
+    /// Returns no mode while the live writer still buffers its first header.
+    pub async fn live_history_mode(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<Option<ThreadHistoryMode>> {
+        let (recorder, _, mode) = live_writer::live_writer_parts(self, thread_id).await?;
+        let pending = recorder
+            .unpersisted_session_meta()
+            .await
+            .map_err(|error| ThreadStoreError::Internal {
+                message: error.to_string(),
+            })?;
+        Ok(pending.is_none().then_some(mode))
+    }
+
     /// Select only materialized rollout inputs without creating a file for untouched threads.
     pub(crate) async fn feedback_rollout_path(
         &self,

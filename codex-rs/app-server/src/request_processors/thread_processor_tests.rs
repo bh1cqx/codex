@@ -282,6 +282,37 @@ mod thread_processor_behavior_tests {
     use tempfile::TempDir;
 
     #[tokio::test]
+    async fn unmaterialized_history_does_not_select_legacy_replay() -> Result<()> {
+        use crate::request_processors::thread_lifecycle::test_processor;
+        use core_test_support::responses;
+        use core_test_support::test_codex::test_codex;
+
+        let server = responses::start_mock_server().await;
+        let test = test_codex()
+            .with_history_mode(ThreadHistoryMode::Paginated)
+            .build_with_auto_env(&server)
+            .await?;
+        let id = test.session_configured.thread_id;
+        let (processor, _outgoing) = test_processor(&test).await?;
+        let err = processor
+            .stored_turns_history_mode(id)
+            .await
+            .expect_err("no stored page before the first prompt");
+        assert_eq!(err.code, crate::error_code::INVALID_REQUEST_ERROR_CODE);
+        assert_eq!(err.message, unmaterialized_turns_message(id));
+        responses::mount_sse_once(&server, responses::sse_completed("first")).await;
+        test.submit_turn("Read the sample.").await?;
+        assert_eq!(
+            processor
+                .stored_turns_history_mode(id)
+                .await
+                .expect("stored page"),
+            Some(ThreadHistoryMode::Paginated)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn generic_message_page_reads_every_reply_before_projecting() -> Result<()> {
         use crate::request_processors::thread_lifecycle::test_processor;
         use core_test_support::responses;

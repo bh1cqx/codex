@@ -4716,14 +4716,34 @@ impl ThreadRequestProcessor {
         &self,
         thread_id: ThreadId,
     ) -> Result<Option<ThreadHistoryMode>, JSONRPCErrorError> {
-        // History paging only needs the contract in the selected rollout's header.
-        if let Some(store) = self.local_store()
-            && let Some(db) = store.state_db().await
-            && let Ok(Some(path)) = db.find_rollout_path_by_id(thread_id, None).await
-            && let Ok(header) = codex_rollout::read_session_meta_line(&path).await
-            && header.meta.id == thread_id
-        {
-            return Ok(Some(header.meta.history_mode));
+        if let Some(store) = self.local_store() {
+            match store.live_history_mode(thread_id).await {
+                Ok(Some(mode)) => return Ok(Some(mode)),
+                Ok(None) => {
+                    if let Ok(thread) = self.thread_manager.get_thread(thread_id).await
+                        && matches!(
+                            thread.turn_admission_state().await,
+                            codex_core::TurnAdmissionState::Admitted { .. }
+                        )
+                    {
+                        // Admission can precede the writer's first flushed header.
+                        store
+                            .persist_thread(thread_id, PersistContext::Standard)
+                            .await
+                            .map_err(thread_store_resume_read_error)?;
+                    } else {
+                        return Err(invalid_request(unmaterialized_turns_message(thread_id)));
+                    }
+                }
+                Err(_) => {}
+            }
+            if let Some(db) = store.state_db().await
+                && let Ok(Some(path)) = db.find_rollout_path_by_id(thread_id, None).await
+                && let Ok(header) = codex_rollout::read_session_meta_line(&path).await
+                && header.meta.id == thread_id
+            {
+                return Ok(Some(header.meta.history_mode));
+            }
         }
         let thread = self
             .read_stored_thread_for_read(thread_id, /*include_history*/ false)
