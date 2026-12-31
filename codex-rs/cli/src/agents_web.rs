@@ -310,7 +310,7 @@ impl WebState {
         }
         // The last waiting tab to leave drops the native watch.
         watches.retain(|_, slot| slot.upgrade().is_some_and(|watch| watch.peek().is_none()));
-        let wait = wait_for_writer_release(self.socket.clone(), key.0.clone(), thread);
+        let wait = wait_for_writer_release(key.0.clone(), thread);
         let watch = wait.map(Result::ok).boxed().shared();
         if let Some(slot) = watch.downgrade() {
             watches.insert(key, slot);
@@ -2914,53 +2914,25 @@ async fn wait_for_writer_close(home: &Path, id: ThreadId) -> anyhow::Result<()> 
     }
 }
 
-async fn wait_for_writer_release(
-    socket: PathBuf,
-    home: PathBuf,
-    id: ThreadId,
-) -> anyhow::Result<ThreadId> {
+async fn wait_for_writer_release(home: PathBuf, id: ThreadId) -> anyhow::Result<ThreadId> {
     #[cfg(target_os = "linux")]
     if wait_for_writer_close(&home, id).await.is_ok() {
         return Ok(id);
     }
-    let lock = codex_rollout::WriterLockCoordinator::new(&home).lock_path(id);
-    let mut peer =
-        DaemonRpc::new_with_human_approval(&socket, "codex_agents_web_writer_wait", false).await?;
-    // Register before checking the file so a release during setup isn't missed.
-    let directory = lock.parent().context("missing writer lock directory")?;
-    let watch = id.to_string();
-    let response = peer
-        .call("fs/watch", json!({"watchId":watch,"path":directory}))
-        .await?;
-    let response: codex_app_server_protocol::FsWatchResponse = serde_json::from_value(response)?;
-    anyhow::ensure!(
-        response.path.as_path() == directory,
-        "unexpected writer watch path"
-    );
-    if !tokio::fs::try_exists(&lock).await? {
-        return Ok(id);
-    }
-    while let Some(frame) = peer.socket.next().await {
-        let DaemonMessage::Text(text) = frame? else {
-            continue;
-        };
-        if !text.contains("\"fs/changed\"") {
-            continue;
+    poll_writer_release(&home, id).await?;
+    Ok(id)
+}
+
+async fn poll_writer_release(home: &Path, id: ThreadId) -> anyhow::Result<()> {
+    // Closing the writer can leave a stale file without a directory change.
+    let locks = Arc::new(codex_rollout::WriterLockCoordinator::new(home));
+    loop {
+        let owner = Arc::clone(&locks);
+        if tokio::task::spawn_blocking(move || owner.writer_is_available(id)).await?? {
+            return Ok(());
         }
-        if serde_json::from_str::<DaemonEnvelope>(&text)
-            .is_ok_and(|e| e.method == Some("fs/changed") && e.id.is_none())
-            && let Ok(note) = serde_json::from_str::<WithParams<FsChangedNotification>>(&text)
-            && note.params.watch_id == watch
-            && note
-                .params
-                .changed_paths
-                .iter()
-                .any(|p| p.as_path() == lock)
-        {
-            return Ok(id);
-        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    anyhow::bail!("writer watch disconnected")
 }
 
 impl DaemonRpc {

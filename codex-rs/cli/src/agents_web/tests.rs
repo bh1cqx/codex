@@ -637,6 +637,31 @@ async fn writer_close_rechecks_the_lease_when_the_lock_file_remains() -> anyhow:
     Ok(())
 }
 
+#[tokio::test]
+async fn fallback_writer_watch_detects_release_without_a_directory_change() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let locks = Arc::new(codex_rollout::WriterLockCoordinator::new(dir.path()));
+    let id = ThreadId::new();
+    let path = locks.lock_path(id);
+    let owner = locks.acquire(id)?;
+    let wait = poll_writer_release(dir.path(), id);
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait)
+            .await
+            .is_err()
+    );
+
+    let coordination = std::fs::File::open(path.parent().unwrap().join(".coordination.lock"))?;
+    coordination.lock_shared()?;
+    drop(owner);
+    drop(coordination);
+    assert!(path.exists());
+    tokio::time::timeout(Duration::from_secs(3), wait).await??;
+    assert!(path.exists());
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn contended_tabs_share_only_a_pending_watch_for_the_same_home_and_thread()
