@@ -2655,6 +2655,10 @@ impl BottomPane {
         self.composer.finish_file_attachment(name, reference);
     }
 
+    pub(crate) fn has_pending_prompt_file(&self) -> bool {
+        self.composer.has_pending_prompt_file()
+    }
+
     pub(crate) fn is_in_paste_burst(&self) -> bool {
         self.composer.is_in_paste_burst() || self.other_editor_in_paste_burst()
     }

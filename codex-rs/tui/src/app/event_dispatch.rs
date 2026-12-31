@@ -638,8 +638,8 @@ impl App {
             AppEvent::StagePromptFile { thread_id, path } => {
                 self.start_prompt_file_upload(app_server, thread_id, path);
             }
-            AppEvent::PromptFileReady { thread_id, cancel, reference } => {
-                self.chat_widget.finish_prompt_file(thread_id, cancel, reference);
+            AppEvent::PromptFileReady { thread_id, reservation, reference } => {
+                self.chat_widget.finish_prompt_file(thread_id, reservation.disarm(), reference);
             }
             AppEvent::OpenTranscriptExportFilePrompt { alternative_to, loaded_only } => {
                 match alternative_to {

@@ -79,6 +79,10 @@ impl ChatComposer {
         }
         self.sync_popups();
     }
+
+    pub(crate) fn has_pending_prompt_file(&self) -> bool {
+        self.draft.textarea.is_file_attachment_pending()
+    }
 }
 
 #[cfg(test)]

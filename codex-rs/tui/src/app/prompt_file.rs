@@ -20,6 +20,7 @@ impl App {
         }
         let cancel = CancellationToken::new();
         self.chat_widget.reserve_prompt_file(cancel.clone());
+        let reservation = cancel.clone().drop_guard();
         let handle = server.request_handle();
         let request = server.next_request_id();
         self.chat_widget.event_sender().send_when_ready(async move {
@@ -41,7 +42,7 @@ impl App {
             };
             AppEvent::PromptFileReady {
                 thread_id,
-                cancel,
+                reservation,
                 reference,
             }
         });

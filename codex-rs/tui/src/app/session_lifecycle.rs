@@ -1112,7 +1112,10 @@ impl App {
         let chat_widget = &self.thread_views.current().chat_widget;
         for (id, channel) in &self.threads.thread_event_channels {
             let requests = self.threads.overview.dispatched_requests.get_mut(id);
-            if requests.is_none() && !self.threads.overview.blank_sessions.contains_key(id) {
+            if requests.is_none()
+                && !self.threads.overview.blank_sessions.contains_key(id)
+                && !(chat_widget.thread_id() == Some(*id) && chat_widget.has_pending_prompt_file())
+            {
                 continue;
             }
             let mut store = channel.store.lock().await;

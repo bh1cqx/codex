@@ -1189,7 +1189,7 @@ pub(crate) enum AppEvent {
     },
     PromptFileReady {
         thread_id: ThreadId,
-        cancel: CancellationToken,
+        reservation: tokio_util::sync::DropGuard,
         reference: Result<(String, String), String>,
     },
 

@@ -46,6 +46,10 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn has_pending_prompt_file(&self) -> bool {
+        self.bottom_pane.has_pending_prompt_file()
+    }
+
     pub(crate) fn finish_prompt_file(
         &mut self,
         thread_id: ThreadId,
@@ -64,5 +68,23 @@ impl ChatWidget {
         }
         cancel.cancel();
         self.request_redraw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_prompt_file_completion_releases_its_reservation() {
+        let token = CancellationToken::new();
+        let completion = AppEvent::PromptFileReady {
+            thread_id: ThreadId::new(),
+            reservation: token.clone().drop_guard(),
+            reference: Err("Upload interrupted".into()),
+        };
+        assert!(!token.is_cancelled());
+        drop(completion);
+        assert!(token.is_cancelled());
     }
 }

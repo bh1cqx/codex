@@ -258,11 +258,11 @@ impl ThreadView {
         match event {
             AppEvent::PromptFileReady {
                 thread_id,
-                cancel,
+                reservation,
                 reference,
             } => self
                 .chat_widget
-                .finish_prompt_file(thread_id, cancel, reference),
+                .finish_prompt_file(thread_id, reservation.disarm(), reference),
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {
