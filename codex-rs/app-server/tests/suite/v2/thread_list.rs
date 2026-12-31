@@ -293,6 +293,62 @@ async fn thread_list_basic_empty() -> Result<()> {
 }
 
 #[tokio::test]
+async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Result<()> {
+    let home = TempDir::new()?;
+    create_minimal_config(home.path())?;
+    let mut matches = Vec::new();
+    for day in 1..=14 {
+        let (file, timestamp) = timestamp_at(2025, 2, day, 12, 0, 0);
+        let matched = matches!(day, 2 | 3);
+        let id = create_fake_rollout(
+            home.path(),
+            &file,
+            &timestamp,
+            if matched { "Straße" } else { "Field notes" },
+            Some("mock_provider"),
+            None,
+        )?;
+        if matched {
+            matches.push(id);
+        }
+    }
+    let mut server = init_mcp(home.path()).await?;
+    let first = list_threads(
+        &mut server,
+        None,
+        Some(1),
+        Some(vec!["mock_provider".into()]),
+        None,
+        None,
+    )
+    .await?;
+    let mut cursor = None;
+    for (page_no, expected) in [None, Some(&matches[1]), Some(&matches[0]), None]
+        .into_iter()
+        .enumerate()
+    {
+        let request = server.send_raw_request("thread/list/titleMatches", Some(serde_json::json!({
+            "searchTerm":"STRASSE", "useStateDbOnly":true, "cursor":cursor, "limit":1,
+            "modelProviders":["mock_provider"], "sortKey":"created_at", "sortDirection":"desc",
+        }))).await?;
+        let page: ThreadListResponse =
+            timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        let ids = page
+            .data
+            .iter()
+            .map(|thread| &thread.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, expected.into_iter().collect::<Vec<_>>());
+        if page_no == 0 {
+            assert_eq!(page.backwards_cursor, first.backwards_cursor);
+        }
+        cursor = page.next_cursor;
+        assert_eq!(cursor.is_some(), page_no < 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn thread_list_inclusions_reconcile_old_moved_and_archived_ids() -> Result<()> {
     let home = TempDir::new()?;
     create_minimal_config(home.path())?;

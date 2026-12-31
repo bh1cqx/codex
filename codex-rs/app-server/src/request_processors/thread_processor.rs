@@ -3971,8 +3971,8 @@ impl ThreadRequestProcessor {
         } else {
             THREAD_LIST_MAX_LIMIT
         };
-        let (mut stored_threads, next_cursor) = self
-            .list_threads_common(
+        let read_page = |cursor| {
+            self.list_threads_common(
                 page_size.clamp(1, maximum),
                 cursor,
                 store_sort_key,
@@ -3980,7 +3980,8 @@ impl ThreadRequestProcessor {
                 &filters,
                 Some,
             )
-            .await?;
+        };
+        let (mut stored_threads, mut next_cursor) = read_page(cursor).await?;
         let side_labels = matches!(
             filters.relation_filter,
             Some(StoreThreadRelationFilter::AttachedThreadsOf(_))
@@ -4004,9 +4005,27 @@ impl ThreadRequestProcessor {
             });
         }
         if let Some(matcher) = title_matcher {
-            stored_threads.retain(|thread| {
-                matcher.matches_session_title(thread.name.as_deref(), &thread.preview)
-            });
+            // Bound empty-page refills even for one-row requests.
+            let max_pages = ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize / THREAD_LIST_MAX_LIMIT;
+            let mut cursors = HashSet::new();
+            loop {
+                stored_threads.retain(|thread| {
+                    matcher.matches_session_title(thread.name.as_deref(), &thread.preview)
+                });
+                let Some(cursor) = &next_cursor else { break };
+                if !stored_threads.is_empty() {
+                    break;
+                }
+                if !cursors.insert(cursor.clone()) {
+                    return Err(internal_error(
+                        "thread title search returned a repeated cursor",
+                    ));
+                }
+                if cursors.len() >= max_pages {
+                    break;
+                }
+                (stored_threads, next_cursor) = read_page(next_cursor.take()).await?;
+            }
         }
         let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt
             && !stored_threads.is_empty())
