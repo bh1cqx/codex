@@ -1221,7 +1221,7 @@ async fn dispatch_cli(
     let session_remote = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
         Some(Subcommand::Export(options)) => Some(("export", &options.remote)),
-        Some(Subcommand::Turns(options)) => Some(("turns", &options.session.remote)),
+        Some(Subcommand::Turns(options)) => Some(("turns", &options.remote)),
         Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
         Some(Subcommand::SideChats(options)) => Some(("side-chats", &options.session.remote)),
@@ -2623,7 +2623,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::SideChats(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Worktree(command)) => command.config_overrides.shared.worktree,
-        Some(Subcommand::Turns(command)) => command.session.config_overrides.shared.worktree,
+        Some(Subcommand::Turns(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Find(command)) => command.session.config_overrides.shared.worktree,
         _ => false,
     };
