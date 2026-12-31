@@ -12,8 +12,8 @@ const turn = { id: "last", status: "completed", items: [
 
 function host() {
   const model = mockPreferences();
-  model.replaceOnDisk({ ...model.current, fontFamilies: {}, desktopFontSizes: { prompt: 17 },
-    mobileFontSizes: { reply: 16 }, desktopViewerFontSize: 19, mobileViewerFontSize: 15, copyFormat: "markdown" });
+  model.replaceOnDisk({ ...model.current, fontFamilies: {}, desktopFontSizes: { prompt: 17, other: 20 },
+    mobileFontSizes: { reply: 16, other: 18 }, desktopViewerFontSize: 19, mobileViewerFontSize: 15, copyFormat: "markdown" });
   const patches = [];
   const setup = fixture([id], (request) => {
     const { method, params, peer } = request;
@@ -98,6 +98,8 @@ async function verify(browser) {
     editor = await open(tab);
     await choose("Theme", "aurora");
     await editor.getByRole("radio", { name: "Light", exact: true }).check();
+    await choose("Desktop other text size", "24");
+    await expect(tab.locator(".row-title").first()).toHaveCSS("font-size", "26px");
     let release;
     const held = new Promise(resolve => { release = resolve; });
     const warm = await desktop.newPage();
@@ -108,12 +110,19 @@ async function verify(browser) {
       await family(warm, "#session-list[data-boot-rows] .row-project", /Verdana/);
       await expect(warm.locator("html")).toHaveAttribute("data-palette", "nord");
       await expect(warm.locator("html")).toHaveCSS("color-scheme", "dark");
-      service.model.replaceOnDisk({ ...service.model.current, palette: "lagoon", colorScheme: "system" });
+      const title = warm.locator("#session-list[data-boot-rows] .row-title").first();
+      await expect(title).toHaveCSS("font-size", "22px");
+      await warm.setViewportSize({ width: 365, height: 800 });
+      await expect(title).toHaveCSS("font-size", "20px");
+      service.model.replaceOnDisk({ ...service.model.current, palette: "lagoon", colorScheme: "system",
+        mobileFontSizes: { reply: 16, other: 21 } });
       release();
       await expect(warm.locator("html")).toHaveAttribute("data-palette", "lagoon");
       await expect(warm.locator("html")).toHaveAttribute("data-color-scheme", "system");
+      await expect(warm.locator(".row-title").first()).toHaveCSS("font-size", "23px");
     } finally { release(); await warm.close(); }
     await editor.getByRole("button", { name: "Cancel" }).click();
+    await expect(tab.locator(".row-title").first()).toHaveCSS("font-size", "22px");
 
     editor = await open(tab);
     const restore = () => editor.getByRole("button", { name: "Restore default fonts" }).click();
@@ -133,7 +142,7 @@ async function verify(browser) {
     await family(pop, '[data-item-id="answer"] code', /monospace/);
     assert.deepEqual(service.patches[1], {
       palette: "codex", fontFamilies: Object.fromEntries(Object.keys(families).map(k => [k, null])),
-      desktopFontSizes: { prompt: null }, mobileFontSizes: { reply: null }, desktopViewerFontSize: null, mobileViewerFontSize: null,
+      desktopFontSizes: { prompt: null, other: null }, mobileFontSizes: { reply: null, other: null }, desktopViewerFontSize: null, mobileViewerFontSize: null,
     });
     assert.equal(service.model.current.copyFormat, "markdown");
     assert.equal(await tab.evaluate(() => localStorage.getItem("codex-web-font-families")), null);

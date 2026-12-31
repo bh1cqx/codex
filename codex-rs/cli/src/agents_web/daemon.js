@@ -50,9 +50,6 @@ export const reasoningPreview = Symbol("latest reasoning part");
 export const itemLifecycle = Symbol("observed item lifecycle");
 const creationPosition = Symbol("native creation order");
 const CATALOG_EXCERPT_LENGTH = 240;
-export const MIN_FONT_SIZE = 11;
-export const MAX_FONT_SIZE = 24;
-export const FONT_ROLES = ["prompt", "reply", "other"];
 export const FONT_FAMILY_ROLES = ["general", "title", "list", "session", "code"];
 export const FONT_FAMILIES = ["system", "inter", "verdana", "georgia", "palatino", "mono"];
 export const DEFAULT_VIEWER = Object.freeze({
@@ -61,11 +58,6 @@ export const DEFAULT_VIEWER = Object.freeze({
   desktopViewerFontSize: 14,
   mobileViewerFontSize: 12,
 });
-function validFontSize(size) {
-  return (
-    Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE
-  );
-}
 function validFontOverrides(overrides, roles, valid, allowReset) {
   return (
     overrides !== null &&
@@ -78,7 +70,7 @@ function validFontOverrides(overrides, roles, valid, allowReset) {
   );
 }
 function validFontSizes(sizes, allowReset = false) {
-  return validFontOverrides(sizes, FONT_ROLES, validFontSize, allowReset);
+  return validFontOverrides(sizes, ccxBoot.FONT_ROLES, ccxBoot.validFontSize, allowReset);
 }
 export function validFontFamilies(families, allowReset = false) {
   return validFontOverrides(
@@ -3296,8 +3288,8 @@ export function createAgentClient({
       typeof diffWrap !== "boolean" ||
       typeof desktopViewerWrap !== "boolean" ||
       typeof mobileViewerWrap !== "boolean" ||
-      !validFontSize(desktopViewerFontSize) ||
-      !validFontSize(mobileViewerFontSize) ||
+      !ccxBoot.validFontSize(desktopViewerFontSize) ||
+      !ccxBoot.validFontSize(mobileViewerFontSize) ||
       (Object.hasOwn(preferences, "desktopFontSizes") &&
         !validFontSizes(preferences.desktopFontSizes)) ||
       (Object.hasOwn(preferences, "mobileFontSizes") &&
@@ -13970,7 +13962,7 @@ export function createAgentClient({
           !validFontSizes(value, true)
         )
           throw new Error(
-            `Text sizes must be whole numbers between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
+            `Text sizes must be whole numbers between ${ccxBoot.MIN_FONT_SIZE} and ${ccxBoot.MAX_FONT_SIZE} pixels.`,
           );
         if (
           (key === "desktopKeepCurrentGroupCollapsed" ||
@@ -13994,11 +13986,11 @@ export function createAgentClient({
           throw new Error("Choose whether viewer lines should wrap.");
         if (
           (key === "desktopViewerFontSize" || key === "mobileViewerFontSize") &&
-          !validFontSize(value) &&
+          !ccxBoot.validFontSize(value) &&
           !(value === null && state.preferences?.fontFamilies)
         )
           throw new Error(
-            `Viewer font size must be a whole number between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE} pixels.`,
+            `Viewer font size must be a whole number between ${ccxBoot.MIN_FONT_SIZE} and ${ccxBoot.MAX_FONT_SIZE} pixels.`,
           );
       }
       if (Object.hasOwn(patch, "installationName"))

@@ -22,6 +22,10 @@ const ccxBoot = (() => {
   } catch {}
   const fontCacheKey = "codex-web-font-families";
   let cachedFonts = null;
+  const FONT_ROLES = ["prompt", "reply", "other"];
+  const MIN_FONT_SIZE = 11;
+  const MAX_FONT_SIZE = 24;
+  const validFontSize = size => Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE;
   function paintFonts(families, draft) {
     const style = document.documentElement.style;
     for (const role of ["general", "title", "list", "session", "code"]) {
@@ -32,19 +36,47 @@ const ccxBoot = (() => {
       if (style.getPropertyValue(key) !== value) style.setProperty(key, value);
     }
   }
-  function applyFontFamilies(saved, draft) {
-    paintFonts(saved, draft);
-    const serialized = saved && Object.keys(saved).length ? JSON.stringify(saved) : null;
-    if (serialized === cachedFonts) return;
-    cachedFonts = serialized;
-    try {
-      if (serialized) localStorage.setItem(fontCacheKey, serialized);
-      else localStorage.removeItem(fontCacheKey);
-    } catch {}
+  function paintTextSizes(preferences, draft) {
+    const style = document.documentElement.style;
+    let otherChanged = false;
+    for (const device of ["desktop", "mobile"]) {
+      const key = device + "FontSizes", overrides = draft?.[key];
+      for (const role of FONT_ROLES) {
+        const size = overrides && Object.hasOwn(overrides, role) ? overrides[role] : preferences?.[key]?.[role];
+        const property = `--${device}-${role}-font-size`;
+        const value = validFontSize(size) ? `${size}px` : "";
+        if (style.getPropertyValue(property) !== value) {
+          style.setProperty(property, value);
+          if (role === "other") otherChanged = true;
+        }
+      }
+    }
+    return otherChanged;
+  }
+  function applyFonts(preferences, draft) {
+    paintFonts(preferences.fontFamilies, draft?.fontFamilies);
+    const otherChanged = paintTextSizes(preferences, draft);
+    // Keep family keys at the top level for tabs with an older boot script.
+    const saved = { ...preferences.fontFamilies };
+    for (const key of ["desktopFontSizes", "mobileFontSizes"])
+      if (preferences[key] && Object.keys(preferences[key]).length) saved[key] = preferences[key];
+    const serialized = Object.keys(saved).length ? JSON.stringify(saved) : null;
+    if (serialized !== cachedFonts) {
+      cachedFonts = serialized;
+      try {
+        if (serialized) localStorage.setItem(fontCacheKey, serialized);
+        else localStorage.removeItem(fontCacheKey);
+      } catch {}
+    }
+    return otherChanged;
   }
   try {
     cachedFonts = localStorage.getItem(fontCacheKey);
-    if (cachedFonts) paintFonts(JSON.parse(cachedFonts));
+    if (cachedFonts) {
+      const saved = JSON.parse(cachedFonts);
+      paintFonts(saved);
+      paintTextSizes(saved);
+    }
   } catch {}
   const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
   function route() {
@@ -881,7 +913,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    applyFontFamilies, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
+    applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
     claimCatalog(list, entries) {
       if (!catalogPeer) return;

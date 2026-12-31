@@ -35,12 +35,9 @@ import {
   DEFAULT_VIEWER,
   FONT_FAMILIES,
   FONT_FAMILY_ROLES,
-  FONT_ROLES,
   validFontFamilies,
   RECENT_DIRECTORY_LIMIT,
   THREAD_PAGE,
-  MIN_FONT_SIZE,
-  MAX_FONT_SIZE,
   MAX_WEB_FRAME_BYTES,
   SESSION_COLORS,
   matchesSessionColor,
@@ -19739,25 +19736,6 @@ new ResizeObserver(([entry]) => {
   directoryListWidth = entry.contentRect.width;
   fitCatalogMetadata();
 }).observe(directoryList);
-function applyTextSizes(preferences, draft) {
-  const { style } = document.documentElement;
-  for (const device of ["desktop", "mobile"]) {
-    const key = `${device}FontSizes`;
-    const sizes = draft?.[key];
-    for (const role of FONT_ROLES) {
-      const size =
-        sizes && Object.hasOwn(sizes, role)
-          ? sizes[role]
-          : preferences[key]?.[role];
-      const property = `--${device}-${role}-font-size`;
-      const value = size == null ? "" : `${size}px`;
-      if (style.getPropertyValue(property) !== value) {
-        style.setProperty(property, value);
-        if (role === "other") fitCatalogMetadata();
-      }
-    }
-  }
-}
 let appliedAppearance;
 function applyTheme(preferences, draft = appearanceDraft) {
   if (!preferences || (!draft && appliedAppearance === preferences)) return;
@@ -19773,8 +19751,7 @@ function applyTheme(preferences, draft = appearanceDraft) {
     draft?.sessionColorStyle ?? preferences.sessionColorStyle ?? "marker";
   if (dataset.sessionColorStyle !== sessionColorStyle)
     dataset.sessionColorStyle = sessionColorStyle;
-  ccxBoot.applyFontFamilies(preferences.fontFamilies, draft?.fontFamilies);
-  applyTextSizes(preferences, draft);
+  if (ccxBoot.applyFonts(preferences, draft)) fitCatalogMetadata();
 }
 let installationName = "";
 let tabContext = "Agents";
@@ -20487,7 +20464,7 @@ function openPreferences(initial) {
     reply: "Replies",
     other: "Other text",
   };
-  for (const role of FONT_ROLES) {
+  for (const role of ccxBoot.FONT_ROLES) {
     const row = fontRows.insertRow();
     const heading = el("th", "", fontLabels[role]);
     heading.scope = "row";
@@ -20506,7 +20483,7 @@ function openPreferences(initial) {
     }
   }
   for (const select of body.querySelectorAll(".viewer-options select"))
-    for (let px = MIN_FONT_SIZE; px <= MAX_FONT_SIZE; px++)
+    for (let px = ccxBoot.MIN_FONT_SIZE; px <= ccxBoot.MAX_FONT_SIZE; px++)
       select.add(new Option(`${px} px`, String(px)));
   const fields = body.querySelectorAll("fieldset");
   const groups = body.querySelectorAll(":scope > fieldset, :scope > details");
