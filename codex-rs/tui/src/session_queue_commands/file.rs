@@ -1,10 +1,11 @@
 //! Upload explicitly selected local files before adding their daemon paths to a queue.
 
-use super::AppServerSession;
 use base64::engine::general_purpose::STANDARD;
 use base64::write::EncoderWriter;
 use codex_app_server_client::AppServerPath;
+use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadQueueUploadFileParams;
 use codex_app_server_protocol::ThreadQueueUploadFileResponse;
 use codex_app_server_protocol::UserInput;
@@ -52,21 +53,15 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
 }
 
 pub(super) async fn upload(
-    server: &mut AppServerSession,
+    handle: AppServerRequestHandle,
+    request_id: RequestId,
     thread_id: ThreadId,
     path: &Path,
 ) -> Result<UserInput> {
     let path = path.to_owned();
     let params = tokio::task::spawn_blocking(move || read_attachment(path, thread_id)).await??;
-    let request = ClientRequest::ThreadQueueUploadFile {
-        request_id: server.next_request_id(),
-        params,
-    };
-    let reply: ThreadQueueUploadFileResponse = match server
-        .request_handle()
-        .request_typed(request)
-        .await
-    {
+    let request = ClientRequest::ThreadQueueUploadFile { request_id, params };
+    let reply: ThreadQueueUploadFileResponse = match handle.request_typed(request).await {
         Err(err) if crate::app_server_session::is_method_not_found(&err) => {
             return Err(eyre!(
                 "The selected app server does not support queued file attachments. Update or restart it before retrying."

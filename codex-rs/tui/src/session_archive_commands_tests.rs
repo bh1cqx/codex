@@ -1059,17 +1059,19 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
         "stable-client-message-id"
     );
 
-    let attachment = temp_dir.path().join("notes with spaces.bin");
+    let attachment = temp_dir.path().join("notes with spaces.docx");
     let bytes = b"\0\xff\n".repeat(20_000);
     let bytes = &bytes[..bytes.len() - 1];
     std::fs::write(&attachment, bytes)?;
-    let files = [attachment];
+    let binary = temp_dir.path().join("dataset");
+    std::fs::write(&binary, [0, 1, 255])?;
+    let files = [attachment, binary];
     let queue_file = async |server: &mut AppServerSession| {
         run_session_queue_action_with_app_server(
             server,
             config.codex_home.as_path(),
             "saved-session",
-            None,
+            Some("Read these files"),
             &files,
             Some("queue-file"),
         )
@@ -1078,15 +1080,25 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
     let (_, first) = queue_file(&mut app_server).await?;
     let (_, retry) = queue_file(&mut app_server).await?;
     assert_eq!(first.queued_submission, retry.queued_submission);
-    let [codex_app_server_protocol::UserInput::Text { text, .. }] =
-        first.queued_submission.input.as_slice()
+    let [
+        codex_app_server_protocol::UserInput::Text { text: message, .. },
+        attachments @ ..,
+    ] = first.queued_submission.input.as_slice()
     else {
-        panic!("expected a single attachment path")
+        panic!("expected the prompt before its attachment paths")
     };
-    let stored: std::path::PathBuf =
-        serde_json::from_str(text.strip_prefix("Attached file ").expect("file reference"))?;
-    assert!(stored.starts_with(config.codex_home.join("attachments")));
-    assert_eq!(std::fs::read(stored)?, bytes);
+    assert_eq!(message, "Read these files");
+    assert_eq!(attachments.len(), files.len());
+    for (part, file) in attachments.iter().zip(files) {
+        let codex_app_server_protocol::UserInput::Text { text, .. } = part else {
+            panic!("expected an attachment path");
+        };
+        let stored: PathBuf =
+            serde_json::from_str(text.strip_prefix("Attached file ").expect("file reference"))?;
+        assert!(stored.starts_with(config.codex_home.join("attachments")));
+        assert_eq!(stored.file_name(), file.file_name());
+        assert_eq!(std::fs::read(stored)?, std::fs::read(file)?);
+    }
 
     let custom_thread_id = ThreadId::new();
     let custom_source = SessionSource::Custom("atlas".to_string());
