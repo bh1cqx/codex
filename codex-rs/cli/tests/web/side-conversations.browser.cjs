@@ -559,12 +559,6 @@ async function recentSideHeader(browser, mobile) {
     const working = nav.getByRole("button", { name: `${prompt} Active`, exact: true });
     const idle = nav.getByRole("button", { name: "Existing side", exact: true });
     await working.waitFor();
-    const badge = working.locator('.pill[data-status="working"]');
-    const fill = await badge.evaluate(el => getComputedStyle(el).backgroundColor);
-    assert.notEqual(fill, "rgba(0, 0, 0, 0)");
-    const catalog = page.locator(`.catalog-side-chat[data-side-id="${foreign}"]`);
-    await expect(catalog.locator('.pill[data-status="working"]')).toHaveCSS("background-color", fill);
-    await expect(page.locator(`.catalog-side-chat[data-side-id="${saved}"] .pill`)).toBeHidden();
     assert.deepEqual(await nav.locator("button bdi").allTextContents(), [prompt, "Existing side"]);
     assert.equal(await nav.locator("[aria-current]").count(), 0);
     assert.equal(await page.locator("#side-chooser").isVisible(), false);
@@ -684,6 +678,13 @@ async function distinguishRecentSideChats(browser, sharedTail) {
     const tag = sharedTail ? chats[0].id : chats[0].id.slice(-8);
     const button = page.locator(`.catalog-side-chat[data-side-id="${chats[0].id}"]`);
     await checkShortcut(button, tag);
+    const badge = button.locator('.pill[data-status="working"]');
+    await expect(badge).toBeVisible();
+    const fill = await badge.evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(fill, "rgba(0, 0, 0, 0)");
+    const inactive = page.locator(`.catalog-side-chat[data-side-id="${saved}"]`);
+    await expect(inactive).toBeVisible();
+    await expect(inactive.locator(".pill")).toBeHidden();
     const query = page.locator("#query");
     await query.fill("final · " + tag);
     await expect(button.locator("mark")).toHaveText(["final", " · " + tag]);
@@ -692,6 +693,7 @@ async function distinguishRecentSideChats(browser, sharedTail) {
     await body(page, "Parent reference only");
     const header = page.locator("#recent-side-chats button").filter({ hasText: tag });
     await checkShortcut(header, tag);
+    await expect(header.locator(".pill")).toHaveCSS("background-color", fill);
     await header.tap();
     await side(page, chats[0].id);
     await expect(header).toHaveAttribute("aria-current", "page");
