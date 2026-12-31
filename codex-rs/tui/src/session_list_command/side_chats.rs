@@ -358,9 +358,15 @@ mod tests {
                         .unwrap();
                 }
             });
-            let error = side_chat_rows(&mut session, parent, None, true, Some(1))
-                .await
-                .unwrap_err();
+            let error = side_chat_rows(
+                &mut session,
+                parent,
+                None,
+                Some(SavedSessionActivity::Working),
+                Some(1),
+            )
+            .await
+            .unwrap_err();
             let expected = if visible {
                 "cannot list saved side chats by parent"
             } else {
