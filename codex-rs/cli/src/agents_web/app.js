@@ -6647,24 +6647,6 @@ $("filters").onclick = (event) => {
   const target = event.target.closest("button[data-filter]");
   if (target) applyStatusFilter(target.dataset.filter);
 };
-document.addEventListener("keydown", (event) => {
-  if (
-    !sessionWindow &&
-    !isCompositionKey(event) &&
-    event.key === "/" &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    !event.target.closest(
-      "input,textarea,select,[contenteditable=true],dialog",
-    ) &&
-    $("catalog").offsetWidth
-  ) {
-    event.preventDefault();
-    $("query").focus();
-  }
-});
-
 // Preserve focus, expanded tool output and unanswered forms across daemon updates.
 const renderedLists = new WeakMap();
 const renderedCommands = new WeakMap();

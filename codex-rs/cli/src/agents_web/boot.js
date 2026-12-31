@@ -88,6 +88,17 @@ const ccxBoot = (() => {
     return { params, view, sessionWindow, singleThreadId, sessionIdPattern, thread };
   }
   const initialRoute = route();
+  window.addEventListener("keydown", event => {
+    if (event.key !== "/" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.metaKey || event.altKey || initialRoute.sessionWindow ||
+        event.target.closest?.("input, textarea, select, [contenteditable=true], dialog") ||
+        document.querySelector("dialog[open]") || !document.getElementById("catalog")?.offsetWidth) return;
+    const search = document.getElementById("query");
+    if (search) {
+      event.preventDefault();
+      search.focus();
+    }
+  });
   const { params, view, thread } = initialRoute;
   const fragmentToken = () => new URLSearchParams(location.hash.slice(1)).get("token");
   function readToken(fragment) {

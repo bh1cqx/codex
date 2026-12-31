@@ -237,6 +237,9 @@ async function verify(browser, mode) {
     const firstButton = early.first();
     if (mode === "opening search") {
       const query = page.locator("#query");
+      await page.keyboard.press("/");
+      await expect(query).toBeFocused();
+      await expect(query).toHaveValue("");
       await query.fill("RecEnt");
       await expect(early).toHaveCount(1);
       await expect(early).toHaveAttribute("data-thread-id", ids[0]);
