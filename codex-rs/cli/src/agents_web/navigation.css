@@ -243,9 +243,12 @@
   }
 }
 @media (max-height: 30rem) {
-  #navigator:has(#navigator-dates:not([hidden])) {
+  #navigator {
     --navigator-top: max(4px, env(safe-area-inset-top));
     max-height: calc(100dvh - var(--navigator-top) - max(4px, env(safe-area-inset-bottom)));
+  }
+  #navigator-list {
+    flex-shrink: 0;
   }
 }
 .navigator-option time {

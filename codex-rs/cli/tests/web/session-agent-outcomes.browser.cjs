@@ -248,6 +248,7 @@ async function check(browser, width, height, touch) {
       await expect(finder.locator("#navigator-empty")).toHaveText("No matching sessions.");
       await expect(options).toHaveCount(0);
     } else {
+      await expect(appendix).toBeInViewport({ ratio: 0.5 });
       await hit(appendix);
       await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(id(4));
     }
