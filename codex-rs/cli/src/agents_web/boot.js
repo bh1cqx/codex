@@ -231,6 +231,7 @@ const ccxBoot = (() => {
         if (pending) (openingStatuses ??= new Map()).set(params.threadId, params.status);
         const entry = openingCatalogRows?.get(params.threadId);
         if (entry) paintOpeningStatus(entry, params.status);
+        if (pending && openingQuery) queueCatalogRefresh();
       }
       return true;
     },
@@ -267,7 +268,7 @@ const ccxBoot = (() => {
     takeFrames(peer) {
       if (peer !== pending) return;
       const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, boundedCatalog, resume, locating, turnCursor, sideLink };
-      if (catalog && openingCatalogRows?.size && sameVisit()) {
+      if (catalog && openingCatalogRows && sameVisit()) {
         catalogPeer = peer;
         syncOpeningSelection?.();
       }
@@ -322,7 +323,7 @@ const ccxBoot = (() => {
   function clearPreview() {
     hidePreview();
     previewEvents?.abort();
-    previewEvents = refreshCatalog = undefined;
+    previewEvents = refreshCatalog = composingQuery = undefined;
   }
   function watchOpening(readyId, show, hide) {
     previewEvents = new AbortController();
@@ -375,7 +376,15 @@ const ccxBoot = (() => {
     pending.send(JSON.stringify({ id: handshake.openingId, method: "web/session/opening",
       params: { threadId: direct, preview: wantsPreview, ...(resumeHere && { resumeId: handshake.resumeId }) } }));
   }
-  let recentRows, pinnedRows, pinOrderComplete = false, catalogFocus, titleGraphemes, catalogFrame;
+  let recentRows, pinnedRows, pinOrderComplete = false, catalogFocus, titleGraphemes, catalogFrame, openingQuery;
+  let composingQuery;
+  function queueCatalogRefresh() {
+    if (catalogFrame) return;
+    catalogFrame = requestAnimationFrame(() => {
+      catalogFrame = 0;
+      if (catalog && !direct) refreshCatalog?.();
+    });
+  }
   let pendingCatalogPages, boundedCatalog = false;
   let rowPress, openCatalogRow, syncOpeningSelection;
   function clearRowPress() {
@@ -538,7 +547,9 @@ const ccxBoot = (() => {
     list.replaceChildren();
     list.removeAttribute("data-boot-rows");
     syncOpeningSelection?.();
-    document.getElementById("list-empty").hidden = false;
+    const empty = document.getElementById("list-empty");
+    empty.textContent = "Loading sessions…";
+    empty.hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
   function paintOpeningStatus(entry, status) {
@@ -631,8 +642,10 @@ const ccxBoot = (() => {
     const refresh = watchOpening("session-list", () => {
       const list = document.getElementById("session-list");
       if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
-      if (document.getElementById("query").value || document.getElementById("grouping").value !== "recent")
-        return hideCatalog();
+      if (document.getElementById("grouping").value !== "recent") return hideCatalog();
+      const query = (composingQuery ?? document.getElementById("query").value).trim();
+      openingQuery = query;
+      const match = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
@@ -645,6 +658,14 @@ const ccxBoot = (() => {
           // A recent row identifies a pin but does not give its section position.
           if (group === recent && !pinOrderComplete && row.section?.id === catalog[1].params.sectionId) continue;
           seen.add(row.id);
+          if (match) {
+            const status = openingStatuses?.get(row.id) ?? row.status;
+            const [, label] = reportedStatus(knownStatus(status) ? status : null, false, catalogNeedsInput(row));
+            const preview = typeof row.preview === "string" ? promptPreviewLabel(row.preview) : "";
+            const title = row.name || preview || row.agentNickname || "Untitled session";
+            if (![title, row.cwd, row.id, label, preview, row.model, row.modelProvider, row.gitInfo?.branch]
+              .some(text => typeof text === "string" && match.test(text))) continue;
+          }
           group.push(row);
         }
       }
@@ -699,16 +720,39 @@ const ccxBoot = (() => {
         watchCatalogTitles(list);
         list.setAttribute("data-boot-rows", "");
         list.append(batch);
-        document.getElementById("list-empty").hidden = true;
       }
+      const empty = document.getElementById("list-empty");
+      empty.hidden = pins.length + recent.length > 0;
+      if (!empty.hidden) empty.textContent = "No matches yet. Loading sessions…";
       if (focused && focused !== document.activeElement)
         (focused.isConnected ? focused : document.getElementById("catalog-title")).focus({ preventScroll: true });
     }, hideCatalog);
     if (!previewEvents) return;
     refreshCatalog = refresh;
     const options = { signal: previewEvents.signal };
-    for (const event of ["input", "change"])
-      document.addEventListener(event, () => { catalog = null; hideCatalog(); clearPreview(); }, options);
+    function changed(event) {
+      if (pending && event.target.id === "query") {
+        if (event.type === "compositionstart") composingQuery = event.target.value;
+        else if (!event.isComposing) {
+          composingQuery = undefined;
+          refresh();
+        }
+      } else {
+        catalog = null;
+        hideCatalog();
+        clearPreview();
+      }
+    }
+    for (const event of ["input", "change", "compositionstart", "compositionend"])
+      document.addEventListener(event, changed, options);
+    document.addEventListener("click", event => {
+      if (!pending || !event.target.closest?.("#clear-search")) return;
+      const field = document.getElementById("query");
+      composingQuery = undefined;
+      field.value = "";
+      field.focus();
+      refresh();
+    }, options);
   }
   function invalidatesOpening(msg) {
     return (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
@@ -769,12 +813,7 @@ const ccxBoot = (() => {
           // Show the first rows as soon as their markup exists. Batch later page updates.
           if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
             (refreshCatalog ?? watchCatalog)();
-          } else if (!catalogFrame && (!firstPins || page.data.length)) {
-            catalogFrame = requestAnimationFrame(() => {
-              catalogFrame = 0;
-              if (catalog && !direct) refreshCatalog?.();
-            });
-          }
+          } else if (!firstPins || page.data.length) queueCatalogRefresh();
         }
       }
     }
@@ -917,6 +956,7 @@ const ccxBoot = (() => {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
+    get openingQuery() { return openingQuery; },
     claimCatalog(list, entries) {
       if (!catalogPeer) return;
       catalogPeer = undefined;

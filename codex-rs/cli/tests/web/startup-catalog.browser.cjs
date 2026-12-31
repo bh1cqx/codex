@@ -60,6 +60,30 @@ async function verifyOpeningStatuses(browser) {
     await shows(pin.id, "input", "Needs input");
     await expect(row(pin.id)).toHaveAttribute("data-attention", "input");
 
+    const search = page.locator("#query");
+    const early = page.locator("#session-list[data-boot-rows] .session-row");
+    await search.fill("aPpRoVal");
+    await expect(early).toHaveCount(0);
+    await expect(page.locator("#list-empty")).toHaveText("No matches yet. Loading sessions…");
+    notify(active.id, { type: "active", activeFlags: ["waitingOnApproval"] });
+    await expect(early).toHaveCount(1);
+    await shows(active.id, "approval", "Approval");
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await expect(search).toBeFocused();
+    await expect(early).toHaveCount(5);
+    await search.evaluate(field => {
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.value = "pINNed";
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    });
+    await expect(early).toHaveCount(5);
+    await search.dispatchEvent("compositionend");
+    await expect(early).toHaveCount(1);
+    await expect(early).toHaveAttribute("data-thread-id", pin.id);
+    await search.fill("");
+    notify(active.id, { type: "idle" });
+    await shows(active.id, "idle", "Idle");
+
     releaseApp();
     await expect.poll(() => Boolean(freshRecent && freshPins)).toBe(true);
     await expect(page.locator("#session-list")).toHaveAttribute("data-boot-rows", "");
@@ -211,6 +235,25 @@ async function verify(browser, mode) {
     const early = page.locator("#session-list[data-boot-rows] .session-row");
     await expect.poll(() => early.evaluateAll(nodes => nodes.map(n => n.dataset.threadId))).toEqual([ids[1], ids[0]]);
     const firstButton = early.first();
+    if (mode === "opening search") {
+      const query = page.locator("#query");
+      await query.fill("RecEnt");
+      await expect(early).toHaveCount(1);
+      await expect(early).toHaveAttribute("data-thread-id", ids[0]);
+      await query.fill("[missing]");
+      await expect(early).toHaveCount(0);
+      await expect(page.locator("#list-empty")).toBeVisible();
+      releaseApp();
+      await expect(page.locator("#session-list")).not.toHaveAttribute("data-boot-rows", "");
+      await expect(page.locator("#connection")).toHaveAttribute("data-state", "connected");
+      await expect(query).toHaveValue("[missing]");
+      await expect(page.locator("#session-list .session-row")).toHaveCount(0);
+      await query.fill("");
+      await expect(page.locator("#session-list .session-row")).toHaveCount(2);
+      assert.equal(fresh.size, 0);
+      assert.deepEqual(resumed, []);
+      return;
+    }
     if (mode === "middle click") {
       const expected = [[origin + "/?thread=" + ids[1] + "&view=session#token=fixture", "_blank", "noopener,noreferrer"]];
       await firstButton.click({ button: "middle" });
@@ -402,6 +445,10 @@ async function verify(browser, mode) {
       assert.deepEqual(prefixes, texts.map(unit => unit.repeat(Math.floor(239 / unit.length)) + "…"));
     }
     if (activate) {
+      if (mode === "activate") {
+        await page.locator("#query").fill("PINNED");
+        await expect(early).toHaveCount(1);
+      }
       await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       assert.equal(await early.count(), 0);
@@ -983,6 +1030,7 @@ async function verifyStreamedCatalog(browser) {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await verifyOpeningStatuses(browser);
+    await verify(browser, "opening search");
     await compressedCatalogOrder(browser);
     await verifyStreamedCatalog(browser);
     for (const boot of [true, false])

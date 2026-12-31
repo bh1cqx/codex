@@ -9432,9 +9432,12 @@ function renderCatalog(calendarChanged = false) {
     catalogRowMatches = catalogMatch && new WeakMap();
   }
   const grouping = catalogGrouping;
-  if (query || grouping !== "recent" || filter !== "all" || catalogColor || catalogDirectory || state.selectedId)
+  if ((query && query !== ccxBoot.openingQuery) || grouping !== "recent" || filter !== "all" ||
+      catalogColor || catalogDirectory || state.selectedId) {
     clearOpeningCatalog();
+  }
   if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading") {
+    if (!threads.length && query) return;
     for (const id of ccxBoot.openingCatalogRows.keys()) if (!client.catalogRow(id)) return;
   }
   const defaultPage = grouping === "recent" && filter === "all" &&
