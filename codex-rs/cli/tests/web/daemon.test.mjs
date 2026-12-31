@@ -8259,6 +8259,60 @@ test("a visible saved session retries its writer without rereading history or st
   assert.ok(!peer.messages.some(({ method }) => method.startsWith("turn/")));
 });
 
+test("a released writer can replace the pending saved page on a verified visit", async t => {
+  const source = { subAgent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } } };
+  for (const mode of ["writable", "parent-owned", "contended-again", "new-visit", "switched-account"]) {
+    let history, retry, attempts = 0;
+    const busy = { code: -32600, message: "thread a already has an active writer" };
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.params?.threadId !== "a") return;
+      if (q.method === "thread/resume") {
+        if (++attempts === 1) p.receive({ id: q.id, error: busy });
+        else retry = q;
+      } else if (q.method === "thread/read") p.respond(q, { thread: row("a", 1, { source }) });
+      else if (q.method === "thread/turns/list") history = q;
+      else return;
+      return true;
+    });
+    const opening = client.openThread("a");
+    await until(() => history);
+    assert.equal(peer.messages.filter(q => q.method === "web/session/watchWriter").length, 1);
+    peer.notify("web/session/writerReleased", {threadId: "other"});
+    if (mode === "new-visit") await client.openThread(null);
+    peer.notify("web/session/writerReleased", {threadId: "a"});
+    peer.notify("web/session/writerReleased", {threadId: "a"});
+    if (mode === "new-visit") {
+      peer.respond(history, page([turn("stale")]));
+      await opening;
+      assert.equal(attempts, 1);
+      assert.equal(client.state.thread, null);
+      continue;
+    }
+    await until(() => retry);
+    if (mode === "contended-again") {
+      peer.receive({ id: retry.id, error: busy });
+      peer.respond(history, page([turn("saved")]));
+      await opening;
+      assert(client.showingSavedHistory && client.waitingForWriter);
+      assert.equal(client.state.thread.canAcceptDirectInput, false);
+      assert.deepEqual(client.state.turns.map(t => t.id), ["saved"]);
+      continue;
+    }
+    if (mode === "switched-account") peer.notify("account/updated", {});
+    const thread = row("a", 1, { source, ...(mode !== "parent-owned" && {canAcceptDirectInput: true}) });
+    peer.respond(retry, {thread, initialTurnsPage: page([turn("live")])});
+    await opening;
+    peer.respond(history, page([turn("stale")]));
+    await setImmediate();
+    assert.equal(attempts, 2);
+    if (mode === "switched-account") assert(!client.state.turns.length);
+    else {
+      assert.equal(client.state.thread.canAcceptDirectInput, mode === "writable");
+      assert.deepEqual(client.state.turns.map(t => t.id), ["live"]);
+    }
+  }
+});
+
 test("a writer release during a pending retry is consumed once after the reply", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rowA = row("a", 1, { canAcceptDirectInput: true });

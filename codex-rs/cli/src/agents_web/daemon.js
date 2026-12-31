@@ -1950,6 +1950,7 @@ export function createAgentClient({
   let canCheckDrainWriter = false;
   let drainQueueVisit = null;
   let writerRetry = null;
+  let openingWriter = null;
   let pendingRead = null;
   const catalogMarks = new Map();
   let holdUnread = false;
@@ -9211,6 +9212,7 @@ export function createAgentClient({
   }
 
   function stopWriterRetry() {
+    openingWriter = null;
     if (writerRetry) clearTimeout(writerRetry.timer);
     writerRetry = null;
   }
@@ -9219,7 +9221,7 @@ export function createAgentClient({
     return writerRetry !== null && drainingPeer === socket && !matchingBuilds && !writerRetry.released;
   }
 
-  function waitForWriter(id) {
+  function waitForWriter(id, opening) {
     stopWriterRetry();
     const retry = (writerRetry = { delay: 4000, timer: null, attempt: null, poll, watching });
     function watching() {
@@ -9271,8 +9273,9 @@ export function createAgentClient({
       }
       return retry.attempt;
     }
-    schedule();
-    watchWriter(id);
+    if (opening?.watching) watching();
+    else schedule();
+    if (!opening || opening.released) watchWriter(id);
   }
 
   function watchWriter(id) {
@@ -9296,8 +9299,9 @@ export function createAgentClient({
     const initialPage = history === INITIAL_HISTORY && !sideStorage && !fromOrigin && restoringEarlierTurn?.(id)
       ? HISTORY : history;
     const sameVisit = () => selection === generation && socket === peer;
+    let releasedResume = false;
     const current = () =>
-      sameVisit() && (!(direct || fromOrigin || reopening) || account === catalogAccount);
+      sameVisit() && (!(direct || fromOrigin || reopening || releasedResume) || account === catalogAccount);
     const parent = state.mainId;
     function verify(thread) {
       if (thread.id !== id)
@@ -9348,11 +9352,12 @@ export function createAgentClient({
           }
         }
         const earlyResume = direct && !reopening && bootResume?.threadId === id ? bootResume : null;
+        let release;
         function show(thread, page, readOnlyNotice = null) {
           verify(thread);
           state.openingMessage = null;
           const archivedPath = archivedRoot && thread.path?.replaceAll("\\", "/").startsWith(archivedRoot);
-          if (writerProbe && (thread.archived || thread.ephemeral || archivedPath))
+          if ((writerProbe || releasedResume) && (thread.archived || thread.ephemeral || archivedPath))
             throw new Error("This session is no longer available for writing.");
           if (singleThreadId && archivedPath) {
             if (sideStorage)
@@ -9409,11 +9414,11 @@ export function createAgentClient({
             // Stored spawned threads omit the live input capability until resume succeeds.
             if (readOnlyNotice === ACTIVE_WRITER_NOTICE && retrySessionWriter &&
                 !thread.ephemeral && !thread.archived && !archivedPath && thread.canAcceptDirectInput !== false)
-              waitForWriter(id);
+              waitForWriter(id, release);
           }
           state.thread = {
             ...thread,
-            ...((fromOrigin || readOnlyNotice || (reopening && thread.source?.subAgent?.thread_spawn)) && {
+            ...((fromOrigin || readOnlyNotice || ((reopening || releasedResume) && thread.source?.subAgent?.thread_spawn)) && {
               canAcceptDirectInput: !readOnlyNotice && thread.canAcceptDirectInput === true,
             }),
             isPinned: threadIsPinned(thread),
@@ -9495,9 +9500,8 @@ export function createAgentClient({
           }
         }
         let resumed = false;
-        try {
+        async function resume(warmSide) {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
-          const warmSide = fromOrigin?.kind === "side";
           const projection = conversationPage(initialPage, sideStorage);
           if (earlyResume) {
             bootResume = null;
@@ -9514,7 +9518,7 @@ export function createAgentClient({
               ...(!filePreviewOnly && { initialTurnsPage: projection }),
             },
             (result) => {
-              if (socket !== peer || ((direct || fromOrigin || reopening) && account !== catalogAccount)) return;
+              if (socket !== peer || ((direct || fromOrigin || reopening || releasedResume) && account !== catalogAccount)) return;
               if (!current() || (fromOrigin && !fromOrigin.current())) {
                 // A successful resume subscribes even when the user has already selected another thread.
                 if (
@@ -9561,6 +9565,9 @@ export function createAgentClient({
             undefined,
             earlyResume ? handshake.resumeId : undefined,
           );
+        }
+        try {
+          await resume(fromOrigin?.kind === "side");
         } catch (error) {
           if (!current()) return;
           if (resumed) {
@@ -9631,10 +9638,36 @@ export function createAgentClient({
             void refreshQueue(id);
             changed();
           }
-          const page = filePreviewOnly
-            ? null
-            : await request("thread/turns/list", { threadId: id, ...conversationPage(initialPage, sideStorage) });
-          if (!current() || (draining && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
+          const watchOpening = busyWriter && retrySessionWriter && !filePreviewOnly && !writerProbe && !reopening &&
+            (!fromOrigin || fromOrigin.kind === "side") && !metadata.thread.ephemeral && !metadata.thread.archived &&
+            !archived && metadata.thread.canAcceptDirectInput !== false;
+          if (watchOpening) {
+            release = { id };
+            release.ready = new Promise(resolve => { release.notify = resolve; });
+            openingWriter = release;
+            watchWriter(id);
+          }
+          const historyRead = filePreviewOnly ? null :
+            request("thread/turns/list", { threadId: id, ...conversationPage(initialPage, sideStorage) });
+          let page;
+          try {
+            // Resume immediately when the owner leaves during a slow saved-history read.
+            if (release && await Promise.race([historyRead, release.ready]) === release &&
+                openingWriter === release && current() && account === catalogAccount &&
+                (!fromOrigin || fromOrigin.current()) && !globalThis.document?.hidden) {
+              releasedResume = true;
+              try {
+                await resume(false);
+                return;
+              } catch (retryError) {
+                if (resumed || (retryError.message !== error.message && retryError.code !== -32001)) throw retryError;
+              }
+            }
+            page = await historyRead;
+          } finally {
+            if (openingWriter === release) openingWriter = null;
+          }
+          if (!current() || ((draining || watchOpening) && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
             return;
           if (busyWriter && writerProbe?.pendingRelease) return;
           const lostWriter = earlyQueue && !drainQueueVisit && drainingPeer === peer;
@@ -12067,10 +12100,15 @@ export function createAgentClient({
 
   function notify(method, p, local = false) {
     if (method === "web/session/writerWatch") {
+      if (openingWriter?.id === p.threadId) openingWriter.watching = true;
       if (p.threadId === state.selectedId) writerRetry?.watching();
       return;
     }
     if (method === "web/session/writerReleased") {
+      if (openingWriter?.id === p.threadId) {
+        openingWriter.released = true;
+        openingWriter.notify(openingWriter);
+      }
       if (writerRetry && p.threadId === state.selectedId) {
         writerRetry.released = true;
         writerRetry.pendingRelease = true;
