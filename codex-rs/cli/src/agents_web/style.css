@@ -1316,7 +1316,6 @@ kbd {
   font-family: var(--mono);
   font-size: .9em;
 }
-.catalog-side-chat small { color: var(--working); }
 .catalog-side-chat:is(:hover, :focus-visible, [aria-current="true"]) { background: var(--selected); }
 .agent-parent-context > bdi { display: block; padding: 7px 14px 0; font-weight: 600; overflow-wrap: anywhere; }
 @media (pointer: coarse) {
@@ -2760,7 +2759,9 @@ kbd {
   width: 14px;
   height: 14px;
 }
-#recent-side-chats .pill {
+.catalog-side-chat .pill,
+#recent-side-chats .pill,
+#side-chat-list .pill {
   flex: none;
   padding: 1px 5px;
 }
@@ -2852,12 +2853,14 @@ kbd {
   width: 100%;
   margin-block: 4px;
 }
-.side-chat-active {
-  margin-inline-start: 0.4em;
-  color: var(--working);
+#side-chat-list .side-chat-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .side-chat-id {
-  display: block;
+  flex-basis: 100%;
   color: var(--muted);
   font: var(--other-font-size, 12px) var(--mono);
   overflow-wrap: anywhere;
@@ -2882,6 +2885,10 @@ kbd {
 #side-chat-list [data-side-id] {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 5px;
 }
 #side-chat-list button {
   width: 100%;

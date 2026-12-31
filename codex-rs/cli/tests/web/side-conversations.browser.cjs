@@ -559,6 +559,12 @@ async function recentSideHeader(browser, mobile) {
     const working = nav.getByRole("button", { name: `${prompt} Active`, exact: true });
     const idle = nav.getByRole("button", { name: "Existing side", exact: true });
     await working.waitFor();
+    const badge = working.locator('.pill[data-status="working"]');
+    const fill = await badge.evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(fill, "rgba(0, 0, 0, 0)");
+    const catalog = page.locator(`.catalog-side-chat[data-side-id="${foreign}"]`);
+    await expect(catalog.locator('.pill[data-status="working"]')).toHaveCSS("background-color", fill);
+    await expect(page.locator(`.catalog-side-chat[data-side-id="${saved}"] .pill`)).toBeHidden();
     assert.deepEqual(await nav.locator("button bdi").allTextContents(), [prompt, "Existing side"]);
     assert.equal(await nav.locator("[aria-current]").count(), 0);
     assert.equal(await page.locator("#side-chooser").isVisible(), false);
@@ -859,7 +865,7 @@ async function filterSideChats(browser, phone) {
     assert.equal(await search.count(), 1);
     await search.waitFor();
     const active = list.locator(`button[data-side-id="${roster[6].id}"]`);
-    await active.getByText("Active", { exact: true }).waitFor();
+    await expect(active.locator('.pill[data-status="working"]')).toBeVisible();
     assert(await list.locator(`button[data-side-id="${roster[0].id}"]`).getByText("Active", { exact: true }).isHidden());
     const before = api.rpc.length;
     if (browser.browserType().name() === "chromium") {

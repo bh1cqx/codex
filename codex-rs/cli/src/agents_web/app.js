@@ -2393,6 +2393,11 @@ function revealSelectedSide([entry], observer) {
   if (chip.right > strip.right) recentSideNav.scrollLeft += chip.right - strip.right;
   else if (chip.left < strip.left) recentSideNav.scrollLeft += chip.left - strip.left;
 }
+function activeSideBadge() {
+  const badge = el("span", "pill", "Active");
+  badge.dataset.status = "working";
+  return badge;
+}
 function renderRecentSideChats(parent) {
   const chats = state.recentSideChats.get(parent), account = state.catalogAccount;
   const busy = state.creatingSide || client.historyAvailability(state.selectedId) !== "online";
@@ -2417,9 +2422,7 @@ function renderRecentSideChats(parent) {
         if (state.selectedId === chat.id) messageBox.focus({ preventScroll: true });
         else enterSide("pick", chat.id).catch(showError);
       });
-      const active = el("span", "pill", "Active");
-      active.dataset.status = "working";
-      pick.append(icon("side-chat-icon"), el("bdi"), active);
+      pick.append(icon("side-chat-icon"), el("bdi"), activeSideBadge());
       return pick;
     },
     update(pick) {
@@ -2556,8 +2559,7 @@ function renderSideNavigation(checkAvailability = true) {
         pick.dataset.sideId = chat.id;
         pick.dir = "auto";
         if (hasDraft(chat.id)) pick.append(draftMarker());
-        pick.append(el("span", "side-chat-title", labels.get(chat.id).title));
-        pick.append(el("small", "side-chat-active", " Active"));
+        pick.append(el("span", "side-chat-title", labels.get(chat.id).title), activeSideBadge());
         li.append(pick);
         if (state.sideStorage === "attached" && chat.id !== state.temporarySideId) {
           const more = el("button", "side-more");
@@ -2576,7 +2578,7 @@ function renderSideNavigation(checkAvailability = true) {
         const pick = li.firstElementChild;
         const { title: label, identity } = labels.get(chat.id);
         const title = pick.querySelector(".side-chat-title");
-        pick.querySelector(".side-chat-active").hidden = !active.has(chat.id);
+        pick.querySelector(".pill").hidden = !active.has(chat.id);
         if (title.firstChild.data !== label) title.firstChild.data = label;
         let detail = pick.querySelector(".side-chat-id");
         if (identity) {
@@ -7095,7 +7097,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, matchingChats, m
       pick.type = "button";
       pick.dataset.sideId = chat.id;
       pick.setAttribute("aria-keyshortcuts", "ArrowLeft");
-      pick.append(icon("side-chat-icon"), el("bdi"), el("small", "", "Active"));
+      pick.append(icon("side-chat-icon"), el("bdi"), activeSideBadge());
       const account = state.catalogAccount;
       const current = () => !accountResetting && !draftScope.pending && account === state.catalogAccount &&
         state.connection === "connected" && pick.isConnected && !pick.closest("[hidden], [inert], [data-swipe-stage]") &&
