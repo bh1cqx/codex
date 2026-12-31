@@ -10718,24 +10718,35 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
   return body;
 }
 const REPLY_CHUNK_SIZE = 8192;
-// Wrap only plain text and split at existing line breaks so copy and search keep their offsets.
+// Keep inline elements intact and split at existing line breaks so copy and search keep their offsets.
 function segmentReplyParagraphs(body) {
   for (const paragraph of body.children) {
-    const text = paragraph.firstChild;
-    if (paragraph.localName !== "p" || text?.nodeType !== Node.TEXT_NODE ||
-        text.nextSibling || text.length <= 2 * REPLY_CHUNK_SIZE) continue;
-    const source = text.data;
-    let start = 0, end = source.indexOf("\n", REPLY_CHUNK_SIZE);
-    if (end < 0 || end === source.length - 1) continue;
+    if (paragraph.localName !== "p" || paragraph.textContent.length <= 2 * REPLY_CHUNK_SIZE) continue;
     const chunks = document.createDocumentFragment();
-    while (end >= 0) {
-      const part = el("span", "reply-lines", source.slice(start, end + 1));
+    let first = paragraph.firstChild, used = 0;
+    while (first) {
+      let node = first;
+      for (; node; node = node.nextSibling) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const end = node.data.indexOf("\n", Math.max(0, REPLY_CHUNK_SIZE - used));
+          if (end >= 0 && (end + 1 < node.length || node.nextSibling)) {
+            node = end + 1 < node.length ? node.splitText(end + 1) : node.nextSibling;
+            break;
+          }
+          used += node.length;
+        } else used += node.textContent.length;
+      }
+      if (!node && !chunks.childElementCount) break;
+      const part = el("span", "reply-lines");
+      while (first !== node) {
+        const next = first.nextSibling;
+        part.append(first);
+        first = next;
+      }
       chunks.append(part);
-      start = end + 1;
-      end = source.indexOf("\n", start + REPLY_CHUNK_SIZE);
+      used = 0;
     }
-    if (start < source.length) chunks.append(el("span", "reply-lines", source.slice(start)));
-    paragraph.replaceChildren(chunks);
+    paragraph.append(chunks);
   }
 }
 function assistantMarkdown(text, live = false, fileEnvironment, body) {

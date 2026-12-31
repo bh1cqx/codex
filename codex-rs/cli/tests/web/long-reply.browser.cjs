@@ -8,7 +8,12 @@ async function check(browser) {
   const lines = Array.from({ length: 510 }, (_, i) => `Line ${i} — ${"plain words ".repeat(24).trimEnd()}`);
   lines[257] += " Midpoint needle";
   const plain = lines.join("\n");
-  const rich = plain.replace("Midpoint needle", "Another row") + " [Details](https://example.org/notes)";
+  const formattedLines = [...lines];
+  formattedLines[257] = "A **Midpoint marker** and `survey data`.";
+  formattedLines[256] += " [Field notes](https://example.org/notes)";
+  const rich = formattedLines.join("\n");
+  const richText = rich.replace("**Midpoint marker**", "Midpoint marker").replace("`survey data`", "survey data")
+    .replace("[Field notes](https://example.org/notes)", "Field notes");
   const prompt = { type: "userMessage", id: "prompt", content: [{ type: "text", text: "Report" }] };
   const message = (id, text) => ({ type: "agentMessage", id, text, phase: "final_answer" });
   const turn = { id: "turn", status: "completed", items: [prompt, message("formatted", rich), message("plain", plain)] };
@@ -29,8 +34,13 @@ async function check(browser) {
     const chunks = body.locator(".reply-lines");
     await expect(chunks.first()).toBeAttached();
     const formatted = page.locator('[data-item-id="formatted"] > .rich');
-    await expect(formatted.getByRole("link", { name: "Details" })).toHaveAttribute("href", "https://example.org/notes");
-    assert.equal(await formatted.locator(".reply-lines").count(), 0);
+    await expect(formatted.locator(".reply-lines").first()).toBeAttached();
+    await expect(formatted.getByRole("link", { name: "Field notes" })).toHaveAttribute("href", "https://example.org/notes");
+    await expect(formatted.locator("strong")).toHaveText("Midpoint marker");
+    assert.deepEqual(await formatted.evaluate(async el => {
+      const { messageText } = await import("/copy-markdown.js");
+      return [el.textContent, messageText(el, "raw"), messageText(el, "markdown")];
+    }), [richText, richText, rich]);
     const copied = await body.evaluate(async el => {
       const { messageText } = await import("/copy-markdown.js");
       const selection = getSelection(), range = document.createRange();
@@ -73,6 +83,17 @@ async function check(browser) {
     await expect.poll(exactMatch).toBe(true);
     await page.waitForTimeout(150);
     assert(await exactMatch());
+    await page.locator("#find-prompt").click();
+    await dialog.locator("#navigator-search").fill("Midpoint marker");
+    await expect(matches).toHaveCount(1);
+    await matches.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => page.evaluate(() => {
+      const [hit] = CSS.highlights.get("conversation-find") || [];
+      if (hit?.toString() !== "Midpoint marker" || !hit.startContainer.parentElement.closest(".reply-lines strong")) return false;
+      const box = hit.getBoundingClientRect(), pane = document.getElementById("history").getBoundingClientRect();
+      return box.width > 0 && box.top >= pane.top && box.bottom <= pane.bottom;
+    })).toBe(true);
   } finally {
     await page.close();
   }
