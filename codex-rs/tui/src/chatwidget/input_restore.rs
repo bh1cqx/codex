@@ -1025,10 +1025,9 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn capture_thread_input_state(&mut self) -> Option<ThreadInputState> {
-        self.cancel_image_submission();
+    fn captured_composer(&self) -> ThreadComposerState {
         let draft = self.bottom_pane.composer_recovery_snapshot();
-        let composer = ThreadComposerState {
+        ThreadComposerState {
             text: draft.text,
             disconnected_command: self.bottom_pane.disconnected_command_state(),
             // A disabled shell composer also treats a leading bang literally.
@@ -1040,7 +1039,17 @@ impl ChatWidget {
             remote_image_urls: draft.remote_image_urls,
             mention_bindings: draft.mention_bindings,
             pending_pastes: draft.pending_pastes,
-        };
+        }
+    }
+
+    pub(crate) fn update_saved_composer(&self, input: &mut ThreadInputState) {
+        let composer = self.captured_composer();
+        input.composer = composer.has_content().then_some(composer);
+    }
+
+    pub(crate) fn capture_thread_input_state(&mut self) -> Option<ThreadInputState> {
+        self.cancel_image_submission();
+        let composer = self.captured_composer();
         let mut queue = self.input_queue.clone();
         let mut prompt = self.safety_buffering_prompt.clone();
         queue.recover_undispatched(&mut prompt, self.safety_buffering_source);

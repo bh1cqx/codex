@@ -178,6 +178,33 @@ impl App {
         {
             return None;
         }
+        if let AppEvent::PromptFileReady {
+            thread_id,
+            reservation,
+            reference,
+        } = *event
+        {
+            let view = self
+                .thread_views
+                .get_including_voice_mut(key, &mut self.background_voice)?;
+            let changed =
+                view.chat_widget
+                    .finish_prompt_file(thread_id, reservation.disarm(), reference);
+            if changed {
+                // A cold reopen restores this saved draft over the parked editor.
+                match self.threads.input_states.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        view.chat_widget.update_saved_composer(entry.get_mut());
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        if let Some(input) = view.chat_widget.capture_thread_input_state() {
+                            entry.insert(input);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         if let AppEvent::InsertHistoryCell(cell) = &mut *event {
             if key.backend_id == server.backend_id() {
                 self.prepare_collab_history(server, cell.as_mut());
@@ -256,13 +283,6 @@ impl ThreadView {
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
-            AppEvent::PromptFileReady {
-                thread_id,
-                reservation,
-                reference,
-            } => self
-                .chat_widget
-                .finish_prompt_file(thread_id, reservation.disarm(), reference),
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {

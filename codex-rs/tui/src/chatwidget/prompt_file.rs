@@ -55,19 +55,23 @@ impl ChatWidget {
         thread_id: ThreadId,
         cancel: CancellationToken,
         reference: Result<(String, String), String>,
-    ) {
+    ) -> bool {
         if cancel.is_cancelled() || self.thread_id() != Some(thread_id) {
             cancel.cancel();
-            return;
+            return false;
         }
-        match reference {
+        let changed = match reference {
             Ok((name, text)) => self.bottom_pane.finish_file_attachment(&name, text),
-            Err(error) => self.add_error_message(
-                codex_utils_cli::sanitize_terminal_text(error.into()).into_owned(),
-            ),
-        }
+            Err(error) => {
+                self.add_error_message(
+                    codex_utils_cli::sanitize_terminal_text(error.into()).into_owned(),
+                );
+                false
+            }
+        };
         cancel.cancel();
         self.request_redraw();
+        changed
     }
 }
 

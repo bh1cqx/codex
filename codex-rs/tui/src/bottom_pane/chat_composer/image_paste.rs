@@ -53,10 +53,10 @@ impl ChatComposer {
         self.sync_popups();
     }
 
-    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) {
+    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) -> bool {
         self.flush_pending_paste_burst();
         let Some(target) = self.draft.textarea.pending_image_target() else {
-            return;
+            return false;
         };
         let started = self.begin_direct_edit();
         let mut label = format!("[File: {name}] ");
@@ -78,6 +78,7 @@ impl ChatComposer {
             self.finish_edit();
         }
         self.sync_popups();
+        true
     }
 
     pub(crate) fn has_pending_prompt_file(&self) -> bool {

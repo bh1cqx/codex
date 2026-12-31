@@ -2651,8 +2651,8 @@ impl BottomPane {
         self.composer.finish_image_paste(paths);
     }
 
-    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) {
-        self.composer.finish_file_attachment(name, reference);
+    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) -> bool {
+        self.composer.finish_file_attachment(name, reference)
     }
 
     pub(crate) fn has_pending_prompt_file(&self) -> bool {
