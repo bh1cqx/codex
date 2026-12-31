@@ -52,7 +52,7 @@ async function check(browser, touch) {
       historyMode: "paginated",
     }));
     const ids = rows.map((row) => row.id);
-    let socket;
+    let socket, pins = [];
     const previewReads = new Set();
     await fixture(ids, ({ peer, id, method, params }) => {
       socket = peer;
@@ -80,9 +80,8 @@ async function check(browser, touch) {
       const offset = Number(params.cursor || 0);
       const data = params.includedThreadIds
         ? rows.filter((row) => params.includedThreadIds.includes(row.id))
-        : params.sectionId || params.sourceKinds.length
-          ? []
-          : rows.slice(offset, offset + params.limit);
+        : params.sectionId ? pins
+          : params.sourceKinds.length ? [] : rows.slice(offset, offset + params.limit);
       peer.send(
         JSON.stringify({
           id,
@@ -90,7 +89,7 @@ async function check(browser, touch) {
             data,
             nextCursor:
               data.length > 0 &&
-              !params.includedThreadIds &&
+              !params.includedThreadIds && !params.sectionId &&
               offset + data.length < rows.length
                 ? String(offset + data.length)
                 : null,
@@ -235,29 +234,59 @@ async function check(browser, touch) {
     await preview.getByRole("button", { name: "Close" }).click();
     await page.locator("#query").focus();
     await catalog.evaluate(pane => { pane.scrollTop = 0; });
-    const statusUpdates = await page.evaluateHandle(() => {
-      const visited = new Set(), toggle = Element.prototype.toggleAttribute;
-      Element.prototype.toggleAttribute = function (key, ...args) {
-        if (key === "data-query-result" && this.matches(".session-row")) visited.add(this.dataset.threadId);
-        return toggle.call(this, key, ...args);
-      };
-      return () => { Element.prototype.toggleAttribute = toggle; return [...visited]; };
-    });
-    const setStatus = (id, status) => socket.send(JSON.stringify({
-      method: "thread/status/changed", params: { threadId: id, status },
-    }));
-    const badge = (id, status) => page.locator(`#session-entry-${id} .session-row > .pill[data-status="${status}"]`);
-    setStatus(ids[1], { type: "active", activeFlags: [] });
-    setStatus(ids[2], { type: "notLoaded" });
-    await badge(ids[1], "working").waitFor({ state: "attached" });
-    await badge(ids[2], "saved").waitFor({ state: "attached" });
-    assert.equal(await page.locator('#session-activity [data-scope="working"] .count').textContent(), "1");
-    assert.equal(await page.locator('#filters [data-filter="idle"] .count').textContent(), String(rows.length - 2));
-    for (const id of ids.slice(1, 3)) setStatus(id, { type: "idle" });
-    for (const id of ids.slice(1, 3)) await badge(id, "idle").waitFor({ state: "attached" });
-    const visited = await statusUpdates.evaluate(restore => restore());
-    await statusUpdates.dispose();
-    assert.deepEqual(visited.sort(), ids.slice(1, 3), "Live status edits should update only the changed rows");
+    const setStatus = (i, status) => {
+      rows[i].status = status;
+      socket.send(JSON.stringify({ method: "thread/status/changed", params: { threadId: ids[i], status } }));
+    };
+    const badge = (i, status) => page.locator(`#session-entry-${ids[i]} .session-row > .pill[data-status="${status}"]`);
+    async function checkStatusChanges() {
+      const statusUpdates = await page.evaluateHandle(() => {
+        const visited = new Set(), toggle = Element.prototype.toggleAttribute;
+        Element.prototype.toggleAttribute = function (key, ...args) {
+          if (key === "data-query-result" && this.matches(".session-row")) visited.add(this.dataset.threadId);
+          return toggle.call(this, key, ...args);
+        };
+        return () => { Element.prototype.toggleAttribute = toggle; return [...visited]; };
+      });
+      setStatus(1, { type: "active", activeFlags: [] });
+      setStatus(2, { type: "notLoaded" });
+      await badge(1, "working").waitFor({ state: "attached" });
+      await badge(2, "saved").waitFor({ state: "attached" });
+      assert.equal(await page.locator('#session-activity [data-scope="working"] .count').textContent(), "1");
+      assert.equal(await page.locator('#filters [data-filter="idle"] .count').textContent(), String(rows.length - 2));
+      for (const i of [1, 2]) setStatus(i, { type: "idle" });
+      for (const i of [1, 2]) await badge(i, "idle").waitFor({ state: "attached" });
+      const visited = await statusUpdates.evaluate(restore => restore());
+      await statusUpdates.dispose();
+      const layout = pins.length ? "folded pins with keyboard focus" : "ungrouped";
+      assert.deepEqual(visited.sort(), ids.slice(1, 3), `Live status edits should update only the changed rows (${layout})`);
+    }
+    await checkStatusChanges();
+    pins = rows.slice(0, 2);
+    await page.locator("#refresh").click();
+    const pinned = page.locator('.group-toggle[data-group="pinned"]');
+    await pinned.click();
+    await page.waitForFunction(id => document.getElementById("session-entry-" + id).hidden, ids[1]);
+    await page.keyboard.press("Tab");
+    const middle = sessions.nth(140);
+    await middle.evaluate(row => row.scrollIntoView({ block: "center" }));
+    await middle.focus();
+    await page.waitForFunction(id => document.activeElement.dataset.threadId === id &&
+      document.activeElement.matches(":focus-visible") && document.getElementById("catalog").scrollTop > 0, ids[140]);
+    const y = () => middle.evaluate(row => row.getBoundingClientRect().top);
+    const initialY = await y();
+    await checkStatusChanges();
+    setStatus(1, { type: "active", activeFlags: ["waitingOnApproval"] });
+    await pinned.locator(".group-waiting", { hasText: "1 waiting" }).waitFor({ state: "attached" });
+    assert.equal(await pinned.getAttribute("aria-expanded"), "false");
+    assert(await badge(1, "approval").evaluate(node => node.closest(".session-entry").hidden));
+    assert.equal(await focusId(), ids[140]);
+    assert(Math.abs(await y() - initialY) <= 2, "A status update should preserve a scrolled row's reading position");
+    setStatus(1, { type: "idle" });
+    await badge(1, "idle").waitFor({ state: "attached" });
+    pins = [];
+    await page.locator("#refresh").click();
+    await pinned.waitFor({ state: "detached" });
     const centerHit = () => {
       const row = document.activeElement;
       const { left, top, width, height } = row.getBoundingClientRect();

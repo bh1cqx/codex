@@ -9163,7 +9163,7 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
-let snippetRows, statusRows, flatCatalog;
+let snippetRows, statusRows, patchableCatalog;
 const changedSnippets = new Set();
 let firstSidebarTimer;
 function matchesCatalogColor(id) {
@@ -9523,12 +9523,9 @@ function renderCatalog(calendarChanged = false) {
       return;
     }
   }
-  // Status-only edits preserve the order of ungrouped rows.
-  const previousRows = flatCatalog && statusRows === threads && !snippetRows && sameView &&
-    catalogRecentSideChats === state.recentSideChats && !calendarChanged && !previewReadingAnchor &&
-    !pendingCatalogReturn && !rowMenu.focusedTrigger && !document.activeElement?.closest("#session-list") &&
-    !$("catalog").scrollTop ? catalogThreads : null;
-  flatCatalog = false;
+  const previousRows = patchableCatalog && statusRows === threads && !snippetRows && sameView &&
+    catalogRecentSideChats === state.recentSideChats && !calendarChanged && !revealedDecision ? catalogThreads : null;
+  patchableCatalog = false;
   statusRows = undefined;
   snippetRows = undefined;
   changedSnippets.clear();
@@ -9681,7 +9678,6 @@ function renderCatalog(calendarChanged = false) {
     if (ringing) counts.ringing++;
     const sideContext = filter === "working" && group !== "working" && workingChildren > 0 && (!exactId || link?.side);
     if (!catalogShown || (!sideContext && !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing))) continue;
-    if (previousRows?.[index] === thread) continue;
     if (link) {
       if (found && thread.id === link.main &&
           (filter !== "working" || (link.side ? catalogSideWorking(thread.id, link.side) : !sideContext))) {
@@ -9702,6 +9698,14 @@ function renderCatalog(calendarChanged = false) {
           },
         });
       }
+      continue;
+    }
+    const color = colors?.[thread.id];
+    const branch = recordedGitBranch(thread.gitInfo);
+    const needsResponse = key === "input" || key === "approval";
+    if (previousRows?.[index] === thread) {
+      // Group headings still count unchanged members and their pending decisions.
+      visible.push({ thread, group, color, branch, needsResponse, row: { key: thread.id } });
       continue;
     }
     const operation =
@@ -9756,8 +9760,6 @@ function renderCatalog(calendarChanged = false) {
     const timing = filter === "attention" && (key === "input" || key === "approval")
       && pendingDecisionTime(thread, state);
     const catalogTime = byCreation ? sessionTime(thread.createdAt) : recency(thread);
-    const color = colors?.[thread.id];
-    const branch = recordedGitBranch(thread.gitInfo);
     const rowBranch =
       grouping === "branch" && !thread.isPinned && thread.id !== exactId
         ? null
@@ -9794,7 +9796,7 @@ function renderCatalog(calendarChanged = false) {
       group,
       color,
       branch,
-      needsResponse: key === "input" || key === "approval",
+      needsResponse,
       timing,
       row: {
         key: thread.id,
@@ -9929,17 +9931,6 @@ function renderCatalog(calendarChanged = false) {
     ringingIds.length > 0,
   );
   showCatalogActivity(globalActivity);
-  if (previousRows) {
-    const records = renderedLists.get(list);
-    if (visible.some(({ row }) => !sameRowVersion(records.get(row.key)?.version, row.version))) {
-      catalogOptions = null;
-      return renderCatalog(calendarChanged);
-    }
-    for (const { row } of visible) row.update(records.get(row.key).node);
-    flatCatalog = true;
-    refreshCatalogTimes(false, true);
-    return;
-  }
   if (!catalogShown) {
     client.setCatalogPreviewPriority(null);
     client.setFocusedPreview(null);
@@ -10019,10 +10010,20 @@ function renderCatalog(calendarChanged = false) {
     changed() { visibilityChanged = true; },
   });
   const entries = catalogEntries(tree, grouping, folds, exactId, preferred);
-  ccxBoot.claimCatalog?.(list, entries);
-  const structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
-  flatCatalog = !query && filter === "all" && !agentStates.size &&
-    visible.length === threads.length && entries.length === threads.length;
+  let structureChanged = false;
+  if (previousRows) {
+    const edited = entries.filter(entry => entry.build);
+    if (entries.length !== previous.size || !startsWithRenderedKeys(entries, previous) ||
+        edited.some(({ key, version }) => !sameRowVersion(previous.get(key)?.version, version))) {
+      catalogOptions = null;
+      return renderCatalog(calendarChanged);
+    }
+    for (const { key, update } of edited) update(previous.get(key).node);
+  } else {
+    ccxBoot.claimCatalog?.(list, entries);
+    structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
+  }
+  patchableCatalog = !query && filter === "all" && !agentStates.size && !revealedDecision;
   list.toggleAttribute("data-default-page", defaultPage);
   if (!query) rowsBeforeCatalogSearch = undefined;
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");
