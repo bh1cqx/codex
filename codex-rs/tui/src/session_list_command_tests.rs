@@ -45,6 +45,7 @@ async fn list_sessions(
     read_session_pages(
         server,
         &SavedSessionScope {
+            current_account_only: false,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -300,6 +301,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
             assert!(requests.recv().await.is_none());
         });
         let scope = SavedSessionScope {
+            current_account_only: false,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -385,6 +387,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
                 assert_eq!(page, 3);
             });
             let scope = SavedSessionScope {
+                current_account_only: false,
                 created: Default::default(),
                 archived: content,
                 cwds: &[],
@@ -497,6 +500,7 @@ async fn unconfirmed_provider_pages_use_full_rows_before_applying_the_limit()
                 }
             });
             let scope = SavedSessionScope {
+                current_account_only: false,
                 model_providers: &["Local".into(), "hosted".into()],
                 git_branch: None,
                 archived: false,
@@ -579,6 +583,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
             sources.push(SavedSessionSource::Exec);
         }
         let scope = SavedSessionScope {
+            current_account_only: false,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -670,6 +675,7 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
             }
         });
         let scope = SavedSessionScope {
+            current_account_only: false,
             created: SessionUpdateRange {
                 since: Some(1),
                 before: Some(2),
@@ -782,6 +788,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
         read_session_pages(
             &mut server,
             &SavedSessionScope {
+                current_account_only: false,
                 created: Default::default(),
                 model_providers: &[],
                 git_branch: None,
@@ -1106,6 +1113,7 @@ async fn repeated_directories_keep_one_order_and_limit_on_array_and_scalar_serve
                 }
             });
             let scope = SavedSessionScope {
+                current_account_only: false,
                 archived: true,
                 cwds: &dirs,
                 model_providers: &[],
@@ -1330,6 +1338,7 @@ async fn creation_and_update_ranges_check_every_page_of_older_catalogs() -> colo
                 SavedSessionQuery::Titles(Some("notes".into()))
             };
             let scope = SavedSessionScope {
+                current_account_only: false,
                 archived: content,
                 cwds: &[],
                 model_providers: &[],
@@ -1611,6 +1620,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
             position: 0,
         };
         let scope = SavedSessionScope {
+            current_account_only: false,
             sources: &[],
             archived: false,
             cwds: &[],
@@ -1653,6 +1663,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
 #[tokio::test]
 async fn native_saved_counts_preserve_filters_limits_and_errors() -> color_eyre::Result<()> {
     let scope = SavedSessionScope {
+        current_account_only: false,
         archived: true,
         cwds: &["/first".into(), "/second".into()],
         model_providers: &["Local".into()],
@@ -1816,6 +1827,7 @@ async fn author_counts_fall_back_until_the_role_is_confirmed() -> color_eyre::Re
             .unwrap();
     });
     let scope = SavedSessionScope {
+        current_account_only: false,
         archived: false,
         cwds: &[],
         git_branch: None,
@@ -1949,6 +1961,7 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
     read_session_pages(
         &mut server,
         &SavedSessionScope {
+            current_account_only: false,
             created: Default::default(),
             sources: &[SavedSessionSource::Interactive],
             archived: false,
@@ -2036,6 +2049,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
         let result = read_session_pages(
             &mut server,
             &SavedSessionScope {
+                current_account_only: false,
                 created: Default::default(),
                 model_providers: &[],
                 git_branch: None,
@@ -2119,6 +2133,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
             count
         });
         let scope = SavedSessionScope {
+            current_account_only: false,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,

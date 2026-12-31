@@ -201,14 +201,7 @@ pub(crate) async fn check_active_link_target(
     let visible = match membership {
         Ok(reply) => reply.visible,
         Err(error) if compact_method_unavailable(&error) => {
-            ensure!(
-                server.uses_embedded_app_server()
-                    || server
-                        .server_version()
-                        .and_then(|version| semver::Version::parse(version).ok())
-                        .is_some_and(|version| version >= semver::Version::new(0, 170, 0)),
-                "This daemon cannot verify the saved session’s account."
-            );
+            server.require_history_account_filter()?;
             active_link_row(server, main, None).await?
         }
         Err(error) => {

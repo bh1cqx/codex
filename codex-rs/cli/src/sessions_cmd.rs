@@ -218,6 +218,10 @@ pub(crate) struct ListOptions {
     #[arg(long, conflicts_with = "count")]
     ids: bool,
 
+    /// Print a Command Center link for each matching session in the active account.
+    #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address, conflicts_with_all = ["ids", "count", "archived", "show_branch"])]
+    links: Option<Url>,
+
     #[command(flatten)]
     output: HistoryOutputOptions,
 }
@@ -254,6 +258,7 @@ pub(crate) async fn run(
     };
     let scope = SavedSessionScope {
         archived: list.archived,
+        current_account_only: list.links.is_some(),
         cwds: &list.working_directories,
         model_providers: &list.model_providers,
         git_branch: list.git_branch.as_deref(),
@@ -264,16 +269,30 @@ pub(crate) async fn run(
         sources: &list.sources,
     };
     let stdout = std::io::stdout();
-    if list.ids {
+    if list.ids || list.links.is_some() {
+        let display = |id: uuid::Uuid| match &list.links {
+            Some(page) => {
+                session_link::session_url(page, ThreadId::from_u128(id.as_u128()), None).into()
+            }
+            None => id.to_string(),
+        };
         if list.output.json {
             let ids = scope
                 .collect_ids(query, limit, options)
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+            if list.links.is_some() {
+                let mut array = JsonRows::default();
+                for id in ids {
+                    array.push(&display(id), serde_json::ser::CompactFormatter)?;
+                }
+                return Ok(finish_output(array.finish(stdout.lock()))?);
+            }
             return Ok(finish_output(write_json_line(stdout.lock(), &ids))?);
         }
         return scope
             .visit_ids(query, limit, options, |id| {
+                let id = display(id);
                 stream_result(if list.output.jsonl {
                     write_json_line(stdout.lock(), &id)
                 } else {

@@ -3523,6 +3523,19 @@ enabled = true
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--source", "typo"]).is_err());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--all", "--jsonl"]).is_ok());
         assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--ids", "--all"]).is_ok());
+        let links = ["ccx", "sessions", "--links", "https://ccx.example/desk/"];
+        for args in [
+            &["--json"][..],
+            &["--jsonl"],
+            &["--contains", "gauge", "--limit", "2"],
+        ] {
+            assert!(
+                MultitoolCli::try_parse_from(links.into_iter().chain(args.iter().copied())).is_ok()
+            );
+        }
+        for flag in ["--ids", "--count", "--archived", "--show-branch"] {
+            assert!(MultitoolCli::try_parse_from(links.into_iter().chain([flag])).is_err());
+        }
         for format in ["--json", "--jsonl"] {
             assert!(MultitoolCli::try_parse_from(["codex", "sessions", "--ids", format]).is_ok());
             assert!(

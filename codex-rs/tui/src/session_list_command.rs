@@ -260,6 +260,7 @@ pub enum SavedSessionSort {
 #[derive(Clone, Copy)]
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
+    pub current_account_only: bool,
     pub cwds: &'a [String],
     pub model_providers: &'a [String],
     pub git_branch: Option<&'a str>,
@@ -282,6 +283,7 @@ pub async fn run_saved_session_query(
 ) -> Result<Vec<SavedSessionRow>> {
     SavedSessionScope {
         archived,
+        current_account_only: false,
         cwds: cwd.as_slice(),
         model_providers: &[],
         git_branch: None,
@@ -310,6 +312,7 @@ pub async fn visit_saved_sessions(
 ) -> Result<()> {
     SavedSessionScope {
         archived,
+        current_account_only: false,
         cwds: cwd.as_slice(),
         model_providers: &[],
         git_branch: None,
@@ -660,6 +663,9 @@ async fn read_session_pages(
     output: &mut impl SessionOutput,
     table: bool,
 ) -> Result<()> {
+    if scope.current_account_only {
+        server.require_history_account_filter()?;
+    }
     let maximum = limit.unwrap_or(usize::MAX);
     let mut seen = HashSet::new();
     let kinds = if scope.sources.is_empty() {
@@ -921,7 +927,7 @@ fn list_params(
 ) -> ThreadListParams {
     ThreadListParams {
         include_attached_threads: false,
-        current_account_only: false,
+        current_account_only: scope.current_account_only,
         included_thread_ids: None,
         excluded_thread_ids: None,
         attached_to_thread_id: None,
@@ -961,7 +967,7 @@ fn search_params(
 ) -> ThreadSearchParams {
     ThreadSearchParams {
         include_attached_threads: false,
-        current_account_only: false,
+        current_account_only: scope.current_account_only,
         cursor,
         limit,
         created_since: scope.created.since,

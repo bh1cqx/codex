@@ -12,6 +12,18 @@ pub(crate) fn discovery_originators(handle: &AppServerRequestHandle) -> Option<V
 }
 
 impl AppServerSession {
+    pub(crate) fn require_history_account_filter(&self) -> Result<()> {
+        color_eyre::eyre::ensure!(
+            self.uses_embedded_app_server()
+                || self
+                    .server_version()
+                    .and_then(|version| semver::Version::parse(version).ok())
+                    .is_some_and(|version| version >= semver::Version::new(0, 170, 0)),
+            "This daemon cannot verify the saved session’s account."
+        );
+        Ok(())
+    }
+
     pub(crate) async fn discover_threads(
         &mut self,
         mut params: ThreadListParams,
