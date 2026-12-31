@@ -108,7 +108,7 @@ pub fn open_attachments(home: &Path, create: bool) -> std::io::Result<File> {
 fn verify_existing(mut file: File, bytes: &[u8]) -> anyhow::Result<()> {
     const CHANGED: &str = "The stored attachment has changed.";
     ensure!(file.metadata()?.len() == bytes.len() as u64, CHANGED);
-    let mut buffer = [0; 8192];
+    let mut buffer = vec![0; bytes.len().clamp(1, 128 * 1024)];
     for chunk in bytes.chunks(buffer.len()) {
         let data = &mut buffer[..chunk.len()];
         file.read_exact(data)?;
