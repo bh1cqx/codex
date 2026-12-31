@@ -1,5 +1,7 @@
 //! Execute noninteractive turns via an external app server or native Cloud connection.
 
+mod fork;
+
 use super::*;
 use anyhow::Context;
 use codex_app_server_client::EnvironmentSelection;
@@ -35,7 +37,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
     let cwd = if let Some(path) = cli.cwd.as_deref() {
         anyhow::ensure!(
             cli.command.is_none() && matches!(endpoint, RemoteAppServerEndpoint::UnixSocket { .. }),
-            "--remote --cd requires a new thread on a local Unix socket"
+            "--remote --cd requires a fresh prompt on a local Unix socket"
         );
         let path = canonicalize_existing_preserving_symlinks(path)
             .with_context(|| format!("resolve --cd {}", path.display()))?;
@@ -337,30 +339,8 @@ async fn run_turn(
             response.approvals_reviewer,
         )
     } else if let ThreadTarget::Fork(parent) = target {
-        let response: ThreadForkResponse = client
-            .request_typed(ClientRequest::ThreadFork {
-                request_id: ids.next(),
-                params: ThreadForkParams {
-                    thread_id: parent.to_string(),
-                    exclude_turns: true,
-                    defer_goal_continuation: true,
-                    model: model.clone(),
-                    config: effort.as_ref().map(|effort| {
-                        HashMap::from([(
-                            "model_reasoning_effort".into(),
-                            serde_json::json!(effort),
-                        )])
-                    }),
-                    ..Default::default()
-                },
-            })
-            .await?;
-        let fork = Uuid::parse_str(&response.thread.id)
-            .context("app server returned an invalid fork ID")?;
-        anyhow::ensure!(
-            fork != parent,
-            "app server returned the parent as its own fork"
-        );
+        let response =
+            fork::create(&client, &mut ids, parent, model.clone(), effort.as_ref()).await?;
         (
             response.thread,
             response.approval_policy,

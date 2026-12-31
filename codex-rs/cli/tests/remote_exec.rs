@@ -9,14 +9,20 @@ use remote_exec_support::RemoteExecFixture;
 use anyhow::Context;
 use anyhow::Result;
 use codex_app_server_client::AppServerEvent;
+use codex_app_server_client::RemoteAppServerClient;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
+use codex_app_server_protocol::ThreadResumeParams;
+use codex_app_server_protocol::ThreadResumeResponse;
+use codex_app_server_protocol::ThreadStartParams;
+use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
+use codex_protocol::openai_models::ReasoningEffort;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -24,11 +30,41 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
+async fn seed_thread(app: &mut RemoteAppServerClient, thread_id: &str) -> Result<()> {
+    // A new thread's rollout is persisted lazily on its first turn. Seed a
+    // completed interactive turn before another client resumes the shared thread.
+    let _: TurnStartResponse = app
+        .request_typed(ClientRequest::TurnStart {
+            request_id: RequestId::Integer(2),
+            params: TurnStartParams {
+                thread_id: thread_id.to_owned(),
+                input: vec![UserInput::Text {
+                    text: "seed the shared conversation".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+    timeout(Duration::from_secs(30), async {
+        while let Some(event) = app.next_event().await {
+            if let AppServerEvent::ServerNotification(notification) = event
+                && let ServerNotification::TurnCompleted(_) = *notification
+            {
+                return anyhow::Ok(());
+            }
+        }
+        anyhow::bail!("app server disconnected before the initial turn completed")
+    })
+    .await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn daemon_fork_reports_the_new_session_and_only_submits_an_explicit_prompt() -> Result<()> {
     let home = tempfile::tempdir_in("/tmp")?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
-    let (fixture, app, parent) = RemoteExecFixture::start(
+    let (fixture, mut app, _) = RemoteExecFixture::start(
         &codex,
         home.path(),
         "survey recorded",
@@ -37,32 +73,35 @@ async fn daemon_fork_reports_the_new_session_and_only_submits_an_explicit_prompt
         &[],
     )
     .await?;
-    let seed = timeout(
-        Duration::from_secs(30),
-        fixture
-            .caller_command()
-            .args([
-                "exec",
-                "resume",
-                "--remote",
-                &fixture.endpoint,
-                &parent,
-                "Seed the parent.",
-            ])
-            .output(),
-    )
-    .await??;
-    assert!(
-        seed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&seed.stderr)
-    );
+    let source: ThreadStartResponse = app
+        .request_typed(ClientRequest::ThreadStart {
+            request_id: RequestId::Integer(20),
+            params: ThreadStartParams {
+                model: Some("survey-parent".to_owned()),
+                runtime_workspace_roots: Some(Vec::new()),
+                config: Some(std::collections::HashMap::from([(
+                    "model_reasoning_effort".to_owned(),
+                    json!("high"),
+                )])),
+                ..Default::default()
+            },
+        })
+        .await?;
+    let parent = source.thread.id;
+    seed_thread(&mut app, &parent).await?;
     let mut children = Vec::new();
     for prompt in [None, Some("Continue the survey.")] {
         let mut command = fixture.caller_command();
         command.args(["exec", "fork", "--json"]);
         if prompt.is_some() {
-            command.args(["--remote", &fixture.endpoint]);
+            command.args([
+                "--remote",
+                &fixture.endpoint,
+                "--model",
+                "survey-child",
+                "--effort",
+                "low",
+            ]);
         } else {
             command.env("CODEX_HOME", home.path()).arg("--daemon");
         }
@@ -100,6 +139,25 @@ async fn daemon_fork_reports_the_new_session_and_only_submits_an_explicit_prompt
             .await?;
         assert_eq!(read.thread.forked_from_id.as_deref(), Some(parent.as_str()));
         assert_eq!(read.thread.turns.len(), 1 + usize::from(prompt.is_some()));
+        let attached: ThreadResumeResponse = app
+            .request_typed(ClientRequest::ThreadResume {
+                request_id: RequestId::Integer(12),
+                params: ThreadResumeParams {
+                    thread_id: child.clone(),
+                    exclude_turns: true,
+                    ..Default::default()
+                },
+            })
+            .await?;
+        assert_eq!(attached.cwd, source.cwd);
+        assert!(attached.runtime_workspace_roots.is_empty());
+        let (model, effort) = if prompt.is_some() {
+            ("survey-child", ReasoningEffort::Low)
+        } else {
+            ("survey-parent", ReasoningEffort::High)
+        };
+        assert_eq!(attached.model, model);
+        assert_eq!(attached.reasoning_effort, Some(effort));
         children.push(child);
     }
     let read: ThreadReadResponse = app
@@ -166,32 +224,7 @@ async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() 
     let workspace = fixture.caller_home.path().join("work tree");
     std::fs::create_dir_all(workspace.join(".git"))?;
     std::fs::write(workspace.join(".git/HEAD"), "ref: refs/heads/main\n")?;
-    // A new thread's rollout is persisted lazily on its first turn. Seed a
-    // completed interactive turn before another client resumes the shared thread.
-    let _: TurnStartResponse = app
-        .request_typed(ClientRequest::TurnStart {
-            request_id: RequestId::Integer(2),
-            params: TurnStartParams {
-                thread_id: thread_id.clone(),
-                input: vec![UserInput::Text {
-                    text: "seed the shared conversation".to_string(),
-                    text_elements: Vec::new(),
-                }],
-                ..Default::default()
-            },
-        })
-        .await?;
-    timeout(Duration::from_secs(30), async {
-        while let Some(event) = app.next_event().await {
-            if let AppServerEvent::ServerNotification(notification) = event
-                && let ServerNotification::TurnCompleted(_) = *notification
-            {
-                return anyhow::Ok(());
-            }
-        }
-        anyhow::bail!("app server disconnected before the initial turn completed")
-    })
-    .await??;
+    seed_thread(&mut app, &thread_id).await?;
 
     let cases: &[(&[&str], &str, &str)] = &[
         (&[], "gpt-5.1", "low"),
