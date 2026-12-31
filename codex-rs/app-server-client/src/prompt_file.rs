@@ -1,4 +1,4 @@
-//! Upload explicitly selected local files before adding their daemon paths to a queue.
+//! Upload ordinary files and refer to their daemon-host paths in prompts.
 
 use crate::AppServerPath;
 use crate::AppServerRequestHandle;
@@ -16,6 +16,9 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
+use futures::StreamExt;
+use futures::TryStreamExt;
+use futures::stream;
 use std::io;
 use std::io::BufReader;
 use std::io::Read;
@@ -52,8 +55,22 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
     })
 }
 
-/// Upload a private copy and return the prompt part referring to its daemon-host path.
-pub async fn upload_prompt_file(
+/// Upload prompt files in argument order. Matching peers can overlap two transfers.
+pub async fn upload_prompt_files(
+    handle: AppServerRequestHandle,
+    mut next_id: impl FnMut() -> RequestId,
+    thread_id: ThreadId,
+    paths: &[PathBuf],
+    same_build: bool,
+) -> Result<Vec<UserInput>> {
+    stream::iter(paths)
+        .map(|path| upload_prompt_file(handle.clone(), next_id(), thread_id, path))
+        .buffered(if same_build { 2 } else { 1 })
+        .try_collect()
+        .await
+}
+
+async fn upload_prompt_file(
     handle: AppServerRequestHandle,
     request_id: RequestId,
     thread_id: ThreadId,
@@ -78,4 +95,72 @@ pub async fn upload_prompt_file(
         text: format!("Attached file {}", serde_json::to_string(&reply.path)?),
         text_elements: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppServerClient, CloudClient, CloudOperation};
+    use pretty_assertions::assert_eq;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn matching_peer_can_receive_two_files_before_acknowledging_the_first() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let files = ["alpha", "beta"].map(|name| temp.path().join(name));
+        for file in &files {
+            std::fs::write(file, b"file")?;
+        }
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut ids = (1..).map(RequestId::Integer);
+        let upload = upload_prompt_files(
+            AppServerClient::Cloud(client).request_handle(),
+            || ids.next().unwrap(),
+            ThreadId::new(),
+            &files,
+            true,
+        );
+        let reply = async {
+            let mut pending = Vec::new();
+            for _ in &files {
+                let command = requests.recv().await.unwrap();
+                let CloudOperation::Request(request) = command.operation else {
+                    panic!("expected upload")
+                };
+                let ClientRequest::ThreadQueueUploadFile {
+                    request_id: RequestId::Integer(id),
+                    params,
+                } = *request
+                else {
+                    panic!("expected file data")
+                };
+                pending.push((id, params.name, command.response));
+            }
+            pending.sort_by_key(|(id, _, _)| std::cmp::Reverse(*id));
+            for (_, name, response) in pending {
+                response
+                    .send(Ok(Ok(serde_json::json!({"path":format!("/saved/{name}")}))))
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(upload, reply)
+        })
+        .await?;
+        let texts: Vec<_> = result?
+            .into_iter()
+            .map(|part| match part {
+                UserInput::Text { text, .. } => text,
+                _ => panic!("expected an uploaded path"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                r#"Attached file "/saved/alpha""#,
+                r#"Attached file "/saved/beta""#
+            ]
+        );
+        Ok(())
+    }
 }

@@ -39,9 +39,6 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
 use color_eyre::eyre::eyre;
-use futures::StreamExt;
-use futures::TryStreamExt;
-use futures::stream;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::HashSet;
@@ -503,26 +500,17 @@ pub(super) async fn run_session_queue_action_with_app_server<'a>(
             text_elements: Vec::new(),
         });
     }
-    {
-        // A second encoded file can travel while the first awaits its receipt.
-        let window = if attachments.len() > 1 && same_history_build(app_server) {
-            2
-        } else {
-            1
-        };
-        let mut uploads = stream::iter(attachments)
-            .map(|path| {
-                codex_app_server_client::upload_prompt_file(
-                    app_server.request_handle(),
-                    app_server.next_request_id(),
-                    thread_id,
-                    path,
-                )
-            })
-            .buffered(window);
-        while let Some(part) = uploads.try_next().await? {
-            input.push(part);
-        }
+    if !attachments.is_empty() {
+        let same_build = attachments.len() > 1 && same_history_build(app_server);
+        let files = codex_app_server_client::upload_prompt_files(
+            app_server.request_handle(),
+            || app_server.next_request_id(),
+            thread_id,
+            attachments,
+            same_build,
+        )
+        .await?;
+        input.extend(files);
     }
     let expected_input = client_message_id.map(|key| (key, input.clone()));
     let request_id = app_server.next_request_id();

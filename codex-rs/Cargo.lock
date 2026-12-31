@@ -3435,6 +3435,7 @@ dependencies = [
  "codex-app-server-protocol",
  "codex-apply-patch",
  "codex-arg0",
+ "codex-build-info",
  "codex-cloud-config",
  "codex-config",
  "codex-core",

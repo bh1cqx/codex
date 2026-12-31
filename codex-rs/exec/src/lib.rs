@@ -3057,17 +3057,24 @@ async fn append_prompt_files(
     }
     let thread = ThreadId::from_string(thread)?;
     input.retain(|item| !matches!(item, codex_app_server_protocol::UserInput::Text { text, .. } if text.is_empty()));
-    for path in paths {
-        let part = codex_app_server_client::upload_prompt_file(
-            client.request_handle(),
-            ids.next(),
-            thread,
-            path,
-        )
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        input.push(part);
-    }
+    let same_build = paths.len() > 1
+        && match client {
+            AppServerClient::InProcess(_) => true,
+            AppServerClient::Remote(remote) => remote.build_commit().is_some_and(|commit| {
+                codex_build_info::BuildInfo::get().git_commit().as_deref() == Some(commit)
+            }),
+            AppServerClient::Cloud(_) => false,
+        };
+    let files = codex_app_server_client::upload_prompt_files(
+        client.request_handle(),
+        || ids.next(),
+        thread,
+        paths,
+        same_build,
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    input.extend(files);
     Ok(())
 }
 
