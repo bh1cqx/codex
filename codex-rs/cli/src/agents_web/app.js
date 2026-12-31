@@ -9615,6 +9615,7 @@ function renderCatalog(calendarChanged = false) {
     ringing: 0,
   };
   if (catalogShown) catalogDirectoryLabels();
+  const previous = renderedLists.get(list);
   const globalActivity = { working: 0, attention: 0 };
   const visible = [], otherAgents = [], agentStates = new Map();
   let queryMatchCount = 0;
@@ -9703,8 +9704,9 @@ function renderCatalog(calendarChanged = false) {
     const color = colors?.[thread.id];
     const branch = recordedGitBranch(thread.gitInfo);
     const needsResponse = key === "input" || key === "approval";
-    if (previousRows?.[index] === thread) {
-      // Group headings still count unchanged members and their pending decisions.
+    const retained = previousRows?.[index] === thread && !child && previous.get(thread.id);
+    if (retained && !retained.node.agentBranch) {
+      // Group headings still count these rows. Agent branches update their child lists below.
       visible.push({ thread, group, color, branch, needsResponse, row: { key: thread.id } });
       continue;
     }
@@ -9983,7 +9985,6 @@ function renderCatalog(calendarChanged = false) {
     }
   }
   const previewAnchor = previewReadingAnchor;
-  const previous = renderedLists.get(list);
   const heading = focused
     ?.closest(".group-row")
     ?.querySelector(".group-toggle");
@@ -10023,7 +10024,7 @@ function renderCatalog(calendarChanged = false) {
     ccxBoot.claimCatalog?.(list, entries);
     structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
   }
-  patchableCatalog = !query && filter === "all" && !agentStates.size && !revealedDecision;
+  patchableCatalog = !query && filter === "all" && grouping !== "status" && !revealedDecision;
   list.toggleAttribute("data-default-page", defaultPage);
   if (!query) rowsBeforeCatalogSearch = undefined;
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");

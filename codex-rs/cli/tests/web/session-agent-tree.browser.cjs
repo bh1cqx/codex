@@ -53,7 +53,7 @@ async function check(browser, width, touch) {
   const hit = node => touch ? node.tap() : node.click();
   const list = page.locator("#session-list"), entry = n => list.locator("#session-entry-" + id(n));
   const row = n => entry(n).locator(":scope > .session-face > .session-row");
-  const toggle = n => entry(n).locator(":scope > .agent-branch > button");
+  const toggle = n => entry(n).locator(":scope > .agent-branch > .agent-branch-toggle");
   const top = list.locator(":scope > .session-entry"), query = page.locator("#query");
   try {
     page.on("pageerror", e => errors.push(e.message));
@@ -193,6 +193,22 @@ async function check(browser, width, touch) {
     await expect(entry(7)).toBeVisible();
     await toggle(6).press("ArrowLeft");
     await expect(entry(7)).toHaveCount(0);
+    const visits = await row(5).evaluateHandle(node => {
+      let count = 0;
+      node.toggleAttribute = function (key, ...args) {
+        if (key === "data-query-result") count++;
+        return Element.prototype.toggleAttribute.call(this, key, ...args);
+      };
+      return () => { delete node.toggleAttribute; return count; };
+    });
+    socket.send(JSON.stringify({ method: "thread/status/changed",
+      params: { threadId: id(3), status: { type: "active", activeFlags: ["waitingOnApproval"] } } }));
+    await expect(toggle(1)).toContainText("1 awaiting approval");
+    await expect(row(3).locator(".pill")).toHaveAttribute("data-status", "approval");
+    assert.equal(await visits.evaluate(restore => restore()), 0, "A child status change should leave unrelated rows alone");
+    await visits.dispose();
+    socket.send(JSON.stringify({ method: "thread/status/changed", params: { threadId: id(3), status: { type: "idle" } } }));
+    await expect(row(3).locator(".pill")).toHaveAttribute("data-status", "idle");
     const finished = {id:"review-turn",status:"completed",items:[],startedAt:120,completedAt:125};
     turns.set(id(3), finished);
     socket.send(JSON.stringify({method:"turn/completed", params:{threadId:id(3), turn:finished}}));
