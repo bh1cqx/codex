@@ -330,8 +330,10 @@ mod tests {
     async fn status_watch_streams_distinct_updates_and_rejects_invalid_state() -> anyhow::Result<()>
     {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("daemon.sock");
-        let listener = tokio::net::UnixListener::bind(&path)?;
+        let server_path = directory.path().join("daemon.sock");
+        let listener = tokio::net::UnixListener::bind(&server_path)?;
+        let path = directory.path().join("long-profile".repeat(12));
+        std::os::unix::fs::symlink(server_path, &path)?;
         let id = Uuid::now_v7();
         let serve = async {
             let (stream, _) = listener.accept().await?;

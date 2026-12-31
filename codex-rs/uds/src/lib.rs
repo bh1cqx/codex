@@ -6,6 +6,8 @@ mod daemon_directory;
 pub use daemon_directory::prepare_shared_daemon_socket_directory;
 #[cfg(unix)]
 pub use daemon_directory::shared_daemon_socket_directory;
+#[cfg(unix)]
+pub use platform::connect_stream as connect_unix_stream;
 
 use std::io::Result as IoResult;
 use std::path::Path;
@@ -179,7 +181,8 @@ mod platform {
         }
     }
 
-    pub(super) async fn connect_stream(socket_path: &Path) -> IoResult<Stream> {
+    /// Connect to a Unix socket, resolving long rendezvous aliases when necessary.
+    pub async fn connect_stream(socket_path: &Path) -> IoResult<UnixStream> {
         match UnixStream::connect(socket_path).await {
             Err(err) if err.kind() == ErrorKind::InvalidInput => {
                 // The advertised path may exceed sun_path even when its symlink

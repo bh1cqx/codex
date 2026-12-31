@@ -597,6 +597,9 @@ async fn connect_daemon_with_limit(
 }
 
 async fn connect_owned_socket(path: &Path) -> anyhow::Result<UnixStream> {
+    #[cfg(unix)]
+    let socket = codex_uds::connect_unix_stream(path).await?;
+    #[cfg(windows)]
     let socket = UnixStream::connect(path).await?;
     #[cfg(unix)]
     anyhow::ensure!(
