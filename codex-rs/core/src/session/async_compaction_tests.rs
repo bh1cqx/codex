@@ -52,21 +52,6 @@ async fn stopping_work_skips_speculative_launch(reuse: Option<CompactionTrigger>
                 .push(InputModality::Audio);
         },
     );
-    let request = responses::mount_response_sequence(
-        &server,
-        vec![
-            wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
-                "error": {"message": "Invalid input: Unknown `file_id` in input content."}
-            })),
-            responses::sse_response(responses::sse(vec![
-                serde_json::json!({"type":"response.output_item.done", "item": {
-                    "type":"compaction", "encrypted_content":"prepared-summary"
-                }}),
-                responses::ev_completed("prepared"),
-            ])),
-        ],
-    )
-    .await;
     let turn_cancellation = CancellationToken::new();
     let step = sess
         .capture_step_context(Arc::clone(&turn), &turn_cancellation)
@@ -145,10 +130,32 @@ async fn stopping_work_skips_speculative_launch(reuse: Option<CompactionTrigger>
             .last_attempt
             .is_none()
     );
-    assert_eq!(request.requests().len(), 0);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| !request.url.path().ends_with("/responses"))
+    );
     let Some(trigger) = reuse else {
         return;
     };
+    let request = responses::mount_response_sequence(
+        &server,
+        vec![
+            wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": {"message": "Invalid input: Unknown `file_id` in input content."}
+            })),
+            responses::sse_response(responses::sse(vec![
+                serde_json::json!({"type":"response.output_item.done", "item": {
+                    "type":"compaction", "encrypted_content":"prepared-summary"
+                }}),
+                responses::ev_completed("prepared"),
+            ])),
+        ],
+    )
+    .await;
 
     // The same eligible work can launch on a live turn, then outlive its cancellation.
     maybe_start(
