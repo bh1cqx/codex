@@ -2500,6 +2500,7 @@ dependencies = [
  "codex-api",
  "codex-app-server-protocol",
  "codex-app-server-remote-client",
+ "codex-build-info",
  "codex-config",
  "codex-core",
  "codex-features",

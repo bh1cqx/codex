@@ -127,7 +127,8 @@ impl BuildInfo {
     }
 }
 
-fn normalized_git_commit(stamp: &str) -> Option<String> {
+/// Return a full lowercase Git commit when the supplied stamp is valid.
+pub fn normalized_git_commit(stamp: &str) -> Option<String> {
     (stamp.len() == 40 && stamp.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| stamp.to_ascii_lowercase())
 }

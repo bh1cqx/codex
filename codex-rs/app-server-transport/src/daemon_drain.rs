@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 pub const PATH: &str = "/daemon/drain";
 pub const PROTOCOL: &str = "codex-daemon-drain-v1";
+pub const BUILD_COMMIT_HEADER: &str = "x-codex-daemon-build-commit";
 pub const CAPABILITY_HEADER: &str = "x-codex-daemon-drain";
 /// Only observers request progress. A one-shot force client expects the next frame to be its reply.
 pub const PROGRESS_HEADER: &str = "x-codex-drain-progress";

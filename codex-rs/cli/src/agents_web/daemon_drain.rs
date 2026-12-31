@@ -5,6 +5,7 @@ use super::connect_owned_socket;
 use crate::sessions_cmd::stream_result;
 use crate::sessions_cmd::write_json_line;
 use anyhow::Context;
+use codex_app_server_transport::daemon_drain::BUILD_COMMIT_HEADER;
 use codex_app_server_transport::daemon_drain::DrainState;
 use codex_app_server_transport::daemon_drain::ForceRestart;
 use codex_app_server_transport::daemon_drain::PATH;
@@ -136,13 +137,15 @@ pub(super) async fn force(path: PathBuf, id: Uuid) -> anyhow::Result<()> {
 }
 
 async fn connect(path: &Path, progress: bool) -> anyhow::Result<WebSocketStream<UnixStream>> {
-    upgrade(connect_owned_socket(path).await?, progress).await
+    Ok(upgrade(connect_owned_socket(path).await?, progress)
+        .await?
+        .0)
 }
 
 async fn upgrade(
     socket: UnixStream,
     progress: bool,
-) -> anyhow::Result<WebSocketStream<UnixStream>> {
+) -> anyhow::Result<(WebSocketStream<UnixStream>, Option<String>)> {
     let mut request = format!("ws://localhost{PATH}").into_client_request()?;
     request
         .headers_mut()
@@ -165,7 +168,12 @@ async fn upgrade(
             == Some(PROTOCOL),
         "Unsupported daemon drain socket."
     );
-    Ok(socket)
+    let commit = response
+        .headers()
+        .get(BUILD_COMMIT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(codex_build_info::normalized_git_commit);
+    Ok((socket, commit))
 }
 
 pub(crate) async fn print_status(watch: bool) -> anyhow::Result<()> {
@@ -186,13 +194,15 @@ async fn report_status(
     watch: bool,
     out: &mut impl std::io::Write,
 ) -> anyhow::Result<()> {
-    let mut emit = |state: Option<DrainState>| {
+    let mut emit = |state: Option<DrainState>, commit: Option<&str>| {
         let status = match state {
             None => "notListening",
             Some(state) if state.draining => "draining",
             Some(_) => "running",
         };
-        let row = serde_json::json!({"status":status,"socketPath":path,"drain":state});
+        let row = serde_json::json!({
+            "status": status, "socketPath": path, "drain": state, "daemonBuildCommit": commit,
+        });
         stream_result(write_json_line(&mut *out, &row))
     };
     let mut absent = false;
@@ -201,16 +211,16 @@ async fn report_status(
             .await
             .context("Timed out reading daemon status")?;
         match connection {
-            Ok(Some((mut socket, mut state))) => {
+            Ok(Some((mut socket, mut state, commit))) => {
                 absent = false;
-                if emit(Some(state))?.is_break() || !watch {
+                if emit(Some(state), commit.as_deref())?.is_break() || !watch {
                     return Ok(());
                 }
                 loop {
                     match read_state(&mut socket).await {
                         Ok(next) if next == state => continue,
                         Ok(next) => {
-                            if emit(Some(next))?.is_break() {
+                            if emit(Some(next), commit.as_deref())?.is_break() {
                                 return Ok(());
                             }
                             state = next;
@@ -221,7 +231,7 @@ async fn report_status(
                 }
             }
             Ok(None) => {
-                if !absent && emit(None)?.is_break() {
+                if !absent && emit(None, None)?.is_break() {
                     return Ok(());
                 }
                 if !watch {
@@ -258,7 +268,7 @@ fn disconnected(error: &anyhow::Error) -> bool {
 
 async fn status_connection(
     path: &Path,
-) -> anyhow::Result<Option<(WebSocketStream<UnixStream>, DrainState)>> {
+) -> anyhow::Result<Option<(WebSocketStream<UnixStream>, DrainState, Option<String>)>> {
     let stream = match connect_owned_socket(path).await {
         Ok(stream) => stream,
         Err(err)
@@ -273,11 +283,11 @@ async fn status_connection(
         }
         Err(err) => return Err(err),
     };
-    let mut socket = upgrade(stream, true)
+    let (mut socket, commit) = upgrade(stream, true)
         .await
         .context("The peer did not accept drain reporting")?;
     let state = read_state(&mut socket).await?;
-    Ok(Some((socket, state)))
+    Ok(Some((socket, state, commit)))
 }
 
 async fn read_state(socket: &mut WebSocketStream<UnixStream>) -> anyhow::Result<DrainState> {
@@ -327,6 +337,7 @@ mod tests {
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
                 assert_eq!(request.headers()[PROGRESS_HEADER], "1");
+                response.headers_mut().insert(BUILD_COMMIT_HEADER, HeaderValue::from_static("0123456789abcdef0123456789abcdef01234567"));
                 response.headers_mut().insert("sec-websocket-protocol", HeaderValue::from_static(PROTOCOL));
                 Ok(response)
             }).await?;
@@ -366,6 +377,10 @@ mod tests {
             .into_iter()
             .collect::<Result<_, _>>()?;
         assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row["daemonBuildCommit"] == "0123456789abcdef0123456789abcdef01234567")
+        );
         assert_eq!(rows[0]["status"], "running");
         assert_eq!(rows[1]["drain"]["runningTurns"], 2);
         assert_eq!(rows[2]["drain"]["runningTurns"], 1);

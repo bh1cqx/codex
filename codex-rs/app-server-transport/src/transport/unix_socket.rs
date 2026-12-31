@@ -230,6 +230,14 @@ async fn run_control_socket_acceptor(
                             .headers()
                             .get(daemon_drain::PROGRESS_HEADER)
                             .is_some_and(|value| value == "1");
+                        if drain_progress
+                            && let Some(commit) = codex_build_info::BuildInfo::get().git_commit()
+                        {
+                            response.headers_mut().insert(
+                                daemon_drain::BUILD_COMMIT_HEADER,
+                                HeaderValue::from_str(&commit).expect("hexadecimal Git commit"),
+                            );
+                        }
                     } else if request.uri().path() == "/daemon/shutdown" {
                         if !matches!(daemon_shutdown_access, DaemonShutdownAccess::Managed)
                             && !(cfg!(windows)
