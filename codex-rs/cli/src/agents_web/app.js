@@ -18454,6 +18454,7 @@ const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix, (t
   [...draftDeliveries.values()].some(draft => draft.target && draft.sideId === thread && draft.images.some(file => file.id === id)),
 );
 const pendingAttachmentFiles = new WeakMap();
+const attachmentReadChanges = new EventTarget();
 let removedAttachment;
 const undoAttachment = $("undo-attachment");
 function canUndoAttachment() {
@@ -18523,6 +18524,7 @@ function setAttachments(id, attachments, recordEdit = true) {
   const hadAttachments = attachmentDrafts.has(id);
   const previous = attachmentDrafts.get(id);
   attachmentDrafts.set(id, attachments);
+  attachmentReadChanges.dispatchEvent(new Event(id));
   if (previous !== attachmentDrafts.get(id)) {
     const present = hasDraft(id);
     if (recordEdit || !present) recordDraftEdit(id, present);
@@ -18584,18 +18586,52 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
     messageBox.setSelectionRange(next.length, next.length);
   }
 }
-async function readAttachment(file, replacement, threadId) {
-  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+const waitingFileReads = [];
+let activeFileReads = 0;
+async function readFilePart(read) {
+  if (activeFileReads === 4) await new Promise(resolve => waitingFileReads.push(resolve));
+  else activeFileReads++;
+  try {
+    return await read();
+  } finally {
+    const next = waitingFileReads.shift();
+    if (next) next();
+    else activeFileReads--;
+  }
+}
+function encodedImageSize(file, mime = "image/jpeg") {
+  return Math.ceil(file.size / 3) * 4 + `data:${mime};base64,`.length;
+}
+async function waitForImageRoom(threadId, entry, bytes) {
+  for (;;) {
+    let settled = bytes, earlier = 0, before = true;
+    for (const item of attachmentsFor(threadId)) {
+      if (item === entry) before = false;
+      settled += item.size;
+      const pending = before && pendingAttachmentFiles.get(item);
+      if (pending) earlier += encodedImageSize(pending);
+    }
+    if (settled >= MAX_WEB_FRAME_BYTES) return false;
+    if (before) return removedAttachment?.image === entry;
+    if (settled + earlier < MAX_WEB_FRAME_BYTES) return true;
+    // An earlier file may turn out to be a document, fail to read, or be removed.
+    await new Promise(resolve => attachmentReadChanges.addEventListener(threadId, resolve, { once: true }));
+  }
+}
+async function readAttachment(file, replacement, threadId, entry, checkRoom) {
+  const header = new Uint8Array(await readFilePart(() => file.slice(0, 12).arrayBuffer()));
   const mime = rasterMime(String.fromCharCode(...header));
   if (!mime) {
-    if (!promptUploadFits(threadId, file))
-      throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB encoded upload.`);
+    if (!promptUploadFits(threadId, file, client.binaryPromptFiles))
+      throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB upload message.`);
     const blob = file.slice(0, file.size, "application/octet-stream");
     // Small files fit the tab-local path even when IndexedDB is unavailable.
-    const body = file.size <= 256 * 1024 ? { url: await fileDataUrl(blob) } : { blob };
+    const body = file.size <= 256 * 1024 ? { url: await readFilePart(() => fileDataUrl(blob)) } : { blob };
     return { part: { type: "file", name: file.name, ...body }, size: 0 };
   }
-  const url = await fileDataUrl(file.slice(0, file.size, mime));
+  if (checkRoom && !await waitForImageRoom(threadId, entry, encodedImageSize(file, mime)))
+    throw new Error(`Skipped “${file.name}”. The selected images exceed the 16 MiB encoded message limit.`);
+  const url = await readFilePart(() => fileDataUrl(file.slice(0, file.size, mime)));
   const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
   return { part, url, size: url.length };
 }
@@ -18611,12 +18647,13 @@ function addFiles(files, replacementId) {
     replacementId &&
     old.find((file) => file.id === replacementId && file.missingInput);
   if (replacementId && !replacement) return;
-  const oversized = files.filter((file) => Math.ceil(file.size / 3) * 4 >= MAX_WEB_FRAME_BYTES);
+  const oversized = files.filter(file =>
+    (client.binaryPromptFiles ? file.size : Math.ceil(file.size / 3) * 4) >= MAX_WEB_FRAME_BYTES);
   if (oversized.length) {
     const rejected = new Set(oversized);
     files = files.filter((file) => !rejected.has(file));
     const names = oversized.map((file) => `“${file.name}”`).join(", ");
-    showError(`Skipped ${names}. Each file must fit in a 16 MiB encoded upload.`);
+    showError(`Skipped ${names}. Each file must fit in a 16 MiB upload message.`);
     if (!files.length) return;
   }
   const batch = files.map((file) => ({ id: crypto.randomUUID(), name: file.name, size: 0 }));
@@ -18624,6 +18661,10 @@ function addFiles(files, replacementId) {
     ? old.flatMap((file) => (file === replacement ? batch : [file]))
     : [...old, ...batch];
   batch.forEach((entry, index) => pendingAttachmentFiles.set(entry, files[index]));
+  const checkRoom = next.reduce((total, entry) => {
+    const file = pendingAttachmentFiles.get(entry);
+    return total + (file ? encodedImageSize(file) : entry.size);
+  }, 0) >= MAX_WEB_FRAME_BYTES;
   setAttachments(id, next);
   const ready = new Map();
   let remaining = batch.length, timer;
@@ -18655,7 +18696,8 @@ function addFiles(files, replacementId) {
   }
   batch.forEach(async (entry, index) => {
     try {
-      ready.set(entry, { file: { ...entry, ...await readAttachment(files[index], replacement, id) } });
+      const file = await readAttachment(files[index], replacement, id, entry, checkRoom);
+      ready.set(entry, { file: { ...entry, ...file } });
     } catch (error) {
       ready.set(entry, { error });
     }
