@@ -60,7 +60,8 @@ pub struct Cli {
     pub conversation: crate::ConversationOptions,
 
     /// Use the running local daemon so the Command Center can write to this session.
-    /// New sessions start in the current directory unless --cd is supplied.
+    /// A fresh prompt starts in the current directory unless --cd is supplied.
+    /// Fork by UUID to inherit the source session's directory.
     #[arg(long, global = true, conflicts_with = "exec_remote")]
     pub daemon: bool,
 
@@ -274,7 +275,7 @@ pub struct ForkArgs {
     #[command(flatten)]
     pub(crate) new_conversation: crate::conversation_options::NewConversationOptions,
 
-    /// Conversation/session id (UUID) or thread name to fork.
+    /// Conversation/session id (UUID) or local thread name to fork. Use a UUID with --daemon or --remote.
     #[arg(value_name = "SESSION_ID")]
     pub session_id: String,
 

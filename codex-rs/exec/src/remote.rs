@@ -20,6 +20,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             && cli.output_schema.is_none()
             && cli.images.is_empty()
             && !matches!(&cli.command, Some(ExecCommand::Resume(args)) if !args.images.is_empty())
+            && !matches!(&cli.command, Some(ExecCommand::Fork(args)) if !args.images.is_empty())
             && !cli.oss
             && cli.oss_provider.is_none()
             && cli.config_profile_v2.is_none()
@@ -29,7 +30,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             && !cli.bypass_hook_trust
             && !cli.worktree
             && cli.add_dir.is_empty(),
-        "--remote supports prompt, resume by UUID, model, reasoning effort, output options, and --cd for new threads on a Unix socket; configure other agent settings on the server"
+        "--remote supports prompts, resume or fork by UUID, model, reasoning effort, output options, and --cd for new threads on a Unix socket. Configure other agent settings on the server."
     );
     let cwd = if let Some(path) = cli.cwd.as_deref() {
         anyhow::ensure!(
@@ -184,7 +185,7 @@ pub(super) async fn run_cloud(
     .map_err(|err| anyhow::anyhow!("{err}"))?;
     let environment = match saved_environment {
         Some(id) => Some(EnvironmentSelection::Saved(id)),
-        None if turn.session_id.is_none() => {
+        None if matches!(turn.target, ThreadTarget::New) => {
             cloud_backend::project_from_local_cwd(config.cwd.as_path())
                 .await
                 .map(EnvironmentSelection::Project)
@@ -198,8 +199,14 @@ pub(super) async fn run_cloud(
     run_turn(client, turn, params, effort, environment).await
 }
 
+enum ThreadTarget {
+    New,
+    Resume(String),
+    Fork(Uuid),
+}
+
 pub(super) struct PreparedTurn {
-    session_id: Option<String>,
+    target: ThreadTarget,
     input: Vec<codex_app_server_protocol::UserInput>,
     attachments: Vec<PathBuf>,
     processor: Box<dyn EventProcessor>,
@@ -215,8 +222,8 @@ pub(super) fn prepare(
     last_message_file: Option<PathBuf>,
     json: bool,
 ) -> anyhow::Result<PreparedTurn> {
-    let (session_id, prompt) = match command {
-        None => (None, prompt),
+    let (target, prompt) = match command {
+        None => (ThreadTarget::New, prompt),
         Some(ExecCommand::Resume(args)) => {
             anyhow::ensure!(
                 !args.last && !args.all,
@@ -227,11 +234,22 @@ pub(super) fn prepare(
                 .filter(|id| Uuid::parse_str(id).is_ok())
                 .ok_or_else(|| anyhow::anyhow!("remote resume requires a thread UUID"))?;
             images.extend(args.images);
-            (Some(id), args.prompt.or(prompt))
+            (ThreadTarget::Resume(id), args.prompt.or(prompt))
         }
-        _ => anyhow::bail!("--remote supports exec and exec resume"),
+        Some(ExecCommand::Fork(args)) => {
+            let parent =
+                Uuid::parse_str(&args.session_id).context("remote fork requires a thread UUID")?;
+            (ThreadTarget::Fork(parent), args.prompt.or(prompt))
+        }
+        Some(ExecCommand::Review(_)) => anyhow::bail!("--remote does not support exec review"),
     };
-    let prompt = resolve_prompt_with_stdin_context(prompt, &attachments);
+    let fork_only =
+        matches!(target, ThreadTarget::Fork(_)) && prompt.is_none() && attachments.is_empty();
+    anyhow::ensure!(
+        !fork_only || last_message_file.is_none(),
+        "Forking with output options requires a prompt"
+    );
+    let prompt = (!fork_only).then(|| resolve_prompt_with_stdin_context(prompt, &attachments));
     let mut input = Vec::new();
     // Bound aggregate memory while preparing inline images. The Cloud client
     // enforces the tighter encoded request limit before submitting the turn.
@@ -252,10 +270,12 @@ pub(super) fn prepare(
         }
         input.push(image.into());
     }
-    input.push(codex_app_server_protocol::UserInput::Text {
-        text: prompt,
-        text_elements: Vec::new(),
-    });
+    if let Some(text) = prompt {
+        input.push(codex_app_server_protocol::UserInput::Text {
+            text,
+            text_elements: Vec::new(),
+        });
+    }
     let bound_output = last_message_file
         .as_deref()
         .map(codex_exec_server::BoundOutput::open)
@@ -275,7 +295,7 @@ pub(super) fn prepare(
         ))
     };
     Ok(PreparedTurn {
-        session_id,
+        target,
         input,
         attachments,
         processor,
@@ -291,7 +311,7 @@ async fn run_turn(
     environment: Option<EnvironmentSelection>,
 ) -> anyhow::Result<()> {
     let PreparedTurn {
-        session_id,
+        target,
         mut input,
         attachments,
         mut processor,
@@ -300,7 +320,7 @@ async fn run_turn(
     let is_cloud = matches!(client, AppServerClient::Cloud(_));
     let model = params.model.clone();
     let mut ids = RequestIdSequencer::new();
-    let (thread, policy, reviewer) = if let Some(thread_id) = session_id {
+    let (thread, policy, reviewer) = if let ThreadTarget::Resume(thread_id) = target {
         let response = client
             .request_typed::<ThreadResumeResponse>(ClientRequest::ThreadResume {
                 request_id: ids.next(),
@@ -311,6 +331,36 @@ async fn run_turn(
                 },
             })
             .await?;
+        (
+            response.thread,
+            response.approval_policy,
+            response.approvals_reviewer,
+        )
+    } else if let ThreadTarget::Fork(parent) = target {
+        let response: ThreadForkResponse = client
+            .request_typed(ClientRequest::ThreadFork {
+                request_id: ids.next(),
+                params: ThreadForkParams {
+                    thread_id: parent.to_string(),
+                    exclude_turns: true,
+                    defer_goal_continuation: true,
+                    model: model.clone(),
+                    config: effort.as_ref().map(|effort| {
+                        HashMap::from([(
+                            "model_reasoning_effort".into(),
+                            serde_json::json!(effort),
+                        )])
+                    }),
+                    ..Default::default()
+                },
+            })
+            .await?;
+        let fork = Uuid::parse_str(&response.thread.id)
+            .context("app server returned an invalid fork ID")?;
+        anyhow::ensure!(
+            fork != parent,
+            "app server returned the parent as its own fork"
+        );
         (
             response.thread,
             response.approval_policy,
@@ -352,6 +402,18 @@ async fn run_turn(
         ),
         "remote thread already has an active turn"
     );
+    if input.is_empty() {
+        processor.print_thread_started(&thread.id);
+        request_shutdown(&client, &mut ids, &thread.id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        client.shutdown().await?;
+        anyhow::ensure!(
+            !processor.output().truncated(),
+            "could not write the fork ID"
+        );
+        return Ok(());
+    }
     #[cfg(unix)]
     let interrupt_output = processor.output().enable_interrupts()?;
     processor.print_thread_started(&thread.id);

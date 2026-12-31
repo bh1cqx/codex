@@ -25,6 +25,97 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 
 #[tokio::test]
+async fn daemon_fork_reports_the_new_session_and_only_submits_an_explicit_prompt() -> Result<()> {
+    let home = tempfile::tempdir_in("/tmp")?;
+    let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let (fixture, app, parent) = RemoteExecFixture::start(
+        &codex,
+        home.path(),
+        "survey recorded",
+        2,
+        |config| config,
+        &[],
+    )
+    .await?;
+    let seed = timeout(
+        Duration::from_secs(30),
+        fixture
+            .caller_command()
+            .args([
+                "exec",
+                "resume",
+                "--remote",
+                &fixture.endpoint,
+                &parent,
+                "Seed the parent.",
+            ])
+            .output(),
+    )
+    .await??;
+    assert!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let mut children = Vec::new();
+    for prompt in [None, Some("Continue the survey.")] {
+        let mut command = fixture.caller_command();
+        command.args(["exec", "fork", "--json"]);
+        if prompt.is_some() {
+            command.args(["--remote", &fixture.endpoint]);
+        } else {
+            command.env("CODEX_HOME", home.path()).arg("--daemon");
+        }
+        command.arg(&parent).args(prompt);
+        let output = timeout(Duration::from_secs(30), command.output()).await??;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = std::str::from_utf8(&output.stdout)?
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(events[0]["type"], "thread.started");
+        let child = events[0]["thread_id"]
+            .as_str()
+            .context("fork id")?
+            .to_owned();
+        assert_ne!(child, parent);
+        assert!(!children.contains(&child));
+        if prompt.is_none() {
+            assert_eq!(events.len(), 1);
+        } else {
+            assert!(events.iter().any(|e| e["type"] == "turn.completed"));
+        }
+        let read: ThreadReadResponse = app
+            .request_typed(ClientRequest::ThreadRead {
+                request_id: RequestId::Integer(10),
+                params: ThreadReadParams {
+                    thread_id: child.clone(),
+                    include_turns: true,
+                },
+            })
+            .await?;
+        assert_eq!(read.thread.forked_from_id.as_deref(), Some(parent.as_str()));
+        assert_eq!(read.thread.turns.len(), 1 + usize::from(prompt.is_some()));
+        children.push(child);
+    }
+    let read: ThreadReadResponse = app
+        .request_typed(ClientRequest::ThreadRead {
+            request_id: RequestId::Integer(11),
+            params: ThreadReadParams {
+                thread_id: parent,
+                include_turns: true,
+            },
+        })
+        .await?;
+    assert_eq!(read.thread.turns.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn remote_exec_forwards_model_and_effort_and_preserves_omitted_settings() -> Result<()> {
     // Keep the control socket below macOS's Unix socket path limit.
     let server_home = tempfile::tempdir_in("/tmp")?;

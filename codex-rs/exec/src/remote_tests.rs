@@ -33,7 +33,7 @@ async fn cloud_exec_only_replaces_output_after_recovering_the_completed_turn() -
             text_elements: Vec::new(),
         }];
         let turn = PreparedTurn {
-            session_id: None,
+            target: ThreadTarget::New,
             input: input.clone(),
             attachments: Vec::new(),
             processor: Box::new(EventProcessorWithJsonOutput::new(Some(path.clone()))),
