@@ -168,6 +168,13 @@ across account switches. Resume and revert preserve that distinction; forks are 
 Scoped requests skip candidates whose rollout header cannot be read. API-key
 logins see all local history. Direct access by thread ID remains available.
 
+The experimental `thread/fork/withParentSettings` method creates a saved fork by
+`threadId` and returns a `ThreadForkResponse` without turn bodies. It preserves
+the parent’s working directory, runtime workspace roots, permission settings,
+model provider, model and reasoning effort. Pass `model` or `effort` to override
+that setting. A loaded parent also supplies its executor selections. The daemon
+defers an inherited goal until an explicit turn starts.
+
 # Filter local history by creation or update time
 
 `thread/list`, `thread/search`, and `thread/search/stream` accept optional integer

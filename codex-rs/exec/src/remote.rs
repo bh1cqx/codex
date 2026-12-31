@@ -380,7 +380,8 @@ async fn run_turn(
             thread.status,
             codex_app_server_protocol::ThreadStatus::Active { .. }
         ),
-        "remote thread already has an active turn"
+        "remote thread already has an active turn ({})",
+        thread.id
     );
     if input.is_empty() {
         processor.print_thread_started(&thread.id);
