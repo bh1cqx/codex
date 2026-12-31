@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -346,15 +347,30 @@ pub(crate) async fn run(
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         write_json_line(std::io::stdout().lock(), &count)
+    } else if list.output.json {
+        let rows = RefCell::new(JsonRows::default());
+        scope
+            .visit_with_retry(
+                query,
+                limit,
+                options,
+                |row| {
+                    rows.borrow_mut()
+                        .push(&row, serde_json::ser::CompactFormatter)?;
+                    Ok(ControlFlow::Continue(()))
+                },
+                || *rows.borrow_mut() = JsonRows::default(),
+            )
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        rows.into_inner().finish(stdout.lock())
     } else {
-        let rows = if list.output.json {
-            scope.collect(query, limit, options).await
-        } else {
-            scope.collect_table(query, limit, options).await
-        }
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let rows = scope
+            .collect_table(query, limit, options)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
-        write_rows(out, &rows, list.output.json, list.sort, list.show_branch)
+        write_rows(out, &rows, false, list.sort, list.show_branch)
     };
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
