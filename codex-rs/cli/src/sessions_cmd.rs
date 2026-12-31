@@ -44,19 +44,6 @@ pub(super) fn current_session_id() -> Option<String> {
         .filter(|id| ThreadId::from_string(id).is_ok())
 }
 
-pub(super) fn current_session_default(arg: clap::Arg) -> clap::Arg {
-    let arg = arg.help(
-        "Session UUID or exact name. Defaults to the current session inside a session shell.",
-    );
-    if current_session_id().is_some() {
-        arg.env(CODEX_THREAD_ID_ENV_VAR)
-            .required(false)
-            .hide_env_values(true)
-    } else {
-        arg
-    }
-}
-
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
 pub(crate) struct SessionsCommand {
