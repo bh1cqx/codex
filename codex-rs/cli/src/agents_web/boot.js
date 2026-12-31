@@ -580,6 +580,7 @@ const ccxBoot = (() => {
     button.removeAttribute("aria-haspopup");
     button.removeAttribute("aria-controls");
     button.removeAttribute("aria-expanded");
+    button.dataset.queryResult = "";
     button.querySelector(".row-time").textContent = "\u00a0";
     const status = document.createElement("span");
     status.className = "pill";
@@ -756,13 +757,70 @@ const ccxBoot = (() => {
     }
     for (const event of ["input", "change", "compositionstart", "compositionend"])
       document.addEventListener(event, changed, options);
-    document.addEventListener("click", event => {
-      if (!pending || !event.target.closest?.("#clear-search")) return;
-      const field = document.getElementById("query");
-      composingQuery = undefined;
+    function clearSearch(field) {
       field.value = "";
-      field.focus();
-      refresh();
+      field.focus({ preventScroll: true });
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    document.addEventListener("click", event => {
+      if (pending && event.target.closest?.("#clear-search")) clearSearch(document.getElementById("query"));
+    }, options);
+    document.addEventListener("keydown", event => {
+      const key = event.key;
+      if (!pending || !["Enter", "ArrowDown", "ArrowUp", "Escape"].includes(key) || event.defaultPrevented ||
+          event.isComposing || event.keyCode === 229 || composingQuery !== undefined ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const list = document.getElementById("session-list");
+      const field = document.getElementById("query");
+      const fromQuery = event.target === field;
+      const fromRow = event.target.closest?.("#session-list[data-boot-rows] .session-row");
+      if (!list?.hasAttribute("data-boot-rows") || (!fromQuery && !fromRow) || document.hidden ||
+          !sameVisit() || pending.readyState !== WebSocket.OPEN) return;
+      if (key === "Escape") {
+        if (fromQuery && field.value) {
+          event.preventDefault();
+          clearSearch(field);
+        }
+        return;
+      }
+      if (key === "Enter" && event.repeat) {
+        event.preventDefault();
+        return;
+      }
+      if (key === "Enter" && !fromQuery) {
+        if (catalogFrame) refresh();
+        if (!fromRow.isConnected) event.preventDefault();
+        return;
+      }
+      const query = field.value.trim();
+      if (fromQuery && (query !== openingQuery || (key === "Enter" && !query))) return;
+      function buttons() {
+        return [...list.querySelectorAll(".session-row:enabled:not([hidden] *, [inert] *)")];
+      }
+      let rows = buttons();
+      if (catalogFrame) {
+        const first = rows[0];
+        refresh();
+        rows = buttons();
+        if (fromQuery && key === "Enter" && first !== rows[0]) return;
+      }
+      // Links and ID lists need the full catalog's destination lookup.
+      const id = sessionIdPattern.test(query) ? query.toLowerCase() : null;
+      if (fromQuery && !id && (/(?:https?:[\\/]|[\\/]{2})/i.test(query) ||
+          query.split(/\s+/).every(word => sessionIdPattern.test(word)))) return;
+      const step = key === "ArrowUp" ? -1 : 1;
+      let target;
+      if (fromQuery) {
+        target = id ? rows.find(row => row.dataset.threadId.toLowerCase() === id) : rows.at(step > 0 ? 0 : -1);
+      } else {
+        const index = rows.indexOf(fromRow);
+        if (index < 0) return;
+        target = rows[Math.max(0, Math.min(rows.length - 1, index + step))];
+      }
+      if (!target) return;
+      event.preventDefault();
+      if (key === "Enter") target.click();
+      else target.focus();
     }, options);
   }
   function invalidatesOpening(msg) {

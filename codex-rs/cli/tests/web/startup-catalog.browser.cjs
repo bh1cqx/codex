@@ -68,6 +68,23 @@ async function verifyOpeningStatuses(browser) {
     notify(active.id, { type: "active", activeFlags: ["waitingOnApproval"] });
     await expect(early).toHaveCount(1);
     await shows(active.id, "approval", "Approval");
+    await search.evaluate(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => {
+        window.finishStatusFrame = () => {
+          window.requestAnimationFrame = frame;
+          frame(callback);
+        };
+        return 1;
+      };
+    });
+    notify(active.id, { type: "idle" });
+    notify(pin.id, { type: "active", activeFlags: ["waitingOnApproval"] });
+    await expect(badge(active.id)).toHaveAttribute("data-status", "idle");
+    await search.press("Enter");
+    assert(!new URL(page.url()).searchParams.has("thread"));
+    await expect(early).toHaveAttribute("data-thread-id", pin.id);
+    await search.evaluate(() => window.finishStatusFrame());
     await page.getByRole("button", { name: "Clear search" }).click();
     await expect(search).toBeFocused();
     await expect(early).toHaveCount(5);
@@ -81,6 +98,7 @@ async function verifyOpeningStatuses(browser) {
     await expect(early).toHaveCount(1);
     await expect(early).toHaveAttribute("data-thread-id", pin.id);
     await search.fill("");
+    notify(pin.id, { type: "active", activeFlags: ["waitingOnUserInput"] });
     notify(active.id, { type: "idle" });
     await shows(active.id, "idle", "Idle");
 
@@ -240,12 +258,30 @@ async function verify(browser, mode) {
       await page.keyboard.press("/");
       await expect(query).toBeFocused();
       await expect(query).toHaveValue("");
+      await query.press("ArrowUp");
+      await expect(early.last()).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(firstButton).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(early.last()).toBeFocused();
+      await page.keyboard.press("/");
+      await expect(query).toBeFocused();
       await query.fill("RecEnt");
       await expect(early).toHaveCount(1);
       await expect(early).toHaveAttribute("data-thread-id", ids[0]);
+      await query.press("Shift+ArrowDown");
+      await expect(query).toBeFocused();
+      await query.press("ArrowDown");
+      await expect(early).toBeFocused();
+      await page.keyboard.press("/");
+      await query.press("Escape");
+      await expect(query).toHaveValue("");
+      await expect(early).toHaveCount(2);
       await query.fill("[missing]");
       await expect(early).toHaveCount(0);
       await expect(page.locator("#list-empty")).toBeVisible();
+      await query.press("Enter");
+      assert(!new URL(page.url()).searchParams.has("thread"));
       releaseApp();
       await expect(page.locator("#session-list")).not.toHaveAttribute("data-boot-rows", "");
       await expect(page.locator("#connection")).toHaveAttribute("data-state", "connected");
@@ -449,10 +485,14 @@ async function verify(browser, mode) {
     }
     if (activate) {
       if (mode === "activate") {
-        await page.locator("#query").fill("PINNED");
+        const query = page.locator("#query");
+        await query.fill("PINNED");
         await expect(early).toHaveCount(1);
-      }
-      await firstButton.press("Enter");
+        await query.dispatchEvent("keydown", { key: "Enter", repeat: true });
+        await query.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+        assert(!new URL(page.url()).searchParams.has("thread"));
+        await query.press("Enter");
+      } else await firstButton.press("Enter");
       assert.equal(new URL(page.url()).searchParams.get("thread"), ids[1]);
       assert.equal(await early.count(), 0);
       if (combined) {
