@@ -4950,8 +4950,8 @@ function syncPreviewWorktree(view, thread, refresh = false) {
     const sameDirectory = tree.path === cwd;
     const restoreFocus = sameDirectory && previewDirectory.parentElement.contains(document.activeElement);
     previewPanel.dataset.checkout = sameDirectory ? "same" : "different";
-    showWorktree(previewWorktree, tree, currentPreviewWorktree,
-      sameDirectory ? "Working directory and worktree" : undefined);
+    const sharedLabel = tree.source === "command" ? "Command worktree (recorded directory)" : "Working directory and worktree";
+    showWorktree(previewWorktree, tree, currentPreviewWorktree, sameDirectory ? sharedLabel : undefined);
     if (restoreFocus) previewWorktree.querySelector("button").focus({ preventScroll: true });
   });
 }

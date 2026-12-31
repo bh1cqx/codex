@@ -113,11 +113,14 @@ async function verify(browser, phone) {
     await waits(9);
     reads[8].reply({path:"/lake", branch:"shore", source:"session"});
     await expect(tree).toHaveText("Worktree · /lake · shore");
-    const cmd = {turnId: "field-turn", item: {type: "commandExecution", id: "map", cwd: "/field"}};
+    const cmd = {turnId: "field-turn", item: {type: "commandExecution", id: "map", cwd: "/survey"}};
     notice("item/started", ids[0], cmd);
     await waits(10);
-    reads[9].reply({path:"/field", branch:"field", source:"command"});
-    await expect(tree).toHaveText("Command worktree · /field · field");
+    reads[9].reply({path:"/survey", branch:"field", source:"command"});
+    await expect(tree).toHaveText("Command worktree (recorded directory) · /survey · field");
+    await expect(preview.locator(".catalog-preview-path")).toBeHidden();
+    await tree.getByRole("button", {name:"Copy worktree path /survey", exact:true}).click();
+    assert.equal(await page.evaluate(() => window.copiedDirectory), "/survey");
     notice("thread/settings/updated", ids[0], settings);
     notice("item/started", ids[0], {...cmd, item:{...cmd.item, id:"next"}});
     notice("item/commandExecution/outputDelta", ids[0], delta);
