@@ -964,19 +964,29 @@ const ccxBoot = (() => {
   };
 })();
 
-// Body insertion means the head's import map and hint template are complete.
-if (globalThis.MutationObserver) {
-  const headParsed = new MutationObserver(() => {
-    if (!document.body) return;
-    headParsed.disconnect();
+{
+  function preload(cachedOnly) {
     const hints = document.getElementById("startup-modules");
     if (!hints) return;
     const sheet = document.querySelector('head > link[rel="stylesheet"]');
-    const preload = () => hints.replaceWith(hints.content);
-    if (!sheet || sheet.sheet) preload();
-    else sheet.addEventListener("load", preload, { once: true });
-  });
-  headParsed.observe(document.documentElement, { childList: true });
+    if (cachedOnly) {
+      const timing = sheet && performance.getEntriesByName?.(sheet.href, "resource").at(-1);
+      if (timing?.transferSize !== 0 || !(timing.decodedBodySize > 0)) return;
+    }
+    const start = () => hints.replaceWith(hints.content);
+    if (!sheet || sheet.sheet) start();
+    else if (!cachedOnly) sheet.addEventListener("load", start, { once: true });
+  }
+  window.addEventListener("readystatechange", () => preload(false), { capture: true, once: true });
+  // The complete hint template is in the head when the parser inserts the body.
+  if (globalThis.MutationObserver) {
+    const headParsed = new MutationObserver(() => {
+      if (!document.body) return;
+      headParsed.disconnect();
+      preload(true);
+    });
+    headParsed.observe(document.documentElement, { childList: true });
+  }
 }
 
 window.addEventListener("error", (event) => {

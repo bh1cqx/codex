@@ -84,16 +84,29 @@ async function check(browser, { route = "", fragment = "fixture", stored, replac
   }
 }
 
-async function checkStartupPreloads(browser, styleFirst) {
+async function checkStartupPreloads(browser, cacheRecord) {
+  const styleFirst = cacheRecord !== "network";
   const page = await browser.newPage();
-  let release, releaseEntry, requests = 0;
+  let release, releaseEntry, releaseBody, requests = 0;
   const held = new Promise(resolve => { release = resolve; });
   const entry = new Promise(resolve => { releaseEntry = resolve; });
+  const body = new Promise(resolve => { releaseBody = resolve; });
   try {
     await fixture([])(page);
-    await page.addInitScript(() => document.addEventListener("load", event => {
-      if (event.target.rel === "stylesheet") window.styleReady = true;
-    }, true));
+    await page.addInitScript(cacheRecord => {
+      document.addEventListener("load", event => {
+        if (event.target.rel === "stylesheet") window.styleReady = true;
+      }, true);
+      // Request interception bypasses the browser's HTTP cache.
+      const entries = performance.getEntriesByName.bind(performance);
+      performance.getEntriesByName = (name, type) => {
+        if (type !== "resource" || name !== location.origin + "/style.css") return entries(name, type);
+        if (cacheRecord === "missing") return [];
+        if (cacheRecord === "unreported") return [{ transferSize: 0, decodedBodySize: 0 }];
+        const hit = { transferSize: 0, decodedBodySize: 25 };
+        return cacheRecord === "cached" ? [hit] : [hit, { transferSize: 350, decodedBodySize: 25 }];
+      };
+    }, cacheRecord);
     await page.route(origin + "/", route => route.fulfill({ contentType: "text/html", body:
       `<!doctype html><script src="/boot.js"></script><link rel="stylesheet" href="/style.css">
        ${styleFirst ? '<script src="/parser.js"></script>' : ''}
@@ -110,7 +123,7 @@ async function checkStartupPreloads(browser, styleFirst) {
       await route.fulfill({ contentType: "text/javascript", body: 'import "./dependency.js"; window.entryReady = true;' });
     });
     await page.route("**/finish-body.js", async route => {
-      await entry;
+      await body;
       await route.fulfill({ contentType: "text/javascript", body: "" });
     });
     await page.route("**/dependency.js", route => {
@@ -123,12 +136,18 @@ async function checkStartupPreloads(browser, styleFirst) {
     assert.equal(requests, 0);
     const dependency = page.waitForRequest(origin + "/dependency.js");
     release();
+    if (cacheRecord !== "cached") {
+      await page.waitForFunction(() => Boolean(window.styleReady && document.body), null, { polling: 20 });
+      assert.equal(requests, 0);
+      releaseBody();
+    }
     await dependency;
-    assert.equal(await page.evaluate(() => document.readyState), "loading");
+    assert.equal(await page.evaluate(() => document.readyState), cacheRecord === "cached" ? "loading" : "interactive");
+    releaseBody();
     releaseEntry();
     await page.waitForFunction(() => window.entryReady);
     assert.equal(requests, 1);
-  } finally { release(); releaseEntry(); await page.close(); }
+  } finally { release(); releaseBody(); releaseEntry(); await page.close(); }
 }
 
 async function checkFailedModule(browser, updated) {
@@ -175,8 +194,7 @@ async function checkFailedModule(browser, updated) {
       { fragment: "", stored: "previous", valid: false }, { replace: true }, { close: true }, { fail: true },
       { delayed: true }, { overflow: "count" }, { overflow: "size" }, { initError: true },
     ]) await check(browser, options);
-    await checkStartupPreloads(browser, false);
-    await checkStartupPreloads(browser, true);
+    for (const record of ["cached", "network", "missing", "unreported"]) await checkStartupPreloads(browser, record);
     await checkFailedModule(browser, true);
     await checkFailedModule(browser, false);
   } finally {
