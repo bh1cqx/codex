@@ -46,6 +46,10 @@ impl ThreadRequestProcessor {
                     ));
                 }
             }
+        } else if let Some(store) = self.local_store()
+            && let Some(cwd) = store.indexed_worktree_cwd(id).await
+        {
+            cwd
         } else {
             self.read_stored_thread_for_read(id, false)
                 .await

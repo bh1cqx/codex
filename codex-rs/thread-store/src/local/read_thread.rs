@@ -1,5 +1,8 @@
+use std::path::PathBuf;
+
 use chrono::DateTime;
 use chrono::Utc;
+use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::SessionMeta;
@@ -92,6 +95,19 @@ async fn resolve_session_meta_source(
         },
     )?;
     Ok((metadata.rollout_path, None))
+}
+
+impl LocalThreadStore {
+    /// Return an indexed cwd only when the selected rollout confirms its thread ID.
+    pub async fn indexed_worktree_cwd(&self, id: ThreadId) -> Option<PathBuf> {
+        let db = self.state_db().await?;
+        let (rollout, cwd) = db.thread_rollout_cwd(id).await.ok()??;
+        if !cwd.is_absolute() {
+            return None;
+        }
+        let header = read_session_meta_line(&rollout).await.ok()?;
+        (header.meta.id == id).then_some(cwd)
+    }
 }
 
 pub(super) async fn read_thread(
@@ -1249,6 +1265,10 @@ mod tests {
             .await
             .expect("state db upsert should succeed");
 
+        assert_eq!(
+            store.indexed_worktree_cwd(thread_id).await.as_deref(),
+            Some(sqlite_cwd.as_path())
+        );
         let thread = store
             .read_thread(ReadThreadParams {
                 thread_id,
@@ -1299,6 +1319,7 @@ mod tests {
             .await
             .expect("update state db with empty cwd");
 
+        assert_eq!(store.indexed_worktree_cwd(thread_id).await, None);
         for thread in [
             store
                 .read_thread(ReadThreadParams {
@@ -1338,6 +1359,21 @@ mod tests {
             .expect("read explicitly requested rollout");
 
         assert_eq!(thread_from_requested_rollout.cwd, rollout_cwd);
+
+        metadata.rollout_path =
+            write_session_file(home.path(), "2025-01-05T12-00-00", Uuid::from_u128(318)).unwrap();
+        runtime.upsert_thread(&metadata).await.unwrap();
+        assert_eq!(store.indexed_worktree_cwd(thread_id).await, None);
+        assert!(
+            store
+                .read_thread(ReadThreadParams {
+                    thread_id,
+                    include_archived: true,
+                    include_history: false
+                })
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

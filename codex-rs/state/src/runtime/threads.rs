@@ -489,6 +489,20 @@ ON CONFLICT(child_thread_id) DO NOTHING
             .collect())
     }
 
+    /// Read the working directory with the rollout that supplied its indexed identity.
+    pub async fn thread_rollout_cwd(
+        &self,
+        id: ThreadId,
+    ) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+        let row = sqlx::query_as::<_, (String, String)>(
+            "SELECT rollout_path, cwd FROM threads WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        Ok(row.map(|(path, cwd)| (PathBuf::from(path), PathBuf::from(cwd))))
+    }
+
     /// Read the indexed rollout path and the history mode that controls filesystem fallback.
     pub async fn thread_rollout_location(
         &self,
