@@ -10723,30 +10723,36 @@ function segmentReplyParagraphs(body) {
   for (const paragraph of body.children) {
     if (paragraph.localName !== "p" || paragraph.textContent.length <= 2 * REPLY_CHUNK_SIZE) continue;
     const chunks = document.createDocumentFragment();
-    let first = paragraph.firstChild, used = 0;
-    while (first) {
-      let node = first;
-      for (; node; node = node.nextSibling) {
-        if (node.nodeType === Node.TEXT_NODE) {
-          const end = node.data.indexOf("\n", Math.max(0, REPLY_CHUNK_SIZE - used));
-          if (end >= 0 && (end + 1 < node.length || node.nextSibling)) {
-            node = end + 1 < node.length ? node.splitText(end + 1) : node.nextSibling;
-            break;
-          }
-          used += node.length;
-        } else used += node.textContent.length;
-      }
-      if (!node && !chunks.childElementCount) break;
-      const part = el("span", "reply-lines");
-      while (first !== node) {
-        const next = first.nextSibling;
-        part.append(first);
-        first = next;
-      }
-      chunks.append(part);
+    const part = document.createDocumentFragment();
+    let used = 0;
+    function finishPart() {
+      const span = el("span", "reply-lines");
+      span.append(part);
+      chunks.append(span);
       used = 0;
     }
-    paragraph.append(chunks);
+    for (let node = paragraph.firstChild; node;) {
+      const next = node.nextSibling;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const source = node.data;
+        let start = 0, end = source.indexOf("\n", Math.max(0, REPLY_CHUNK_SIZE - used));
+        while (end >= 0 && (next || end + 1 < source.length)) {
+          part.append(source.slice(start, end + 1));
+          finishPart();
+          start = end + 1;
+          end = source.indexOf("\n", start + REPLY_CHUNK_SIZE);
+        }
+        used += source.length - start;
+        if (!start) part.append(node);
+        else if (start < source.length) part.append(source.slice(start));
+      } else {
+        used += node.textContent.length;
+        part.append(node);
+      }
+      node = next;
+    }
+    if (chunks.firstChild) finishPart();
+    paragraph.replaceChildren(chunks, part);
   }
 }
 function assistantMarkdown(text, live = false, fileEnvironment, body) {

@@ -19,6 +19,14 @@ async function check(browser) {
   const turn = { id: "turn", status: "completed", items: [prompt, message("formatted", rich), message("plain", plain)] };
   let peer, offline = false;
   try {
+    await page.addInitScript(() => {
+      window.splitTextUnits = 0;
+      const split = Text.prototype.splitText;
+      Text.prototype.splitText = function (offset) {
+        window.splitTextUnits += this.length;
+        return split.call(this, offset);
+      };
+    });
     await fixture([id], ({ id: rpcId, method, peer: connection }) => {
       if (offline && method === "initialize") { connection.close(); return true; }
       peer = connection;
@@ -37,6 +45,8 @@ async function check(browser) {
     await expect(formatted.locator(".reply-lines").first()).toBeAttached();
     await expect(formatted.getByRole("link", { name: "Field notes" })).toHaveAttribute("href", "https://example.org/notes");
     await expect(formatted.locator("strong")).toHaveText("Midpoint marker");
+    assert(await page.evaluate(bytes => window.splitTextUnits <= bytes, plain.length + rich.length),
+      "Opening the reply must not repeatedly split the remaining text node.");
     assert.deepEqual(await formatted.evaluate(async el => {
       const { messageText } = await import("/copy-markdown.js");
       return [el.textContent, messageText(el, "raw"), messageText(el, "markdown")];
