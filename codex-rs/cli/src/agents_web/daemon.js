@@ -10690,12 +10690,16 @@ export function createAgentClient({
       state.turns.some(turn => turn.status === "inProgress");
   }
 
+  function navigationHeaders() {
+    return { itemsView: "notLoaded", omitErrors: matchingBuilds || undefined };
+  }
+
   async function scanLegacyHeaders(threadId, current, visit) {
     const seen = new Set();
     let cursor;
     do {
       const page = await request("thread/turns/list", {
-        threadId, cursor, limit: 100, sortDirection: "asc", itemsView: "notLoaded",
+        threadId, cursor, limit: 100, sortDirection: "asc", ...navigationHeaders(),
       });
       if (!current() || !Array.isArray(page.data) || (cursor && !page.data.length)) return false;
       for (const turn of page.data) if (!visit(turn)) return false;
@@ -10908,13 +10912,13 @@ export function createAgentClient({
     let cursor = location.anchor;
     if (location.index) {
       const prefix = await request("thread/turns/list", {
-        threadId, cursor, sortDirection: location.sortDirection, limit: location.index, itemsView: "notLoaded",
+        threadId, cursor, sortDirection: location.sortDirection, limit: location.index, ...navigationHeaders(),
       });
       if (current() === false || prefix.data?.length !== location.index || !prefix.nextCursor) return null;
       cursor = prefix.nextCursor;
     }
     const row = await request("thread/turns/list", {
-      threadId, cursor, sortDirection: location.sortDirection, limit: 1, itemsView: "notLoaded",
+      threadId, cursor, sortDirection: location.sortDirection, limit: 1, ...navigationHeaders(),
     });
     if (current() === false) return null;
     return row.data?.length === 1 && row.data[0].id === turnId ? row.backwardsCursor : null;
@@ -11239,7 +11243,7 @@ export function createAgentClient({
   async function beforeHeader(threadId, page, cursor, index, current, read) {
     if (index > 0) {
       const prefix = await read("thread/turns/list", {
-        threadId, cursor, limit: index, itemsView: "notLoaded", sortDirection: "desc",
+        threadId, cursor, limit: index, sortDirection: "desc", ...navigationHeaders(),
       });
       if (!current() || !prefix.nextCursor || prefix.data.at(-1)?.id !== page.data[index - 1].id)
         return false;
@@ -11394,7 +11398,7 @@ export function createAgentClient({
         let page, ids;
         const data = [];
         try {
-          page = await read("thread/turns/list", { threadId, cursor: from, limit: 32, sortDirection: "desc", itemsView: "notLoaded" });
+          page = await read("thread/turns/list", { threadId, cursor: from, limit: 32, sortDirection: "desc", ...navigationHeaders() });
           ids = new Set(page.data.map(turn => turn.id));
           if (seenCursors.has(page.nextCursor) || ids.size !== page.data.length || page.data.some(turn => seenIds.has(turn.id)))
             throw changedHistory(message);
@@ -11435,7 +11439,7 @@ export function createAgentClient({
         if (anchor === false) throw changedHistory(message);
         // Full turn pages can omit the revision. Recheck the selected header before revealing it.
         const header = await read("thread/turns/list", {
-          threadId, cursor: anchor, limit: 1, itemsView: "notLoaded", sortDirection: "desc",
+          threadId, cursor: anchor, limit: 1, sortDirection: "desc", ...navigationHeaders(),
         });
         if (!valid()) return false;
         if (header.data[0]?.id !== turn.id || header.data[0].status !== outcome) throw changedHistory(message);

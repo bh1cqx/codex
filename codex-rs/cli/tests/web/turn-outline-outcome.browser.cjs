@@ -41,12 +41,13 @@ async function check(browser, touch) {
         const offset = p.cursor ? Number(p.cursor.slice("row/".length)) : 0;
         const limit = p.limit ?? 8, selected = turns.slice(offset, offset + limit);
         const full = p.itemsView !== "notLoaded";
-        calls.push({full, ids: selected.map(t => t.id), cursor: p.cursor});
+        calls.push({full, ids: selected.map(t => t.id), cursor: p.cursor, omitErrors: p.omitErrors});
         return { data: selected.map(t => ({...t, items: full ? t.items : [], itemsView: full ? "full" : "notLoaded"})),
           nextCursor: offset + selected.length < turns.length ? `row/${offset + selected.length}` : null,
           itemsRevision: "unchanged" };
       };
-      if (method === "initialize") send({ userAgent: "codex/0.180.0", webItemTypes: true });
+      if (method === "initialize") send({ userAgent: "codex/0.180.0", webItemTypes: true,
+        buildCommit: "a".repeat(40), webServerBuildCommit: (touch ? "b" : "a").repeat(40) });
       else if (method === "thread/read" || method === "thread/resume") {
         send({ thread: owner, initialTurnsPage: rows(params.initialTurnsPage ?? {}) });
       } else if (method === "thread/turns/countByStatus") {
@@ -172,6 +173,7 @@ async function check(browser, touch) {
     await expect(outline).toBeHidden();
     await expect(page.locator("#messages").getByText("Inspect basalt specimen", {exact:true})).toBeVisible();
     assert.deepEqual(calls.slice(baseline).filter(q => q.full).flatMap(q => q.ids), ["survey-46"]);
+    assert(calls.slice(baseline).every(q => q.omitErrors === (!q.full && !touch ? true : undefined)));
     await open();
     await expect(outcome).toHaveValue("failed");
     await expect(results.filter({hasText:"Inspect basalt specimen"})).toHaveAttribute("aria-selected","true");
