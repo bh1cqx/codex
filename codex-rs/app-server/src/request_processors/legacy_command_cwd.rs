@@ -32,13 +32,15 @@ pub(super) fn latest(turns: Vec<Turn>, limit: usize) -> Option<LegacyAppPathStri
 }
 
 fn observe(builder: &mut ThreadHistoryBuilder, item: &RolloutItem) {
-    let observed = matches!(
-        item,
-        RolloutItem::EventMsg {
-            event: EventMsg::ExecCommandBegin(_) | EventMsg::ExecCommandEnd(_),
-            ..
-        }
-    ) || matches!(item, RolloutItem::EventMsg { event: EventMsg::ItemCompleted(done), .. } if matches!(&done.item, TurnItem::CommandExecution(_)));
+    let observed = match item {
+        RolloutItem::EventMsg { event, .. } => match event {
+            EventMsg::ExecCommandBegin(_) | EventMsg::ExecCommandEnd(_) => true,
+            EventMsg::ItemStarted(start) => matches!(&start.item, TurnItem::CommandExecution(_)),
+            EventMsg::ItemCompleted(done) => matches!(&done.item, TurnItem::CommandExecution(_)),
+            _ => false,
+        },
+        _ => false,
+    };
     if observed {
         builder.handle_rollout_item(item);
     } else if let Some(saved) =
@@ -60,20 +62,26 @@ fn decode(line: &[u8]) -> Option<RolloutItem> {
     let mut value: serde_json::Value = serde_json::from_slice(line).ok()?;
     if value["type"] == "event_msg" {
         let event = value.get_mut("payload")?;
-        if matches!(
-            event["type"].as_str(),
-            Some("exec_command_begin" | "exec_command_end")
-        ) {
+        let command = match event["type"].as_str() {
+            Some("exec_command_begin" | "exec_command_end") => Some(event),
+            Some("item_started" | "item_completed")
+                if event["item"]["type"] == "CommandExecution" =>
+            {
+                event.get_mut("item")
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
             // Older recorders wrote native paths before commands acquired file URIs.
-            if let Some(cwd) = event["cwd"]
+            if let Some(cwd) = command["cwd"]
                 .as_str()
                 .filter(|cwd| !cwd.starts_with("file:"))
             {
                 let uri = PathUri::try_from(LegacyAppPathString::from_string(cwd)).ok()?;
-                event["cwd"] = serde_json::to_value(uri).ok()?;
+                command["cwd"] = serde_json::to_value(uri).ok()?;
             }
-            if event["aggregated_output"].is_string() {
-                event.as_object_mut()?.remove("aggregated_output");
+            if command["aggregated_output"].is_string() {
+                command.as_object_mut()?.remove("aggregated_output");
             }
         }
     }
@@ -135,6 +143,8 @@ fn fenced_tail(path: &Path, id: ThreadId, limit: usize) -> Option<Vec<Turn>> {
                     if open == Some(&cmd.turn_id) && !cmd.call_id.starts_with("item-") => {}
                 EventMsg::ExecCommandEnd(cmd)
                     if open == Some(&cmd.turn_id) && !cmd.call_id.starts_with("item-") => {}
+                EventMsg::ItemStarted(start)
+                    if open == Some(&start.turn_id) && !start.item.id().starts_with("item-") => {}
                 EventMsg::ItemCompleted(done)
                     if open == Some(&done.turn_id) && !done.item.id().starts_with("item-") => {}
                 EventMsg::UserMessage(_)
@@ -212,6 +222,24 @@ mod tests {
     use codex_protocol::protocol::SessionMeta;
     use serde_json::{Value, json};
     use std::io::Write;
+
+    #[test]
+    fn typed_command_start_accepts_native_paths_before_completion() {
+        let cwd = std::env::temp_dir();
+        let mut builder = ThreadHistoryBuilder::new();
+        let thread = ThreadId::new();
+        for payload in [
+            json!({"type":"task_started","turn_id":"turn","collaboration_mode_kind":"default"}),
+            json!({"type":"item_started","turn_id":"turn","thread_id":thread,"started_at_ms":1,
+                   "item":{"type":"CommandExecution","id":"call","command":["pwd"],"cwd":cwd,"parsed_cmd":[],"source":"agent","status":"in_progress"}}),
+        ] {
+            let row =
+                serde_json::to_vec(&json!({"timestamp":"t","type":"event_msg","payload":payload}))
+                    .unwrap();
+            observe(&mut builder, &decode(&row).unwrap());
+        }
+        assert_eq!(latest(builder.finish(), 1).unwrap().as_path(), cwd);
+    }
 
     #[tokio::test]
     async fn directory_replay_keeps_execution_order_and_rollback_boundaries() -> std::io::Result<()>
