@@ -15,7 +15,7 @@ async function verifyOpeningStatuses(browser) {
   const saved = { ...active, id: "00000000-0000-4000-8000-000000000003", status: { type: "notLoaded" } };
   const unknown = { ...active, id: "00000000-0000-4000-8000-000000000004", status: { type: "unrecognized" } };
   const failed = { ...active, id: "00000000-0000-4000-8000-000000000005", status: { type: "systemError" } };
-  let peer, releaseApp, releasePins, freshRecent, freshPins;
+  let peer, releaseApp, releaseRecent, releasePins, freshRecent, freshPins;
   const held = new Promise(resolve => { releaseApp = resolve; });
   const recent = { ...empty, data: [active, saved, unknown, failed, pin] };
   const pins = { ...empty, data: [pin] };
@@ -36,7 +36,7 @@ async function verifyOpeningStatuses(browser) {
       const reply = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
       else if (method === "thread/list" && !params.archived && params.sourceKinds?.includes("interactive") && !params.includedThreadIds && !params.ancestorThreadId) {
-        if (id === "web-boot-catalog-0") reply(recent);
+        if (id === "web-boot-catalog-0") releaseRecent = () => reply(recent);
         else if (id === "web-boot-catalog-1") releasePins = () => reply(pins);
         else if (params.sectionId) freshPins = () => reply(pins);
         else freshRecent = () => reply({ ...recent, data: [active, saved, failed] });
@@ -45,7 +45,15 @@ async function verifyOpeningStatuses(browser) {
     })(page);
     await page.route("**/app.js", async route => { await held; await route.fallback(); });
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
+    await count("all", "…");
+    await count("working", "…");
+    await filter("working").click();
+    await expect(filter("working")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => Boolean(releaseRecent)).toBe(true);
+    releaseRecent();
     await shows(active.id, "working", "Working");
+    await expect(page.locator("#session-list .session-row")).toHaveCount(1);
+    await filter("all").click();
     await shows(saved.id, "saved", "Saved");
     await shows(failed.id, "error", "Error");
     await expect(badge(unknown.id)).toHaveAttribute("data-status", "unknown");

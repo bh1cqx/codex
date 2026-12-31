@@ -242,7 +242,7 @@ const ccxBoot = (() => {
         if (pending || catalogPeer) (openingStatuses ??= new Map()).set(params.threadId, params.status);
         const entry = openingCatalogRows?.get(params.threadId);
         if (entry) paintOpeningStatus(entry, params.status);
-        if (refreshCatalog) queueCatalogRefresh();
+        if ((recentRows || pinnedRows) && refreshCatalog) queueCatalogRefresh();
       }
       return true;
     },
@@ -541,7 +541,7 @@ const ccxBoot = (() => {
   function updateOpeningActivity(counts) {
     for (const button of document.querySelectorAll("#session-activity [data-scope]")) {
       if (counts) {
-        const count = button.querySelector(".count"), value = String(counts[button.dataset.scope] ?? 0);
+        const count = button.querySelector(".count"), value = String(counts[button.dataset.scope] ?? "…");
         if (count.textContent !== value) count.textContent = value;
       }
       button.disabled = Boolean(openingFilterBar && !adoptedFilter);
@@ -560,8 +560,8 @@ const ccxBoot = (() => {
   function updateOpeningFilters(counts, active) {
     for (const button of openingFilterBar.querySelectorAll("button[data-filter]")) {
       const key = button.dataset.filter;
-      if (!Object.hasOwn(counts, key)) continue;
-      const count = button.querySelector(".count"), value = String(counts[key]);
+      if (!Object.hasOwn(emptyOpeningCounts, key)) continue;
+      const count = button.querySelector(".count"), value = String(counts[key] ?? "…");
       if (count.textContent !== value) count.textContent = value;
       const pressed = String(key === active);
       if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
@@ -674,7 +674,7 @@ const ccxBoot = (() => {
       .sort((a, b) => recency(b) - recency(a) || b.id.localeCompare(a.id));
   }
   function watchCatalog() {
-    if (!window.navigation) return;
+    if (!window.navigation || !catalog) return;
     const type = performance.getEntriesByType("navigation")[0]?.type;
     const activation = window.navigation.activation;
     try {
@@ -721,13 +721,14 @@ const ccxBoot = (() => {
           group.push(row);
         }
       }
-      if (!seen.size && (!pinnedRows || !recentRows)) return hideCatalog();
       if (!openingFilterBar) {
         openingFilterBar = document.getElementById("filters");
         openingFilterBar.dataset.openingCounts = "";
         openingFilterBar.setAttribute("aria-describedby", "opening-filter-scope");
       }
-      updateOpeningFilters(counts, openingFilter);
+      const hasPage = seen.size || (pinnedRows && recentRows);
+      updateOpeningFilters(hasPage ? counts : {}, openingFilter);
+      if (!hasPage) return;
       openingCatalogRows = new Map();
       let next = list.firstElementChild;
       const batch = !next && document.createDocumentFragment();
@@ -939,7 +940,7 @@ const ccxBoot = (() => {
           } else recentRows = initialRecentRows(page);
           // Show the first rows as soon as their markup exists. Batch later page updates.
           if (!document.getElementById("session-list")?.hasAttribute("data-boot-rows")) {
-            (refreshCatalog ?? watchCatalog)();
+            refreshCatalog?.();
           } else if (!firstPins || page.data.length) queueCatalogRefresh();
         }
       }
@@ -966,6 +967,7 @@ const ccxBoot = (() => {
           pendingCatalogPages = new Map(pages.map(q => [q.id, q]));
           catalog = [...pages, ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
             ({ id: "web-boot-catalog-" + (i + 2), method, params: {} }))];
+          watchCatalog();
           // A supporting gateway already sent both list requests when its daemon initialized.
           for (const request of catalog.slice(msg.result.webCatalogPages === true ? 2 : 0))
             pending.send(JSON.stringify(request));
