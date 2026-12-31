@@ -9229,10 +9229,14 @@ export function createAgentClient({
     function schedule() {
       if (!globalThis.document?.hidden) retry.timer = setTimeout(poll, retry.delay);
     }
-    function poll() {
+    function poll(manual = false) {
       if (writerRetry !== retry) return;
+      if (retry.attempt) {
+        if (manual) retry.refresh = true;
+        return retry.attempt;
+      }
       clearTimeout(retry.timer);
-      if (globalThis.document?.hidden || retry.attempt || waitingForWriterRelease()) return;
+      if (globalThis.document?.hidden || waitingForWriterRelease()) return;
       if (state.loadingThread || originLookup || openingOrigin || sideOpen) {
         schedule();
         return;
@@ -9241,8 +9245,18 @@ export function createAgentClient({
         stopWriterRetry();
         return;
       }
-      retry.attempt = attach(id, selection, socket, activeSideStorage, HISTORY, null, retry)
+      retry.pendingRelease = false;
+      retry.refresh = manual;
+      if (manual) {
+        beforeSavedHistoryReplaced?.();
+        selection++;
+        state.loadingThread = true;
+        changed();
+      }
+      const attempt = attach(id, selection, socket, activeSideStorage, HISTORY, null, retry);
+      retry.attempt = attempt
         .catch((error) => {
+          if (manual) throw error;
           if (writerRetry !== retry) return;
           stopWriterRetry();
           report(error);
@@ -9251,8 +9265,10 @@ export function createAgentClient({
           if (writerRetry !== retry) return;
           retry.attempt = null;
           retry.delay = Math.min(30_000, retry.delay * 2);
-          schedule();
+          if (retry.pendingRelease) poll();
+          else schedule();
         });
+      return retry.attempt;
     }
     schedule();
     watchWriter(id);
@@ -9377,7 +9393,7 @@ export function createAgentClient({
               }).catch(() => {});
           }
           if (reopening) {
-            if (writerProbe) {
+            if (writerProbe && !state.loadingThread) {
               beforeSavedHistoryReplaced?.();
               generation = ++selection;
             }
@@ -9573,11 +9589,11 @@ export function createAgentClient({
             return;
           }
           const draining = serverDraining(error);
-          if (writerProbe && (!writerProbe.refresh || draining)) {
+          if (writerProbe && (!writerProbe.refresh || draining || busyWriter && writerProbe.pendingRelease)) {
             // The daemon can reject a resume before checking the writer lease.
             if (error.code === -32001) return;
             if (busyWriter) {
-              writerProbe.released = false;
+              writerProbe.released = writerProbe.pendingRelease;
               watchWriter(id);
               return;
             }
@@ -12051,6 +12067,7 @@ export function createAgentClient({
     if (method === "web/session/writerReleased") {
       if (writerRetry && p.threadId === state.selectedId) {
         writerRetry.released = true;
+        writerRetry.pendingRelease = true;
         writerRetry.poll();
       }
       return;
@@ -14309,11 +14326,7 @@ export function createAgentClient({
         throw new Error("Open a connected saved session first.");
       if (waitingForWriterRelease())
         return writerRetry.attempt ?? Promise.resolve();
-      if (writerRetry?.attempt) {
-        writerRetry.refresh = true;
-        return writerRetry.attempt;
-      }
-      stopWriterRetry();
+      if (writerRetry) return writerRetry.poll(true) ?? Promise.resolve();
       beforeSavedHistoryReplaced?.();
       const generation = ++selection;
       state.loadingThread = true;

@@ -8170,6 +8170,50 @@ test("a visible saved session retries its writer without rereading history or st
   assert.ok(!peer.messages.some(({ method }) => method.startsWith("turn/")));
 });
 
+test("a writer release during a pending retry is consumed once after the reply", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rowA = row("a", 1, { canAcceptDirectInput: true });
+  const busy = { message: "thread a already has an active writer" };
+  for (const manual of [false, true]) {
+    let resumes = 0, reads = 0, pending;
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "thread/resume") {
+        if (++resumes === 1) p.receive({ id: q.id, error: busy });
+        else pending = q;
+      } else if (q.method === "thread/turns/list") {
+        reads++;
+        p.respond(q, page([turn("saved")]));
+      } else return;
+      return true;
+    });
+    await client.openThread("a");
+    peer.notify("web/session/writerWatch", { threadId: "a" });
+    const attempt = manual ? client.reopenSavedHistory() : client.syncWriterPolling();
+    await until(() => resumes === 2);
+    peer.notify("web/session/writerReleased", { threadId: "a" });
+    peer.notify("web/session/writerReleased", { threadId: "a" });
+    await setImmediate();
+    assert.equal(resumes, 2);
+    assert.equal(client.state.thread.canAcceptDirectInput, false);
+    peer.receive({ id: pending.id, error: busy });
+    await until(() => resumes === 3);
+    peer.notify("web/session/writerReleased", { threadId: "another" });
+    peer.receive({ id: pending.id, error: { code: -32001, message: "Server overloaded" } });
+    await setImmediate();
+    assert.equal(resumes, 3);
+    assert.equal(reads, 1);
+    peer.notify("web/session/writerReleased", { threadId: "a" });
+    await until(() => resumes === 4);
+    peer.respond(pending, { thread: rowA, initialTurnsPage: page([turn("live")]) });
+    await attempt;
+    await until(() => !client.waitingForWriter);
+    assert.equal(client.state.thread.canAcceptDirectInput, true);
+    assert.equal(client.state.turns[0].id, "live");
+    assert(!peer.messages.some(q => q.method.startsWith("turn/")));
+    client.close();
+  }
+});
+
 test("a confirmed writer watch backs off only the selected session's periodic resume", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let resumes = 0, available = false;
