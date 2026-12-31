@@ -9507,7 +9507,8 @@ function renderCatalog(calendarChanged = false) {
     }
     // Search matches and an in-flight scroll restoration need the full layout.
     if (snippetRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
-        !rowMenu.focusedTrigger && !pendingCatalogReturn && !reloadCatalogPosition) {
+        !rowMenu.focusedTrigger && !pendingCatalogReturn && !reloadCatalogPosition &&
+        (!catalogShown || !$("catalog").scrollTop || !client.catalogPreviewsPending)) {
       refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision, { snippetsOnly: true });
       const focused = document.activeElement;
       const keepFocus = catalogShown && !browsingCatalogByScroll &&
