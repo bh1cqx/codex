@@ -151,8 +151,9 @@ pub(super) async fn read_thread(
     let history_meta = if visible
         && include_history
         && let Some(metadata) = &sqlite_metadata
+        && let Some(path) = codex_rollout::existing_rollout_path(&metadata.rollout_path).await
     {
-        read_session_meta_line(&metadata.rollout_path)
+        read_session_meta_line(&path)
             .await
             .ok()
             .map(|header| header.meta)
