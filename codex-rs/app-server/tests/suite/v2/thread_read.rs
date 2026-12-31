@@ -1965,6 +1965,12 @@ async fn thread_read_loaded_thread_returns_precomputed_path_before_materializati
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let checkout = TempDir::new()?;
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "-b", "survey"])
+        .arg(checkout.path())
+        .status()?;
+    assert!(init.success());
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1974,11 +1980,20 @@ async fn thread_read_loaded_thread_returns_precomputed_path_before_materializati
     let start_id = mcp
         .send_thread_start_request_with_auto_env(ThreadStartParams {
             model: Some("mock-model".to_string()),
+            cwd: Some(checkout.path().to_string_lossy().into_owned()),
             ..Default::default()
         })
         .await?;
     let ThreadStartResponse { thread, .. } =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(start_id)).await??;
+    let query = mcp
+        .send_raw_request("thread/worktree/read", Some(json!({"threadId":thread.id})))
+        .await?;
+    let result: Value = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(query)).await??;
+    assert_eq!(
+        result,
+        json!({"worktree":{"path":checkout.path().canonicalize()?,"branch":"survey","source":"session"}})
+    );
     let thread_path = thread.path.clone().expect("thread path");
     assert!(
         !thread_path.exists(),

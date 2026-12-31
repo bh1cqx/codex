@@ -8531,6 +8531,12 @@ fn thread_store_resume_read_error(err: ThreadStoreError) -> JSONRPCErrorError {
     }
 }
 
+fn unmaterialized_turns_message(thread_id: ThreadId) -> String {
+    format!(
+        "thread {thread_id} is not materialized yet; thread/turns/list is unavailable before first user message"
+    )
+}
+
 fn thread_turns_list_history_load_error(
     thread_id: ThreadId,
     err: ThreadStoreError,
@@ -8539,9 +8545,7 @@ fn thread_turns_list_history_load_error(
         ThreadStoreError::InvalidRequest { message }
             if message.starts_with("failed to resolve rollout path `") =>
         {
-            ThreadReadViewError::InvalidRequest(format!(
-                "thread {thread_id} is not materialized yet; thread/turns/list is unavailable before first user message"
-            ))
+            ThreadReadViewError::InvalidRequest(unmaterialized_turns_message(thread_id))
         }
         ThreadStoreError::InvalidRequest { message } => {
             ThreadReadViewError::InvalidRequest(message)

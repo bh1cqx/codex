@@ -1,5 +1,6 @@
 use super::ThreadRequestProcessor;
 use super::thread_read_view_error;
+use super::unmaterialized_turns_message;
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
 use codex_app_server_protocol::ClientResponsePayload;
@@ -59,7 +60,12 @@ impl ThreadRequestProcessor {
         }
         let command = match self.latest_command_cwd(id.to_string()).await {
             Ok(command) => command.map(|path| path.to_path_buf()),
-            Err(err) if err.message == format!("no rollout found for thread id {id}") => None,
+            Err(err)
+                if err.message == format!("no rollout found for thread id {id}")
+                    || err.message == unmaterialized_turns_message(id) =>
+            {
+                None
+            }
             Err(err) => return Err(err),
         };
         crate::worktree::resolve(&cwd, command)
