@@ -1974,6 +1974,7 @@ export function createAgentClient({
   const recentSideChecks = new Map();
   const verifiedSideUntil = new WeakMap();
   const recentSideById = new Map();
+  let workingSideParents = new Set();
   let recentSideRequest, recentSidesUnsupported = false;
   const recentActiveHints = new Set();
   let recentHintsUnsupported = false;
@@ -7942,7 +7943,12 @@ export function createAgentClient({
         onCatalogRefresh?.();
         changed();
         loadPreviews();
-        refreshRecentSides(false, sideParents.values());
+        workingSideParents = new Set(sideParents.values());
+        for (const [child, parent] of sideParents) {
+          if (!recentSideById.get(child)?.active && !recentSideRequest?.ids.has(parent))
+            recentSideChecks.delete(parent);
+        }
+        refreshRecentSides();
         void discoverCatalogAgents(peer);
       })
       .catch((error) => {
@@ -8509,20 +8515,18 @@ export function createAgentClient({
     recentSidesUnsupported = recentHintsUnsupported = false;
     recentActiveHints.clear();
     recentSideChecks.clear();
+    workingSideParents.clear();
     recentSideById.clear();
     state.recentSideChats = new Map();
   }
 
-  function refreshRecentSides(focused = false, activeParents = []) {
+  function refreshRecentSides(focused = false) {
     if (filePreviewOnly || state.connection !== "connected" || globalThis.document?.hidden) return;
     const owners = new Set();
     if (!state.sessionUnavailable && state.mainThread?.id === state.mainId &&
         activeOriginSession(state.mainThread) && (hasLoadedHistory(state.selectedId) || state.loadingThread) &&
         state.mainId === exactSessionId(state.mainId)) owners.add(state.mainId);
     if (!focused) {
-      // Check parents with active side chats in the first batch.
-      for (const id of activeParents)
-        if (hasCatalogMembership(id) && activeOriginSession(catalogRow(id))) owners.add(id);
       for (const row of state.threads)
         if (hasCatalogMembership(row.id) && row.id === exactSessionId(row.id) && activeOriginSession(row)) owners.add(row.id);
       let kept = state.recentSideChats;
@@ -8539,7 +8543,16 @@ export function createAgentClient({
     // One complete parent page can resolve a burst of unknown children in one round trip.
     const hintPage = !focused && recentActiveHints.size > 1 && owners.size <= recentActiveHints.size;
     const now = Date.now();
-    const ids = [...owners].filter(id => hintPage || (recentSideChecks.get(id) ?? 0) <= now).slice(0, THREAD_LIST_ID_LIMIT);
+    // A page returns all its labels together. Keep unrelated owners off the first visible lookup.
+    const ids = [];
+    const groups = hintPage ? [owners] : [[state.mainId], workingSideParents, visiblePreviewIds ?? [], owners];
+    for (const group of groups) {
+      for (const id of group) {
+        if (owners.has(id) && (hintPage || (recentSideChecks.get(id) ?? 0) <= now)) ids.push(id);
+        if (ids.length === THREAD_LIST_ID_LIMIT) break;
+      }
+      if (ids.length) break;
+    }
     const hint = !ids.length && owners.size && recentActiveHints.values().next().value;
     if (!ids.length && !hint) return;
     if (hint) {

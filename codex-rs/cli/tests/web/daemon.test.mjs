@@ -9830,7 +9830,9 @@ test("active saved side chats bring their verified off-page parents into the cat
     sides.push({ ...sides[0], ...extra, id: projectRow(20 + sides.length).id, attachedToThreadId: unlisted.id });
   }
   const pins = Array.from({ length: 100 }, (_, i) => projectRow(i + 1000));
+  const later = { ...sides[0], id: projectRow(99).id, attachedToThreadId: recent.id };
   const parentBatches = [], sideBatches = [];
+  const inView = new Set([pins[0].id]);
   let switched = false, hold, release;
   const { client, peer } = await fixture(t, (p, q) => {
     const { method, params } = q;
@@ -9857,23 +9859,29 @@ test("active saved side chats bring their verified off-page parents into the cat
       } else reply();
     } else if (method === "web/sideConversation/recent") {
       sideBatches.push(params.threadIds);
-      const child = sides[0];
-      const chats = !switched && params.threadIds?.includes(owner.id) && child.status.type === "active"
-        ? [{ id: child.id, parentId: owner.id, name: "Saved side", storage: "attached",
-          active: true, preview: "", updatedAt: Math.floor(Date.now() / 1000) }] : [];
+      const chats = [sides[0], later].filter(child => !switched && sides.includes(child) &&
+        params.threadIds?.includes(child.attachedToThreadId) && child.status.type === "active").map(child =>
+        ({ id: child.id, parentId: child.attachedToThreadId, name: "Saved side", storage: "attached",
+          active: true, preview: "", updatedAt: Math.floor(Date.now() / 1000) }));
       p.respond(q, { chats });
     } else if (method === "web/catalog/loadedMembership") p.respond(q, { excludedThreadIds: params.threadIds });
     else return;
     return true;
-  }, { visiblePreviewIds: new Set(), pinnedSectionId: "shared-pins" });
+  }, { visiblePreviewIds: inView, pinnedSectionId: "shared-pins" });
   await until(() => client.state.recentSideChats.has(owner.id));
-  assert(sideBatches[0].includes(owner.id));
-  assert.equal(sideBatches[0].length, 100);
+  await until(() => sideBatches.length === 3);
+  assert.deepEqual(sideBatches[0], [owner.id]);
+  assert.deepEqual(sideBatches[1], [...inView]);
+  assert.equal(sideBatches[2].length, 100);
   assert(!sideBatches.flat().some(id => [foreign.id, archived.id, temporary.id, unlisted.id].includes(id)));
   assert.deepEqual(new Set(client.state.threads.map(row => row.id)), new Set([recent.id, owner.id, ...pins.map(row => row.id)]));
   assert(!parentBatches.flat().includes(unlisted.id));
   assert(sides.every(child => !client.hasCatalogMembership(child.id)));
   assert.equal(client.state.recentSideChats.get(owner.id)[0].name, "Saved side");
+  sides.push(later);
+  await client.refresh(true);
+  await until(() => client.state.recentSideChats.get(recent.id)?.[0]?.id === later.id);
+  assert.deepEqual(sideBatches[3], [recent.id]);
   sides[0].status = { type: "idle" };
   await client.refresh(true);
   assert(!client.state.threads.some(row => row.id === owner.id));
@@ -16127,6 +16135,36 @@ test("recent side chat batches cover loaded catalog parents without overlapping 
   peer.close();
   peer.respond(calls[2], { chats: [] });
   assert.equal(client.state.recentSideChats.size, 0);
+});
+
+test("a newly visible parent gets its side links before the rest of the catalog", async t => {
+  const rows = Array.from({ length: 25 }, (_, i) => projectRow(1000 + i));
+  const inView = new Set([rows[0].id]), calls = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "web/sideConversation/recent") calls.push(q);
+    else if (q.method === "thread/list" && !q.params.sectionId && !q.params.sourceKinds?.length)
+      p.respond(q, page(rows));
+    else return false;
+    return true;
+  }, { visiblePreviewIds: inView });
+  await until(() => calls.length === 1);
+  assert.deepEqual(calls[0].params.threadIds, [...inView]);
+  const parentId = rows.at(-1).id, child = projectRow(2000).id;
+  inView.clear();
+  inView.add(parentId);
+  client.loadVisiblePreviews();
+  assert.equal(calls.length, 1);
+  peer.respond(calls[0], { chats: [] });
+  await until(() => calls.length === 2);
+  assert.deepEqual(calls[1].params.threadIds, [parentId]);
+  peer.respond(calls[1], { chats: [{
+    parentId, id: child, name: "Field notes", preview: "", storage: "attached",
+    active: true, updatedAt: Math.floor(Date.now() / 1000),
+  }] });
+  await until(() => calls.length === 3);
+  assert.equal(client.state.recentSideChats.get(parentId)[0].id, child);
+  assert.deepEqual(new Set(calls[2].params.threadIds), new Set(rows.slice(1, -1).map(row => row.id)));
+  peer.respond(calls[2], { chats: [] });
 });
 
 test("a temporary side shortcut follows its connection and vanishes on close during a pending refresh", async t => {
