@@ -4,6 +4,7 @@ mod side_chats;
 pub use side_chats::list_filtered_saved_side_chats;
 pub use side_chats::list_limited_saved_side_chats;
 pub use side_chats::list_saved_side_chats;
+pub use side_chats::list_saved_side_chats_by_activity;
 pub use side_chats::list_saved_side_chats_with_parent;
 
 use std::collections::HashMap;
@@ -678,6 +679,20 @@ pub(super) const SAVED_SOURCE_KINDS: [ThreadSourceKind; 3] = [
     ThreadSourceKind::AppServer,
 ];
 
+// Up to 100 loaded IDs fit one native catalog filter. Older or larger sets use ordinary pages.
+async fn loaded_catalog_ids(server: &mut AppServerSession) -> Result<Option<Vec<String>>> {
+    if !same_history_build(server) {
+        return Ok(None);
+    }
+    let loaded = server
+        .thread_loaded_list(codex_app_server_protocol::ThreadLoadedListParams {
+            cursor: None,
+            limit: Some(100),
+        })
+        .await?;
+    Ok((loaded.next_cursor.is_none() && loaded.data.len() <= 100).then_some(loaded.data))
+}
+
 async fn read_session_pages(
     server: &mut AppServerSession,
     scope: &SavedSessionScope<'_>,
@@ -714,19 +729,10 @@ async fn read_session_pages(
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
     let mut source = SourcePages::new(kinds, scope, table, /*try_title_matches*/ true);
-    if scope.activity.is_some() && same_history_build(server) {
-        // The catalog accepts up to 100 included IDs. Larger live sets use the ordinary sorted pages.
-        let loaded = server
-            .thread_loaded_list(codex_app_server_protocol::ThreadLoadedListParams {
-                cursor: None,
-                limit: Some(100),
-            })
-            .await?;
-        if loaded.next_cursor.is_none() && loaded.data.len() <= 100 {
-            if loaded.data.is_empty() {
-                return Ok(());
-            }
-            source.loaded_ids = Some(loaded.data);
+    if scope.activity.is_some() {
+        source.loaded_ids = loaded_catalog_ids(server).await?;
+        if source.loaded_ids.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(());
         }
     }
     let result = visit_sources(

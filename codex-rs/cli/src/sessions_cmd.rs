@@ -81,10 +81,32 @@ pub(crate) struct SideChatsCommand {
 }
 
 #[derive(Debug, Args)]
-pub(crate) struct SideChatListOptions {
-    /// Show only side chats with a running turn, including turns waiting for input or approval.
-    #[arg(long)]
+struct SessionActivityOptions {
+    /// Only show running turns, including turns waiting for approval or input.
+    #[arg(long, conflicts_with = "idle")]
     working: bool,
+
+    /// Only show loaded conversations between turns.
+    #[arg(long)]
+    idle: bool,
+}
+
+impl SessionActivityOptions {
+    fn filter(&self) -> Option<SavedSessionActivity> {
+        if self.working {
+            Some(SavedSessionActivity::Working)
+        } else if self.idle {
+            Some(SavedSessionActivity::Idle)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SideChatListOptions {
+    #[command(flatten)]
+    activity: SessionActivityOptions,
 
     /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
     #[arg(long, conflicts_with_all = ["links", "json"])]
@@ -109,9 +131,9 @@ pub(crate) async fn side_chats(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let (parent, _) = target.resolve()?;
-    let (parent, rows) = codex_tui::list_limited_saved_side_chats(
+    let (parent, rows) = codex_tui::list_saved_side_chats_by_activity(
         parent,
-        list.working,
+        list.activity.filter(),
         list.limit.map(NonZeroUsize::get),
         options,
     )
@@ -204,13 +226,8 @@ pub(crate) struct ListOptions {
     #[arg(long, conflicts_with_all = ["ids", "count", "json", "jsonl", "links"])]
     show_status: bool,
 
-    /// Only show sessions with a running turn, including turns waiting for approval or input.
-    #[arg(long, conflicts_with = "idle")]
-    working: bool,
-
-    /// Only show loaded sessions between turns.
-    #[arg(long)]
-    idle: bool,
+    #[command(flatten)]
+    activity: SessionActivityOptions,
 
     /// Include sessions updated at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
@@ -289,13 +306,7 @@ pub(crate) async fn run(
     let scope = SavedSessionScope {
         archived: list.archived,
         current_account_only: list.links.is_some(),
-        activity: if list.working {
-            Some(SavedSessionActivity::Working)
-        } else if list.idle {
-            Some(SavedSessionActivity::Idle)
-        } else {
-            None
-        },
+        activity: list.activity.filter(),
         cwds: &list.working_directories,
         model_providers: &list.model_providers,
         git_branch: list.git_branch.as_deref(),
@@ -806,8 +817,21 @@ mod tests {
         else {
             panic!("expected side chats")
         };
+        assert!(parse(&["--working", "--idle"]).is_err());
+        let Some(Subcommand::SideChats(idle)) =
+            parse(&["--idle", "--limit", "1"]).unwrap().subcommand
+        else {
+            panic!("expected side chats")
+        };
+        assert_eq!(
+            idle.list.activity.filter(),
+            Some(SavedSessionActivity::Idle)
+        );
         assert_eq!(cmd.target.from_link.as_deref(), Some(link));
-        assert!(cmd.list.working);
+        assert_eq!(
+            cmd.list.activity.filter(),
+            Some(SavedSessionActivity::Working)
+        );
         let Some(Subcommand::SideChats(cmd)) = parse(&[link]).unwrap().subcommand else {
             panic!("expected side chats")
         };

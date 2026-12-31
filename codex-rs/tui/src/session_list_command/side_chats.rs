@@ -1,3 +1,4 @@
+use super::SavedSessionActivity;
 use super::SavedSessionRow;
 use crate::app_server_session::AppServerSession;
 use crate::named_session_lookup::SavedSessionTarget;
@@ -10,7 +11,6 @@ use crate::session_turn_command::check_active_link_target;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadSortKey;
-use codex_app_server_protocol::ThreadStatus;
 use codex_protocol::ThreadId;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::OptionExt;
@@ -56,6 +56,22 @@ pub async fn list_limited_saved_side_chats<'a>(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
+    list_saved_side_chats_by_activity(
+        parent,
+        working_only.then_some(SavedSessionActivity::Working),
+        limit,
+        options,
+    )
+    .await
+}
+
+/// List saved siblings that match the selected daemon's live status.
+pub async fn list_saved_side_chats_by_activity<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
@@ -67,7 +83,7 @@ pub async fn list_limited_saved_side_chats<'a>(
         ),
         SavedSessionTarget::Linked { main, side } => (main, side),
     };
-    let rows = side_chat_rows(&mut server, parent, linked_side, working_only, limit).await?;
+    let rows = side_chat_rows(&mut server, parent, linked_side, activity, limit).await?;
     Ok((parent, rows))
 }
 
@@ -75,7 +91,7 @@ async fn side_chat_rows(
     server: &mut AppServerSession,
     parent: ThreadId,
     linked_side: Option<ThreadId>,
-    working_only: bool,
+    activity: Option<SavedSessionActivity>,
     limit: Option<usize>,
 ) -> Result<Vec<SavedSessionRow>> {
     check_active_link_target(server, parent, linked_side).await?;
@@ -92,11 +108,21 @@ async fn side_chat_rows(
         .ok_or_eyre("This daemon cannot list saved side chats by parent.")?;
     query.sort_key = Some(ThreadSortKey::UpdatedAt);
     query.sort_direction = Some(SortDirection::Desc);
+    if activity.is_some() {
+        query.included_thread_ids = super::loaded_catalog_ids(server).await?;
+        if query
+            .included_thread_ids
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+        {
+            return Ok(Vec::new());
+        }
+    }
     let parent = parent.to_string();
     let table = crate::session_export_command::same_history_build(server);
     server
         .collect_attached_threads(query, table, limit, async |server, children, remaining| {
-            verified_side_chat_rows(server, children, &parent, working_only, remaining).await
+            verified_side_chat_rows(server, children, &parent, activity, remaining).await
         })
         .await
 }
@@ -105,11 +131,11 @@ async fn verified_side_chat_rows(
     server: &AppServerSession,
     children: Vec<Thread>,
     parent: &str,
-    working_only: bool,
+    activity: Option<SavedSessionActivity>,
     remaining: usize,
 ) -> Result<Vec<SavedSessionRow>> {
     let matches_status =
-        |thread: &Thread| !working_only || matches!(thread.status, ThreadStatus::Active { .. });
+        |thread: &Thread| activity.is_none_or(|filter| filter.matches(&thread.status));
     futures::stream::iter(children.into_iter().filter(|row| {
         matches_status(row)
             && !row.ephemeral
@@ -227,7 +253,14 @@ mod tests {
                     request.response.send(Ok(response)).unwrap();
                 }
             });
-            let rows = side_chat_rows(&mut session, parent, None, true, limit).await?;
+            let rows = side_chat_rows(
+                &mut session,
+                parent,
+                None,
+                Some(SavedSessionActivity::Working),
+                limit,
+            )
+            .await?;
             if limit.is_none() {
                 assert_eq!(
                     serde_json::to_value(&rows[1].status)?,
