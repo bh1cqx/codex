@@ -323,6 +323,8 @@ async function run(browser, mobile) {
     await expectRow("call", true, false);
     finish({ ...second, status: "completed", exitCode: 0 });
     await expectRow("a", true, true);
+    // The enclosing group's native toggle can arrive after the command restored its scroll.
+    await group.dispatchEvent("toggle");
     assert.equal(await firstOutput.evaluate((pre) => pre.scrollTop), 80);
     await expectRow("call", true, false);
     finish({ ...first, status: "completed", exitCode: 0 });

@@ -14149,11 +14149,7 @@ function newActivityGroup() {
   box.append(summary, el("div", "activity-items"));
   box.ontoggle = () => {
     if (!box.open) return;
-    for (const command of box.querySelectorAll(openCommands)) {
-      if (command.latestCommandText !== undefined) command.ensureBody();
-      else if (command.hasAttribute("data-live") || command.outputPosition !== undefined)
-        restoreCommandOutput(command);
-    }
+    for (const command of box.querySelectorAll(openCommands)) command.ensureBody();
   };
   return box;
 }
