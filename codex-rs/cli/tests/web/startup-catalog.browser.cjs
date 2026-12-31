@@ -7,6 +7,78 @@ const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-00
 const section = "01984de2-8f74-7c91-a3b2-5c5e937cf318";
 const empty = { data: [], nextCursor: null };
 const longPrompt = "x".repeat(238) + "e\u0301" + "🧶".repeat(200_000);
+async function verifyOpeningStatuses(browser) {
+  const page = await browser.newPage();
+  const pin = { id: ids[1], name: "Pinned", cwd: "/sample", source: "cli", updatedAt: 2,
+    section: { id: section }, status: { type: "idle" } };
+  const active = { ...pin, id: ids[0], name: "Editing", section: null, status: { type: "active", activeFlags: [] } };
+  const saved = { ...active, id: "00000000-0000-4000-8000-000000000003", status: { type: "notLoaded" } };
+  const unknown = { ...active, id: "00000000-0000-4000-8000-000000000004", status: { type: "unrecognized" } };
+  const failed = { ...active, id: "00000000-0000-4000-8000-000000000005", status: { type: "systemError" } };
+  let peer, releaseApp, releasePins, freshRecent, freshPins;
+  const held = new Promise(resolve => { releaseApp = resolve; });
+  const recent = { ...empty, data: [active, saved, unknown, failed, pin] };
+  const pins = { ...empty, data: [pin] };
+  const notify = (threadId, status) => peer.send(JSON.stringify({ method: "thread/status/changed", params: { threadId, status } }));
+  const row = id => page.locator('.session-row[data-thread-id="' + id + '"]');
+  const badge = id => row(id).locator(".pill");
+  async function shows(id, key, label) {
+    await expect(badge(id)).toHaveAttribute("data-status", key);
+    await expect(badge(id)).toBeVisible();
+    await expect(badge(id)).toHaveText(label);
+  }
+  try {
+    await fixture(ids, request => {
+      const { method, id, params } = request;
+      peer = request.peer;
+      const reply = result => peer.send(JSON.stringify({ id, result }));
+      if (method === "initialize") reply({ userAgent: "codex/0.181.0", webCatalogBoot: true });
+      else if (method === "thread/list" && !params.archived && params.sourceKinds?.includes("interactive") && !params.includedThreadIds && !params.ancestorThreadId) {
+        if (id === "web-boot-catalog-0") reply(recent);
+        else if (id === "web-boot-catalog-1") releasePins = () => reply(pins);
+        else if (params.sectionId) freshPins = () => reply(pins);
+        else freshRecent = () => reply({ ...recent, data: [active, saved, failed] });
+      } else return false;
+      return true;
+    })(page);
+    await page.route("**/app.js", async route => { await held; await route.fallback(); });
+    await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
+    await shows(active.id, "working", "Working");
+    await shows(saved.id, "saved", "Saved");
+    await shows(failed.id, "error", "Error");
+    await expect(badge(unknown.id)).toHaveAttribute("data-status", "unknown");
+    await expect(badge(unknown.id)).toBeHidden();
+    await expect(row(pin.id)).toHaveCount(0);
+    notify(active.id, { type: "idle" });
+    await shows(active.id, "idle", "Idle");
+    notify(pin.id, { type: "active", activeFlags: ["waitingOnApproval", "waitingOnUserInput"] });
+    releasePins();
+    await shows(pin.id, "approval", "Approval");
+    await expect(row(pin.id)).toHaveAttribute("data-attention", "approval");
+    await shows(active.id, "idle", "Idle");
+    notify(pin.id, { type: "active", activeFlags: ["waitingOnUserInput"] });
+    await shows(pin.id, "input", "Needs input");
+    await expect(row(pin.id)).toHaveAttribute("data-attention", "input");
+
+    releaseApp();
+    await expect.poll(() => Boolean(freshRecent && freshPins)).toBe(true);
+    await expect(page.locator("#session-list")).toHaveAttribute("data-boot-rows", "");
+    notify(active.id, { type: "notLoaded" });
+    await shows(active.id, "saved", "Saved");
+    const retained = await badge(active.id).elementHandle();
+    freshPins(); freshRecent();
+    await expect(page.locator("#session-list")).not.toHaveAttribute("data-boot-rows", "");
+    await shows(pin.id, "input", "Needs input");
+    await expect(row(pin.id)).toHaveAttribute("data-attention", "input");
+    notify(pin.id, { type: "idle" });
+    await shows(pin.id, "idle", "Idle");
+    await expect(row(pin.id)).not.toHaveAttribute("data-attention");
+    await shows(active.id, "saved", "Saved");
+    assert(await badge(active.id).evaluate((node, opening) => node === opening, retained));
+    await retained.dispose();
+  } finally { releaseApp(); await page.close(); }
+}
+
 async function verify(browser, mode) {
   const accountChange = mode === "account";
   const delayed = mode.startsWith("delayed ");
@@ -910,6 +982,7 @@ async function verifyStreamedCatalog(browser) {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    await verifyOpeningStatuses(browser);
     await compressedCatalogOrder(browser);
     await verifyStreamedCatalog(browser);
     for (const boot of [true, false])

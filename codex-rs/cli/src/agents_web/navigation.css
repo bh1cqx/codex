@@ -831,7 +831,7 @@
 #session-list .session-entry .session-row {
   padding-inline-start: calc(var(--row-pin-size) + 8px);
 }
-#session-list[data-boot-rows] :is(.row-time, .pill),
+#session-list[data-boot-rows] :is(.row-time, .pill[data-status="unknown"]),
 #session-list .opening-excerpt {
   visibility: hidden;
 }

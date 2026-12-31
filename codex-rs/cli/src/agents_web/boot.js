@@ -145,6 +145,25 @@ const ccxBoot = (() => {
     )
       return value;
   }
+  function knownStatus(status) {
+    return ["notLoaded", "idle", "systemError"].includes(status?.type) ||
+      (status?.type === "active" && Array.isArray(status.activeFlags));
+  }
+  function reportedStatus(status, approval, input, working) {
+    const flags = Array.isArray(status?.activeFlags) ? status.activeFlags : null;
+    if (approval || flags?.includes("waitingOnApproval")) return ["approval", "Approval"];
+    if (input || flags?.includes("waitingOnUserInput")) return ["input", "Needs input"];
+    if (working || status?.type === "active") return ["working", working || "Working"];
+    switch (status?.type) {
+      case "idle": return ["idle", "Idle"];
+      case "notLoaded": return ["saved", "Saved"];
+      case "systemError": return ["error", "Error"];
+      default: return ["unknown", "Unknown"];
+    }
+  }
+  function catalogNeedsInput(thread) {
+    return thread?.canAcceptDirectInput !== false && thread?.hasPendingAsyncQuestion;
+  }
   const handshake = {
     readReceipt,
     id: "web-boot-init",
@@ -152,12 +171,15 @@ const ccxBoot = (() => {
     resumeId: "web-boot-resume",
     locateId: "web-boot-locate",
     turnPageId: "web-boot-turn",
-    catalogStatusNotice({ method, id, params }) {
+    applyCatalogStatus({ method, id, params }, replayed = false) {
       if (method !== "thread/status/changed" || id !== undefined ||
-          typeof params?.threadId !== "string" || !sessionIdPattern.test(params.threadId)) return false;
-      const status = params.status;
-      return ["notLoaded", "idle", "systemError"].includes(status?.type) ||
-        (status?.type === "active" && Array.isArray(status.activeFlags));
+          typeof params?.threadId !== "string" || !sessionIdPattern.test(params.threadId) || !knownStatus(params.status)) return false;
+      if (!replayed) {
+        if (pending) (openingStatuses ??= new Map()).set(params.threadId, params.status);
+        const entry = openingCatalogRows?.get(params.threadId);
+        if (entry) paintOpeningStatus(entry, params.status);
+      }
+      return true;
     },
     catalogNotice({ method, id, params }) {
       if (typeof method !== "string") return method != null;
@@ -439,7 +461,7 @@ const ccxBoot = (() => {
     list.addEventListener("pointerover", catalogTitlePointer);
     list.addEventListener("pointerout", catalogTitlePointer);
   }
-  let openingCatalogRows, catalogPeer, recheckCatalog = false;
+  let openingCatalogRows, openingStatuses, catalogPeer, recheckCatalog = false;
   function clearCatalog() {
     if (catalogPeer) hideCatalog();
     else openingCatalogRows?.clear();
@@ -465,6 +487,17 @@ const ccxBoot = (() => {
     document.getElementById("list-empty").hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
+  function paintOpeningStatus(entry, status) {
+    const row = entry.querySelector(".session-row");
+    const pill = row.lastElementChild;
+    const [key, label] = reportedStatus(knownStatus(status) ? status : null, false, entry.openingNeedsInput);
+    if (pill.dataset.status === key) return;
+    pill.dataset.status = key;
+    pill.textContent = label;
+    pill.statusLabel = label;
+    if (key === "approval" || key === "input") row.dataset.attention = key;
+    else delete row.dataset.attention;
+  }
   function openingRowTemplate() {
     const entry = document.getElementById("catalog-session-row").content.firstElementChild.cloneNode(true);
     const button = entry.querySelector(".session-row");
@@ -474,7 +507,6 @@ const ccxBoot = (() => {
     button.querySelector(".row-time").textContent = "\u00a0";
     const status = document.createElement("span");
     status.className = "pill";
-    status.textContent = "\u00a0";
     button.append(status);
     appendOpeningExcerpt(button.querySelector(".snippet"), "");
     return entry;
@@ -586,6 +618,8 @@ const ccxBoot = (() => {
         for (const row of rows) {
           const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
           openingCatalogRows.set(row.id, entry);
+          entry.openingNeedsInput = catalogNeedsInput(row);
+          paintOpeningStatus(entry, openingStatuses?.get(row.id) ?? row.status);
           const title = entry.querySelector(".row-title > bdi");
           const preview = typeof row.preview === "string" ? row.preview.trim() : "";
           const prompt = promptPreviewLabel(preview);
@@ -658,7 +692,7 @@ const ccxBoot = (() => {
     frames.push(msg);
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
-      if (handshake.catalogStatusNotice(msg)) {
+      if (handshake.applyCatalogStatus(msg)) {
         // A status change can move a row. Keep the opening list usable until its replacement arrives.
         recheckCatalog = true;
       } else if (handshake.catalogNotice(msg)) {
@@ -781,7 +815,7 @@ const ccxBoot = (() => {
     startupVisit?.abort();
     openingRow = undefined;
     if (!catalogPeer) hideCatalog(true);
-    recentRows = pinnedRows = pendingCatalogPages = undefined;
+    openingStatuses = recentRows = pinnedRows = pendingCatalogPages = undefined;
     pinOrderComplete = boundedCatalog = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
@@ -826,7 +860,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    applyFontFamilies,
+    applyFontFamilies, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
     claimCatalog(list, entries) {
       if (!catalogPeer) return;

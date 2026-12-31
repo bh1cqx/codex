@@ -759,50 +759,24 @@ function threadTitle(thread, fallback = "Untitled session") {
 const responseWaitLabel = "Waiting for a response";
 const savedProgressLabel = "In progress when history was saved";
 function status(thread, selected = thread?.id && state?.thread?.id === thread.id) {
-  if (selected && client.showingSavedHistory) return ["saved", "Saved"];
-  const reported = selected ? state.thread.status : thread?.status;
-  const active = selected && state.activeTurnId;
-  const requests =
-    selected && state.requests.length
-      ? state.requests.filter(
-          ({ method, params }) =>
-            params.threadId === thread.id &&
-            (method === ELICITATION_REQUEST ||
-              !active ||
-              !params.turnId ||
-              params.turnId === active),
-        )
-      : [];
-  const flags = reported?.activeFlags ?? [];
+  if (!selected) return ccxBoot.reportedStatus(thread?.status);
+  if (client.showingSavedHistory) return ["saved", "Saved"];
+  const active = state.activeTurnId;
+  const requests = state.requests.filter(({ method, params }) =>
+    params.threadId === thread.id &&
+    (method === ELICITATION_REQUEST || !active || !params.turnId || params.turnId === active),
+  );
   if (requests.some((r) => r.method === ELICITATION_REQUEST))
     return ["input", "Needs input"];
-  if (
-    flags.includes("waitingOnApproval") ||
-    requests.some((r) => r.method.endsWith("/requestApproval"))
-  )
-    return ["approval", "Approval"];
-  if (
-    flags.includes("waitingOnUserInput") ||
-    requests.some((r) => r.method === "item/tool/requestUserInput")
-  )
-    return ["input", "Needs input"];
-  if (active || reported?.type === "active")
-    return ["working", active && state.waitingForResponse ? responseWaitLabel : "Working"];
-  switch (reported?.type) {
-    case "idle":
-      return ["idle", "Idle"];
-    case "notLoaded":
-      return ["saved", "Saved"];
-    case "systemError":
-      return ["error", "Error"];
-    default:
-      return ["unknown", "Unknown"];
-  }
+  return ccxBoot.reportedStatus(
+    state.thread.status,
+    requests.some((r) => r.method.endsWith("/requestApproval")),
+    requests.some((r) => r.method === "item/tool/requestUserInput"),
+    active && (state.waitingForResponse ? responseWaitLabel : "Working"),
+  );
 }
 function catalogStatus(thread, runtime = status(thread)) {
-  return runtime[0] !== "approval" &&
-    thread?.canAcceptDirectInput !== false &&
-    thread?.hasPendingAsyncQuestion
+  return runtime[0] !== "approval" && ccxBoot.catalogNeedsInput(thread)
     ? ["input", "Needs input"]
     : runtime;
 }
@@ -7015,11 +6989,11 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   if (opening) {
     ccxBoot.openingCatalogRows.set(thread.id, null);
     delete li.openingTitle;
+    delete li.openingNeedsInput;
     row.onkeydown = row.onpointerdown = row.onauxclick = null;
     row.setAttribute("aria-haspopup", "menu");
     row.setAttribute("aria-controls", "row-menu");
     row.setAttribute("aria-expanded", "false");
-    row.querySelector(".pill").remove();
   }
   row.onclick = (event) => {
     const current = currentCatalogResult(row);
@@ -7032,6 +7006,7 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   row.dataset.threadId = thread.id;
   const [kind] = displayStatus;
   if (kind === "input" || kind === "approval") row.dataset.attention = kind;
+  else if (opening) delete row.dataset.attention;
   const title = row.querySelector(".row-title");
   if (hasDraft(thread.id)) title.prepend(draftMarker());
   if (thread.isPinned)
@@ -7052,7 +7027,10 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
       snippet,
     );
   }
-  row.append(pill(thread, null, displayStatus));
+  const previous = opening ? row.lastElementChild : null;
+  const badge = pill(thread, previous, displayStatus);
+  if (!previous) row.append(badge);
+  else if (badge !== previous) previous.replaceWith(badge);
   const pin = li.querySelector(".row-pin");
   pin.onclick = () => runRowAction(thread.id, "pin");
   pin.setAttribute("aria-pressed", String(Boolean(thread.isPinned)));

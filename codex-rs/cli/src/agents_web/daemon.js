@@ -12958,10 +12958,10 @@ export function createAgentClient({
     changed();
   }
 
-  function receive(message) {
+  function receive(message, replayed = false) {
     if (message.method && (bootCatalog || handshake.showingCatalog) && handshake.catalogNotice(message)) {
       bootCatalog = null;
-      if (!handshake.catalogStatusNotice(message)) handshake.clearCatalog?.();
+      if (!handshake.applyCatalogStatus(message, replayed)) handshake.clearCatalog?.();
     }
     if (linkedLocation && (message.method?.startsWith("account/") ||
         (message.params?.threadId === state.selectedId && (
@@ -13368,7 +13368,7 @@ export function createAgentClient({
           for (const frame of buffered) {
             if (peer !== socket || peer.readyState !== 1) break;
             const message = typeof frame === "string" ? JSON.parse(frame) : frame;
-            receive(message);
+            receive(message, true);
             // Register the early resume's snapshot callback before replaying its reply and later deltas.
             if (resumeRegistered && message.id === handshake.openingId)
               await resumeRegistered;
