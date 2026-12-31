@@ -462,7 +462,8 @@ fn scan_legacy_turn_occurrences(
     }) {
         return Err(invalid_cursor("different legacy search"));
     }
-    if let Some(cursor) = &resume {
+    let mut resume_anchor = None;
+    if let Some(cursor) = &mut resume {
         let turn = turns
             .get(cursor.turn_index)
             .ok_or_else(|| invalid_cursor("legacy turn changed"))?;
@@ -475,6 +476,7 @@ fn scan_legacy_turn_occurrences(
         {
             return Err(invalid_cursor("legacy search anchor changed"));
         }
+        resume_anchor = Some(std::mem::take(&mut cursor.turn_cursor));
     }
     let matcher = LiteralMatcher::with_options(
         &params.search_term,
@@ -493,7 +495,7 @@ fn scan_legacy_turn_occurrences(
         if params.turn_id.as_ref().is_some_and(|id| id != &turn.id) {
             continue;
         }
-        let mut anchor = None;
+        let mut anchor = resume_anchor.take();
         let final_answer = if include_answers {
             final_legacy_answer(turn)
         } else {

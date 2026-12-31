@@ -890,11 +890,15 @@ mod thread_processor_behavior_tests {
         assert_eq!(all_reverse, all);
         let mut reversed = Vec::new();
         loop {
+            let mut anchored = HashSet::new();
             let page = codex_thread_store::search_legacy_turn_occurrences_in_order(
                 &turns,
                 &params,
                 StoreSortDirection::Desc,
-                |i| Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap()),
+                |i| {
+                    assert!(anchored.insert(i), "an attempt needs its cursor once per page");
+                    Ok(serialize_thread_turns_cursor(&turns, i, true).unwrap())
+                },
             )?;
             let counted = codex_thread_store::count_legacy_turn_occurrences_in_order(
                 &turns,
