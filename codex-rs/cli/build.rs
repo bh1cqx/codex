@@ -133,6 +133,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
             ));
         }
     }
+    let preloads = format!(r#"<template id="startup-modules">{preloads}</template>"#);
     let import_map = serde_json::json!({"imports": imports}).to_string();
     write_if_changed(&out.join("web-import-map.json"), import_map.as_bytes())?;
     let index = fs::read_to_string(assets.join("index.html"))?;

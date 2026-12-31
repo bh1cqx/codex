@@ -961,9 +961,15 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         r#"<script id="browser-app" type="module" src="{}"></script>"#,
         ASSET_MANIFEST.urls["/app.js"]
     );
-    let (_, preloads) = entry
+    let preloads = entry
         .split_once(&app)
-        .context("deferred entry after import map")?;
+        .context("deferred entry after import map")?
+        .1
+        .trim_start()
+        .strip_prefix(r#"<template id="startup-modules">"#)
+        .and_then(|tail| tail.split_once("</template>"))
+        .context("inert startup module hints")?
+        .0;
     let hash = STANDARD.encode(Sha256::digest(map));
     let boot_hash = STANDARD.encode(Sha256::digest(boot));
     assert!(csp.contains(&format!(

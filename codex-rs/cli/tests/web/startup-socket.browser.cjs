@@ -84,6 +84,47 @@ async function check(browser, { route = "", fragment = "fixture", stored, replac
   }
 }
 
+async function checkStartupPreloads(browser, styleFirst) {
+  const page = await browser.newPage();
+  let release, releaseEntry, requests = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  const entry = new Promise(resolve => { releaseEntry = resolve; });
+  try {
+    await fixture([])(page);
+    await page.addInitScript(() => document.addEventListener("load", event => {
+      if (event.target.rel === "stylesheet") window.styleReady = true;
+    }, true));
+    await page.route(origin + "/", route => route.fulfill({ contentType: "text/html", body:
+      `<!doctype html><script src="/boot.js"></script><link rel="stylesheet" href="/style.css">
+       ${styleFirst ? '<script src="/parser.js"></script>' : ''}
+       <script type="module" id="browser-app" src="/entry.js"></script>
+       <template id="startup-modules"><link rel="modulepreload" href="/dependency.js"></template><body></body>` }));
+    await page.route("**/parser.js", async route => { await held; await route.fulfill({ contentType: "text/javascript", body: "" }); });
+    await page.route("**/style.css", async route => {
+      if (!styleFirst) await held;
+      await route.fulfill({ contentType: "text/css", body: "body { color: black }" });
+    });
+    await page.route("**/entry.js", async route => {
+      await entry;
+      await route.fulfill({ contentType: "text/javascript", body: 'import "./dependency.js"; window.entryReady = true;' });
+    });
+    await page.route("**/dependency.js", route => {
+      requests++;
+      return route.fulfill({ contentType: "text/javascript", body: "" });
+    });
+    await page.goto(origin + "/", { waitUntil: "commit" });
+    if (styleFirst) await page.waitForFunction(() => window.styleReady);
+    else await page.locator("#browser-app").waitFor({ state: "attached" });
+    assert.equal(requests, 0);
+    const dependency = page.waitForRequest(origin + "/dependency.js");
+    release();
+    await dependency;
+    releaseEntry();
+    await page.waitForFunction(() => window.entryReady);
+    assert.equal(requests, 1);
+  } finally { release(); releaseEntry(); await page.close(); }
+}
+
 async function checkFailedModule(browser, updated) {
   const page = await browser.newPage();
   const previous = "a".repeat(64), current = updated ? "b".repeat(64) : previous;
@@ -128,6 +169,8 @@ async function checkFailedModule(browser, updated) {
       { fragment: "", stored: "previous", valid: false }, { replace: true }, { close: true }, { fail: true },
       { delayed: true }, { overflow: "count" }, { overflow: "size" }, { initError: true },
     ]) await check(browser, options);
+    await checkStartupPreloads(browser, false);
+    await checkStartupPreloads(browser, true);
     await checkFailedModule(browser, true);
     await checkFailedModule(browser, false);
   } finally {
