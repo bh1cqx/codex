@@ -9508,7 +9508,7 @@ function renderCatalog(calendarChanged = false) {
     // Search matches and an in-flight scroll restoration need the full layout.
     if (snippetRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
         !rowMenu.focusedTrigger && !pendingCatalogReturn && !reloadCatalogPosition) {
-      refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
+      refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision, { snippetsOnly: true });
       const focused = document.activeElement;
       const keepFocus = catalogShown && !browsingCatalogByScroll &&
         focused?.closest("#session-list .session-entry:not([data-pinned])") &&

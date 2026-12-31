@@ -244,14 +244,22 @@ async function verify(browser, width) {
     await p.locator('[data-item-id="reply"]').getByText(/Checked\./).waitFor();
     assert.equal(await visibility.evaluate((finish) => finish()), 0, "Streaming a reply should leave the catalog search controls alone");
     await visibility.dispose();
-    const visits = width >= 600 && await p.locator(`.session-row[data-thread-id="${neighbor.id}"]`).evaluateHandle(row => {
+    const finder = p.locator("#navigator");
+    if (width >= 600) {
+      await p.keyboard.press("Control+k");
+      await finder.getByText(neighbor.name, { exact: true }).waitFor();
+    }
+    const visits = width >= 600 && await p.locator(`.session-row[data-thread-id="${neighbor.id}"]`).evaluateHandle((row, id) => {
       let count = 0;
       row.toggleAttribute = function (name, ...args) {
         if (name === "data-query-result") count++;
         return Element.prototype.toggleAttribute.call(this, name, ...args);
       };
-      return () => { delete row.toggleAttribute; return count; };
-    });
+      const option = document.getElementById("navigator-session-" + id);
+      const last = Object.getOwnPropertyDescriptor(Element.prototype, "lastElementChild").get;
+      Object.defineProperty(option, "lastElementChild", { configurable: true, get() { count++; return last.call(this); } });
+      return () => { delete row.toggleAttribute; delete option.lastElementChild; return count; };
+    }, neighbor.id);
     const tool = {
       id: "lookup",
       type: "mcpToolCall",
@@ -265,10 +273,12 @@ async function verify(browser, width) {
     emit("item/started", { turnId: current.id, item: tool });
     if (width < 600) await p.locator("#back").click();
     const priorResumes = calls.filter((m) => m === "thread/resume").length;
-    await live.getByText("Running reports · lookup", { exact: true }).waitFor();
+    await live.getByText("Running reports · lookup", { exact: true }).waitFor({ state: "attached" });
     if (visits) {
       assert.equal(await visits.evaluate(finish => finish()), 0, "A new tool should update only its session preview");
       await visits.dispose();
+      await p.keyboard.press("Escape");
+      await finder.waitFor({ state: "hidden" });
     }
     tool.status = "completed";
     emit("item/completed", { turnId: current.id, item: tool });

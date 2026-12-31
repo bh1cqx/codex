@@ -3843,9 +3843,12 @@ export function installSessionFinder({
       )
         drawOutline();
     },
-    refreshScopedSessions(selectedStatus, calendarChanged, agentRevision) {
+    refreshScopedSessions(selectedStatus, calendarChanged, agentRevision, { snippetsOnly = false } = {}) {
       if (!dialog.open) return;
       syncFinderColors();
+      // The unfiltered session switcher shows names, directories and status.
+      if (snippetsOnly && refreshLocalSessions && !scope && !input.value && !searchBranch &&
+          !dateRange && !searchDirectory && !catalogLinkScope) return;
       if (refreshLocalSessions) return refreshLocalSessions();
       const search = sessionSearch;
       if (search?.saved && activeSessionSearch(search)) {
