@@ -1398,15 +1398,18 @@ async function scopedTurnSearch(browser, phone) {
     const author = dialog.locator("#navigator-author select");
     await author.selectOption("userMessage");
     await dialog.getByText("Amber target prompt", { exact: true }).waitFor();
+    const option = await results.first().elementHandle();
     await activate(results.filter({ hasText: "target prompt" }));
     await dialog.waitFor({ state: "hidden" });
     await activate(find("target"));
     assert.equal(await input.inputValue(), "Amber");
     assert.equal(await author.inputValue(), "userMessage");
     assert.equal(await results.count(), 1);
+    assert(await option.evaluate(node => node.isConnected && node.getAttribute("aria-selected") === "true"));
     incorrectReceipt = true;
     await author.selectOption("all");
     await dialog.getByText(/invalid turn search page/).waitFor();
+    assert(!await option.evaluate(node => node.isConnected));
     assert.equal(await results.filter({ hasText: "outside" }).count(), 0);
     await dialog.getByRole("button", { name: "Search again" }).waitFor();
     assert(requests.every(p => p.turnId === "target"));

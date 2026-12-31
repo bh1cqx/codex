@@ -1228,7 +1228,7 @@ export function installSessionFinder({
     return parents;
   }
 
-  function draw(rows, message, previous = matches?.[selected]?.id, appendFrom = 0) {
+  function draw(rows, message, previous = matches?.[selected]?.id, appendFrom = 0, keepOptions = false) {
     if (input.readOnly) return;
     const local = Boolean(refreshLocalSessions);
     const savedSearch = sessionSearch?.saved && sessionSearch;
@@ -1659,7 +1659,7 @@ export function installSessionFinder({
       const page = document.createDocumentFragment();
       for (let i = appendFrom; i < rows.length; i++) page.append(buildOption(rows[i], i));
       list.append(page);
-    } else {
+    } else if (!keepOptions) {
       list.replaceChildren(...rows.map(buildOption));
     }
     renderedKeyedMode = keyedMode;
@@ -3299,6 +3299,7 @@ export function installSessionFinder({
         : null;
     const outline = next === "outline" && !query && outlineReturn?.current()
       ? outlineReturn : null;
+    const keepOptions = mode === "messages" && saved?.page?.rows === matches;
     if (next === "outline") outlineReturn = null;
     if (next !== "outline") messageReturn = null;
     if (mode === "archived") client.closeArchived();
@@ -3385,7 +3386,7 @@ export function installSessionFinder({
         messageCounts = page.counts;
         projectedItems = page.projected;
         setMessagePage(page.cursor, saved.notice);
-        draw(page.rows, saved.notice, saved.selected.id);
+        draw(page.rows, saved.notice, saved.selected.id, 0, keepOptions);
       } else loadedResults(saved.query.trim(), saved.notice, currentMessagePoint(saved.selected)?.id, saved.visibleMatches);
       highlightedOption?.scrollIntoView({ block: "nearest" });
     } else update(readError ? `Searching loaded turns. ${readError}` : "",
@@ -3751,13 +3752,16 @@ export function installSessionFinder({
     clearTimeout(timer);
     timer = undefined;
     if (mode === "messages") {
+      // Returning from a result can reuse the options when its excerpts are unchanged.
+      if (messageReturn?.page?.rows !== matches) {
+        matches = [];
+        list.replaceChildren();
+      }
       localSearch = null;
       projectedItems = new Map();
       seenSearchCursors = new Set();
       messageCounts = new Map();
       messageHistory = null;
-      matches = [];
-      list.replaceChildren();
       input.value = "";
     }
     client.cancelSavedSearches();
@@ -3776,7 +3780,13 @@ export function installSessionFinder({
       else dialog.close();
     },
     checkSearchOwner(calendarChanged) {
-      if (messageReturn && !messageReturn.current()) messageReturn = null;
+      if (messageReturn && !messageReturn.current()) {
+        if (!dialog.open && messageReturn.page?.rows === matches) {
+          matches = [];
+          list.replaceChildren();
+        }
+        messageReturn = null;
+      }
       if (outlineReturn && !outlineReturn.current()) outlineReturn = null;
       if (dialog.open && mode === "messages")
         outlineButton.hidden = !canSwitchToOutline();
