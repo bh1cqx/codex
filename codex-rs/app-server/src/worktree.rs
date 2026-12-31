@@ -6,6 +6,7 @@ use codex_app_server_protocol::SessionWorktree;
 use codex_app_server_protocol::SessionWorktreeSource;
 use codex_app_server_protocol::ThreadWorktreeReadResponse;
 use codex_git_utils::registered_worktree_root;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
 use std::path::Path;
 use std::path::PathBuf;
@@ -129,11 +130,14 @@ pub async fn resolve(cwd: &Path, command: Option<PathBuf>) -> Result<ThreadWorkt
             && let Some(path) = registered_worktree_root(command)
         {
             // Only the selected command checkout needs its administrative links verified.
-            let same = cwd.canonicalize().is_ok_and(|dir| {
-                dir.starts_with(&path)
-                    && dir.is_dir()
-                    && codex_git_utils::get_git_repo_root(&dir).as_ref() == Some(&path)
-            });
+            let same = cwd
+                .canonicalize()
+                .and_then(AbsolutePathBuf::from_absolute_path)
+                .is_ok_and(|dir| {
+                    dir.starts_with(&path)
+                        && dir.is_dir()
+                        && codex_git_utils::get_git_repo_root(dir.as_path()).as_ref() == Some(&path)
+                });
             return Some((
                 path,
                 if same {
@@ -176,4 +180,29 @@ pub async fn resolve(cwd: &Path, command: Option<PathBuf>) -> Result<ThreadWorkt
             source,
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn nested_command_keeps_the_session_checkout_source() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let nested = root.path().join("nested");
+        std::fs::create_dir(&nested)?;
+        ensure!(
+            std::process::Command::new(git_program()?)
+                .args(["init", "--quiet"])
+                .arg(root.path())
+                .status()?
+                .success()
+        );
+        let worktree = resolve(&nested, Some(root.path().to_path_buf()))
+            .await?
+            .worktree
+            .context("missing checkout")?;
+        assert_eq!(worktree.source, SessionWorktreeSource::Session);
+        Ok(())
+    }
 }

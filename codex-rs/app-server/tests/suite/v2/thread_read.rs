@@ -2039,7 +2039,7 @@ async fn worktree_read_uses_the_local_environment_before_the_first_prompt() -> R
     let result: Value = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(query)).await??;
     assert_eq!(
         result,
-        json!({"worktree":{"path":checkout.path().canonicalize()?,"branch":"survey","source":"session"}})
+        json!({"worktree":{"path":checkout.path().abs().canonicalize()?,"branch":"survey","source":"session"}})
     );
     Ok(())
 }
