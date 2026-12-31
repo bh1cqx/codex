@@ -1848,6 +1848,7 @@ async fn dispatch_cli(
             sessions_cmd::side_chats(
                 &cmd.session.target,
                 cmd.working,
+                cmd.show_status,
                 cmd.limit,
                 cmd.json,
                 cmd.links,
@@ -3538,7 +3539,13 @@ enabled = true
                 MultitoolCli::try_parse_from(links.into_iter().chain(args.iter().copied())).is_ok()
             );
         }
-        for flag in ["--ids", "--count", "--archived", "--show-branch"] {
+        for flag in [
+            "--ids",
+            "--count",
+            "--archived",
+            "--show-branch",
+            "--show-status",
+        ] {
             assert!(MultitoolCli::try_parse_from(links.into_iter().chain([flag])).is_err());
         }
         for format in ["--json", "--jsonl"] {

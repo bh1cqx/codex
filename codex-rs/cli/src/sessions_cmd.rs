@@ -21,7 +21,10 @@ use chrono::Utc;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::ThreadActiveFlag::WaitingOnApproval;
+use codex_app_server_protocol::ThreadActiveFlag::WaitingOnUserInput;
 use codex_app_server_protocol::ThreadSearchRole;
+use codex_app_server_protocol::ThreadStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::queue_display::file_preview_label;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
@@ -69,6 +72,10 @@ pub(crate) struct SideChatsCommand {
     #[arg(long)]
     pub(crate) working: bool,
 
+    /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
+    #[arg(long, conflicts_with_all = ["links", "json"])]
+    pub(crate) show_status: bool,
+
     /// Show at most N matching side chats, most recently updated first.
     #[arg(long, value_name = "N")]
     pub(crate) limit: Option<NonZeroUsize>,
@@ -85,6 +92,7 @@ pub(crate) struct SideChatsCommand {
 pub(crate) async fn side_chats(
     parent: &str,
     working: bool,
+    show_status: bool,
     limit: Option<NonZeroUsize>,
     json: bool,
     links: Option<Url>,
@@ -112,7 +120,7 @@ pub(crate) async fn side_chats(
         &rows,
         json,
         SavedSessionSort::Updated,
-        false,
+        TableFormat::for_stdout(false, show_status),
     ))?;
     Ok(())
 }
@@ -180,6 +188,10 @@ pub(crate) struct ListOptions {
     /// Show the recorded Git branch beside the directory in the session table.
     #[arg(long, conflicts_with_all = ["ids", "count", "json", "jsonl"])]
     show_branch: bool,
+
+    /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
+    #[arg(long, conflicts_with_all = ["ids", "count", "json", "jsonl", "links"])]
+    show_status: bool,
 
     /// Include sessions updated at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
@@ -310,12 +322,10 @@ pub(crate) async fn run(
             .map_err(|err| anyhow::anyhow!("{err:#}"));
     }
     if !list.output.json && !list.output.count && stdout.is_terminal() {
-        let title_style = if stdout_supports_highlighting() {
-            Style::new().bold()
-        } else {
-            Style::new()
-        };
-        let mut table = SessionTable::new(list.sort, title_style, list.show_branch);
+        let mut table = SessionTable::new(
+            list.sort,
+            TableFormat::for_stdout(list.show_branch, list.show_status),
+        );
         let requested_retry = Cell::new(false);
         scope
             .visit_table(
@@ -370,7 +380,13 @@ pub(crate) async fn run(
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
-        write_rows(out, &rows, false, list.sort, list.show_branch)
+        write_rows(
+            out,
+            &rows,
+            false,
+            list.sort,
+            TableFormat::for_stdout(list.show_branch, list.show_status),
+        )
     };
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
@@ -573,10 +589,44 @@ pub(super) fn stream_result(result: std::io::Result<()>) -> std::io::Result<Cont
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct TableFormat {
+    show_branch: bool,
+    show_status: bool,
+    highlight: bool,
+}
+
+impl TableFormat {
+    fn for_stdout(show_branch: bool, show_status: bool) -> Self {
+        let terminal = std::io::stdout().is_terminal();
+        Self {
+            show_branch,
+            show_status: terminal || show_status,
+            highlight: terminal && stdout_supports_highlighting(),
+        }
+    }
+}
+
+fn status_label(status: &ThreadStatus, highlight: bool) -> owo_colors::Styled<&'static str> {
+    let plain = Style::new();
+    let (label, style) = match status {
+        ThreadStatus::Active { active_flags } if active_flags.contains(&WaitingOnApproval) => {
+            ("Approval", plain.yellow().bold())
+        }
+        ThreadStatus::Active { active_flags } if active_flags.contains(&WaitingOnUserInput) => {
+            ("Needs input", plain.yellow().bold())
+        }
+        ThreadStatus::Active { .. } => ("Working", plain.cyan().bold()),
+        ThreadStatus::Idle => ("Idle", plain.green().bold()),
+        ThreadStatus::SystemError => ("Error", plain.red().bold()),
+        ThreadStatus::NotLoaded => ("Saved", plain),
+    };
+    if highlight { style } else { plain }.style(label)
+}
+
 struct SessionTable {
     sort: SavedSessionSort,
-    title_style: Style,
-    show_branch: bool,
+    format: TableFormat,
     shown: usize,
     buffer: Vec<u8>,
     prefix: Sha256,
@@ -584,11 +634,10 @@ struct SessionTable {
 }
 
 impl SessionTable {
-    fn new(sort: SavedSessionSort, title_style: Style, show_branch: bool) -> Self {
+    fn new(sort: SavedSessionSort, format: TableFormat) -> Self {
         Self {
             sort,
-            title_style,
-            show_branch,
+            format,
             shown: 0,
             buffer: Vec::new(),
             prefix: Sha256::new(),
@@ -606,14 +655,7 @@ impl SessionTable {
             .replay
             .as_ref()
             .map_or(self.shown == 0, |(left, _)| *left == self.shown);
-        write_table_row(
-            &mut self.buffer,
-            row,
-            self.sort,
-            first,
-            self.title_style,
-            self.show_branch,
-        )?;
+        write_table_row(&mut self.buffer, row, self.sort, first, self.format)?;
         if let Some((remaining, hash)) = &mut self.replay {
             hash.update(&self.buffer);
             *remaining -= 1;
@@ -637,7 +679,7 @@ fn write_rows(
     rows: &[SavedSessionRow],
     json: bool,
     sort: SavedSessionSort,
-    show_branch: bool,
+    format: TableFormat,
 ) -> std::io::Result<()> {
     if json {
         serde_json::to_writer(&mut out, rows)?;
@@ -646,7 +688,7 @@ fn write_rows(
         writeln!(out, "No matching sessions.")?;
     } else {
         for (index, row) in rows.iter().enumerate() {
-            write_table_row(&mut out, row, sort, index == 0, Style::new(), show_branch)?;
+            write_table_row(&mut out, row, sort, index == 0, format)?;
         }
     }
     out.flush()
@@ -657,19 +699,19 @@ fn write_table_row(
     row: &SavedSessionRow,
     sort: SavedSessionSort,
     first: bool,
-    title_style: Style,
-    show_branch: bool,
+    format: TableFormat,
 ) -> std::io::Result<()> {
     if first {
         let label = match sort {
             SavedSessionSort::Updated => "UPDATED",
             SavedSessionSort::Created => "CREATED",
         };
-        let branch_column = if show_branch { "\tBRANCH" } else { "" };
+        let status_column = if format.show_status { "\tSTATUS" } else { "" };
+        let branch_column = if format.show_branch { "\tBRANCH" } else { "" };
         let match_column = if row.snippet.is_some() { "\tMATCH" } else { "" };
         writeln!(
             out,
-            "ID\t{label} (UTC)\tTITLE\tDIRECTORY{branch_column}{match_column}"
+            "ID\t{label} (UTC){status_column}\tTITLE\tDIRECTORY{branch_column}{match_column}"
         )?;
     }
     let timestamp = match sort {
@@ -683,14 +725,22 @@ fn write_table_row(
         .filter(|name| !name.trim().is_empty())
         .map(Cow::Borrowed)
         .unwrap_or_else(|| file_preview_label(&row.preview));
+    write!(out, "{}\t{time}\t", single_line(&row.id))?;
+    if format.show_status {
+        write!(out, "{}\t", status_label(&row.status, format.highlight))?;
+    }
+    let title_style = if format.highlight {
+        Style::new().bold()
+    } else {
+        Style::new()
+    };
     write!(
         out,
-        "{}\t{time}\t{}\t{}",
-        single_line(&row.id),
+        "{}\t{}",
         single_line(&title).style(title_style),
         single_line(&row.cwd)
     )?;
-    if show_branch {
+    if format.show_branch {
         let branch = row
             .git_branch
             .as_deref()
@@ -725,6 +775,7 @@ mod tests {
             updated_at: 0,
             cwd: String::new(),
             git_branch: None,
+            status: ThreadStatus::Idle,
             source: SessionSource::Cli,
         };
         let expected = [first, second]
@@ -746,6 +797,27 @@ mod tests {
             assert!(out.is_empty());
         }
         Ok(())
+    }
+
+    #[test]
+    fn status_labels_distinguish_waits_and_leave_saved_sessions_unstyled() {
+        let active = |active_flags| ThreadStatus::Active { active_flags };
+        for (status, label) in [
+            (active(vec![]), "Working"),
+            (ThreadStatus::Idle, "Idle"),
+            (active(vec![WaitingOnUserInput]), "Needs input"),
+            (
+                active(vec![WaitingOnUserInput, WaitingOnApproval]),
+                "Approval",
+            ),
+            (ThreadStatus::SystemError, "Error"),
+            (ThreadStatus::NotLoaded, "Saved"),
+        ] {
+            assert_eq!(status_label(&status, false).to_string(), label);
+            let styled = status_label(&status, true).to_string();
+            assert_eq!(styled == label, status == ThreadStatus::NotLoaded);
+            assert!(styled.contains(label));
+        }
     }
 
     #[test]
@@ -778,9 +850,16 @@ mod tests {
             updated_at: 4,
             cwd: "/work".into(),
             git_branch: None,
+            status: ThreadStatus::Idle,
             source: SessionSource::Cli,
         };
-        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new().bold(), false);
+        let mut table = SessionTable::new(
+            SavedSessionSort::Updated,
+            TableFormat {
+                highlight: true,
+                ..Default::default()
+            },
+        );
         let mut output = Vec::new();
         table.write(&mut output, &row)?;
         assert_eq!(
@@ -819,6 +898,7 @@ mod tests {
             updated_at: 9,
             cwd: "/work".into(),
             git_branch: None,
+            status: ThreadStatus::Idle,
             source: SessionSource::Cli,
         };
         for snippets in [false, true] {
@@ -828,11 +908,11 @@ mod tests {
             ];
             for sort in [SavedSessionSort::Updated, SavedSessionSort::Created] {
                 let mut streamed = Vec::new();
-                write_table_row(&mut streamed, &rows[0], sort, true, Style::new(), false)?;
+                write_table_row(&mut streamed, &rows[0], sort, true, TableFormat::default())?;
                 assert_eq!(streamed.iter().filter(|&&b| b == b'\n').count(), 2);
-                write_table_row(&mut streamed, &rows[1], sort, false, Style::new(), false)?;
+                write_table_row(&mut streamed, &rows[1], sort, false, TableFormat::default())?;
                 let mut buffered = Vec::new();
-                write_rows(&mut buffered, &rows, false, sort, false)?;
+                write_rows(&mut buffered, &rows, false, sort, TableFormat::default())?;
                 assert_eq!(streamed, buffered);
                 assert_eq!(String::from_utf8(streamed)?.matches("ID\t").count(), 1);
             }
@@ -911,6 +991,7 @@ mod tests {
     fn human_rows_stay_on_one_line_and_json_preserves_metadata() -> anyhow::Result<()> {
         assert!(matches!(single_line("🌊 Côte"), Cow::Borrowed("🌊 Côte")));
         assert_eq!(single_line("\n🌊\u{2028}\t\u{2029}"), " 🌊   ");
+        let plain = TableFormat::default();
         let mut rows = [SavedSessionRow {
             id: "018f0000-0000-7000-8000-000000000001".into(),
             name: None,
@@ -919,11 +1000,12 @@ mod tests {
             updated_at: 1,
             cwd: "/my  work\tfolder".into(),
             git_branch: Some("feature/one\ttwo".into()),
+            status: ThreadStatus::Idle,
             source: SessionSource::Cli,
             snippet: None,
         }];
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, false)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, plain)?;
         assert_eq!(
             String::from_utf8(text)?.lines().nth(1),
             Some(
@@ -931,7 +1013,7 @@ mod tests {
             )
         );
         let mut created = Vec::new();
-        write_rows(&mut created, &rows, false, SavedSessionSort::Created, false)?;
+        write_rows(&mut created, &rows, false, SavedSessionSort::Created, plain)?;
         let created = String::from_utf8(created)?;
         assert_eq!(
             created.lines().next(),
@@ -939,7 +1021,7 @@ mod tests {
         );
         assert!(created.contains("\t1969-12-31 23:59:58\t"));
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, false)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, plain)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(
             result,
@@ -951,12 +1033,16 @@ mod tests {
         let snippet = "a\tmatching\n\x1b[31mphrase\x1b[0m";
         rows[0].snippet = Some(snippet.to_owned());
         let mut text = Vec::new();
-        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, false)?;
+        write_rows(&mut text, &rows, false, SavedSessionSort::Updated, plain)?;
         let text = String::from_utf8(text)?;
         assert_eq!(text.lines().count(), 2);
         assert!(text.lines().next().unwrap().ends_with("\tMATCH"));
         assert!(text.ends_with("\ta matching phrase\n"));
-        let mut table = SessionTable::new(SavedSessionSort::Updated, Style::new(), true);
+        let branches_only = TableFormat {
+            show_branch: true,
+            ..plain
+        };
+        let mut table = SessionTable::new(SavedSessionSort::Updated, branches_only);
         let mut branches = Vec::new();
         table.write(&mut branches, &rows[0])?;
         assert!(std::str::from_utf8(&branches)?.contains("\tDIRECTORY\tBRANCH\tMATCH\n"));
@@ -964,7 +1050,13 @@ mod tests {
             std::str::from_utf8(&branches)?.ends_with("\tfeature/one two\ta matching phrase\n")
         );
         let mut buffered = Vec::new();
-        write_rows(&mut buffered, &rows, false, SavedSessionSort::Updated, true)?;
+        write_rows(
+            &mut buffered,
+            &rows,
+            false,
+            SavedSessionSort::Updated,
+            branches_only,
+        )?;
         assert_eq!(buffered, branches);
         table.restart();
         rows[0].git_branch = None;
@@ -978,11 +1070,17 @@ mod tests {
         for branch in [None, Some("HEAD"), Some(" \t ")] {
             rows[0].git_branch = branch.map(str::to_owned);
             buffered.clear();
-            write_rows(&mut buffered, &rows, false, SavedSessionSort::Updated, true)?;
+            write_rows(
+                &mut buffered,
+                &rows,
+                false,
+                SavedSessionSort::Updated,
+                branches_only,
+            )?;
             assert!(std::str::from_utf8(&buffered)?.ends_with("\t-\ta matching phrase\n"));
         }
         let mut bytes = Vec::new();
-        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, false)?;
+        write_rows(&mut bytes, &rows, true, SavedSessionSort::Created, plain)?;
         let result: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(result[0]["snippet"], snippet);
         assert_eq!(result[0]["preview"], rows[0].preview);

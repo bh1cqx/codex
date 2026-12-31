@@ -111,6 +111,7 @@ async fn verified_side_chat_rows(
                     return Ok(None);
                 }
                 child.name = current.name;
+                child.status = current.status;
             } else if !saved_side_of(&child, parent) {
                 return Ok(None);
             }
@@ -191,15 +192,20 @@ mod tests {
                                 }
                                 Some("2") if limit.is_none() => Ok(json!({"data":[
                                     row(waiting, active.clone(), Some("tui_side_chat")),
-                                    row(older, active.clone(), Some("tui_side_chat"))
+                                    row(older, active.clone(), None)
                                 ],"nextCursor":null})),
                                 cursor => panic!("unexpected page {cursor:?}"),
                             }
                         }
                         ClientRequest::ThreadRead { params, .. } => {
-                            assert_eq!(params.thread_id, finished.to_string());
                             assert!(!params.include_turns);
-                            Ok(json!({"thread":row(finished, idle.clone(), Some("tui_side_chat"))}))
+                            if params.thread_id == finished.to_string() {
+                                Ok(json!({"thread":row(finished, idle.clone(), Some("tui_side_chat"))}))
+                            } else {
+                                assert_eq!(params.thread_id, older.to_string());
+                                let status = json!({"type":"active","activeFlags":["waitingOnUserInput"]});
+                                Ok(json!({"thread":row(older, status, Some("tui_side_chat"))}))
+                            }
                         }
                         _ => panic!("unexpected side-chat request"),
                     };
@@ -207,6 +213,12 @@ mod tests {
                 }
             });
             let rows = side_chat_rows(&mut session, parent, true, limit).await?;
+            if limit.is_none() {
+                assert_eq!(
+                    serde_json::to_value(&rows[1].status)?,
+                    json!({"type":"active","activeFlags":["waitingOnUserInput"]})
+                );
+            }
             let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
             let mut expected = vec![waiting.to_string()];
             if limit.is_none() {

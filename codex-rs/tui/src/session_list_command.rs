@@ -36,6 +36,7 @@ use codex_app_server_protocol::ThreadSearchRole;
 use codex_app_server_protocol::ThreadSearchSortKey;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
+use codex_app_server_protocol::ThreadStatus;
 use codex_thread_store::LiteralMatcher;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_home_dir::find_codex_home;
@@ -60,6 +61,8 @@ pub struct SavedSessionRow {
     pub cwd: String,
     #[serde(skip)]
     pub git_branch: Option<String>,
+    #[serde(skip)]
+    pub status: ThreadStatus,
     pub source: SessionSource,
 }
 
@@ -100,6 +103,7 @@ impl From<Thread> for SavedSessionRow {
             updated_at: thread.updated_at,
             cwd: thread.cwd.into_string(),
             git_branch: thread.git_info.and_then(|git| git.branch),
+            status: thread.status,
             source: thread.source,
         }
     }
