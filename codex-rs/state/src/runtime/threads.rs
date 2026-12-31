@@ -1549,6 +1549,20 @@ fn push_list_threads_page(
 "#,
         );
     }
+    let ordered_parents = matches!(
+        relation_filter,
+        Some(crate::ThreadRelationFilter::AttachedThreadsOf([_, _, ..]))
+    ) && filters.sort_key == SortKey::UpdatedAt
+        && !normalize_seconds
+        && filters.included_thread_ids.is_none()
+        && filters.cwd_filters.is_none()
+        && filters.git_branch.is_none()
+        && filters.section.is_none()
+        && filters.project_id.is_none()
+        && filters.search_term.is_none()
+        && filters.model_providers.is_none_or(<[_]>::is_empty)
+        && filters.allowed_sources.is_empty()
+        && filters.creation_window.is_unbounded();
     push_thread_select_columns(builder);
     // CROSS JOIN keeps the requested IDs, direct children, or subtree first in the query plan.
     match relation_filter {
@@ -1572,6 +1586,10 @@ fn push_list_threads_page(
         }
         None => builder.push(" FROM threads"),
     };
+    if ordered_parents {
+        // Seek each parent in update order so LIMIT can stop at its first losing sibling.
+        builder.push(" INDEXED BY idx_threads_attached_parent");
+    }
     // Keep the stored source values and their order in sync with migration 0064.
     // SQLite needs a literal IN list to recognize the partial-index predicate.
     const INDEXED_INTERACTIVE_SOURCES: [&str; 4] = [
@@ -1658,6 +1676,7 @@ fn push_list_threads_page(
         Some(crate::ThreadRelationFilter::IncludeAttached) | None => {}
     }
     let order_by_index = match (relation_filter, filters.cwd_filters) {
+        _ if ordered_parents => OrderByIndex::Enabled,
         (Some(crate::ThreadRelationFilter::AttachedThreadsOf([_])), _)
             if filters.sort_key == SortKey::UpdatedAt =>
         {
@@ -2421,6 +2440,44 @@ mod tests {
                 .collect::<Vec<_>>(),
             [other.id, child]
         );
+        sqlx::query("UPDATE threads SET updated_at_ms = ? WHERE id = ?")
+            .bind(child_metadata.updated_at.timestamp_millis())
+            .bind(other.id.to_string())
+            .execute(runtime.pool.as_ref())
+            .await?;
+        let mut tied = [other.id, child];
+        tied.sort();
+        for (direction, expected) in [
+            (SortDirection::Asc, tied),
+            (SortDirection::Desc, [tied[1], tied[0]]),
+        ] {
+            let filters = ThreadFilterOptions {
+                sort_direction: direction,
+                ..filters
+            };
+            let first = runtime
+                .list_threads_by_relation(1, relation, filters)
+                .await?;
+            assert_eq!(first.items[0].id, expected[0]);
+            let anchor = first.next_anchor.expect("missing tied page cursor");
+            let next = runtime
+                .list_threads_by_relation(
+                    1,
+                    relation,
+                    ThreadFilterOptions {
+                        anchor: Some(&anchor),
+                        ..filters
+                    },
+                )
+                .await?;
+            assert_eq!(next.items[0].id, expected[1]);
+            assert_eq!(next.next_anchor, None);
+        }
+        sqlx::query("UPDATE threads SET updated_at_ms = ? WHERE id = ?")
+            .bind(other.updated_at.timestamp_millis())
+            .bind(other.id.to_string())
+            .execute(runtime.pool.as_ref())
+            .await?;
         let filters = ThreadFilterOptions {
             update_window: crate::ThreadUpdateWindow {
                 since: Some(other.updated_at.timestamp()),
