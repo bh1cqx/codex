@@ -2330,6 +2330,7 @@ dependencies = [
 name = "codex-app-server-client"
 version = "0.181.0-alpha.34"
 dependencies = [
+ "base64 0.22.1",
  "base64-simd",
  "codex-api",
  "codex-app-server",

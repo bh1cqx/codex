@@ -58,7 +58,16 @@ fn encode_attachment(reader: impl Read, size: usize, limit: usize) -> Result<Str
             .read_to_end(&mut buffer)?;
         total += buffer.len();
         ensure!(total <= limit, "The attachment exceeds {limit} bytes.");
-        STANDARD.encode_append(&buffer, &mut encoded);
+        // Unoptimized builds spend more time dispatching vector operations than encoding.
+        if cfg!(debug_assertions) {
+            base64::Engine::encode_string(
+                &base64::engine::general_purpose::STANDARD,
+                &buffer,
+                &mut encoded,
+            );
+        } else {
+            STANDARD.encode_append(&buffer, &mut encoded);
+        }
         if buffer.len() < CHUNK {
             return Ok(encoded);
         }
