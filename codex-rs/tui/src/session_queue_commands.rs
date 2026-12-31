@@ -3,12 +3,15 @@
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::LabelVerification;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup_saved_label;
+use crate::named_session_lookup::lookup_saved_side_chat;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
+use crate::session_turn_command::check_active_link_target;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::QueuedSubmission;
@@ -121,6 +124,27 @@ pub async fn run_session_queue_command_with_files<T>(
     options: SessionArchiveCommandOptions,
     on_queued: impl FnOnce(String) -> T,
 ) -> Result<T> {
+    run_session_queue_for_target(
+        SavedSessionTarget::NameOrId(&target),
+        message,
+        attachments,
+        client_message_id,
+        resume,
+        options,
+        on_queued,
+    )
+    .await
+}
+
+pub async fn run_session_queue_for_target<T>(
+    target: SavedSessionTarget<'_>,
+    message: Option<String>,
+    attachments: &[PathBuf],
+    client_message_id: Option<String>,
+    resume: bool,
+    options: SessionArchiveCommandOptions,
+    on_queued: impl FnOnce(String) -> T,
+) -> Result<T> {
     let explicit_remote = options.explicit_remote_endpoint.is_some();
     let (codex_home, mut app_server) = connect_queue_server(options).await?;
     let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
@@ -128,7 +152,7 @@ pub async fn run_session_queue_command_with_files<T>(
     let (thread_id, response) = match run_session_queue_action_with_app_server(
         &mut app_server,
         codex_home.as_path(),
-        &target,
+        target,
         message.as_deref(),
         attachments,
         client_message_id.as_deref(),
@@ -185,12 +209,12 @@ async fn connect_queue_server(
     Ok((codex_home, app_server))
 }
 
-pub async fn list_session_queue<T: PartialEq>(
-    target: &str,
+pub async fn list_session_queue<'a, T: PartialEq>(
+    target: impl Into<SavedSessionTarget<'a>>,
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmission) -> T,
 ) -> Result<Vec<T>> {
-    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let (mut server, thread_id) = connect_queue_target(target.into(), options).await?;
     list_queue_pages(&mut server, thread_id, async |server, params| {
         let page = queue_full_page(server, params).await?;
         Ok((
@@ -201,12 +225,12 @@ pub async fn list_session_queue<T: PartialEq>(
     .await
 }
 
-pub async fn list_session_queue_text<T: PartialEq>(
-    target: &str,
+pub async fn list_session_queue_text<'a, T: PartialEq>(
+    target: impl Into<SavedSessionTarget<'a>>,
     options: SessionArchiveCommandOptions,
     mut project: impl FnMut(QueuedSubmissionText) -> T,
 ) -> Result<Vec<T>> {
-    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let (mut server, thread_id) = connect_queue_target(target.into(), options).await?;
     let compact = same_history_build(&server);
     list_queue_pages(&mut server, thread_id, async |server, params| {
         let page = if compact {
@@ -269,13 +293,13 @@ pub enum SessionQueueItem {
     Text(QueuedSubmissionText),
 }
 
-pub async fn read_session_queue_item(
-    target: &str,
+pub async fn read_session_queue_item<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
     id: &str,
     options: SessionArchiveCommandOptions,
     full: bool,
 ) -> Result<SessionQueueItem> {
-    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let (mut server, thread_id) = connect_queue_target(target.into(), options).await?;
     let handle = server.request_handle();
     let params = ThreadQueueReadParams {
         thread_id: thread_id.to_string(),
@@ -368,7 +392,7 @@ pub async fn read_session_queue_item(
 }
 
 async fn connect_queue_target(
-    target: &str,
+    target: SavedSessionTarget<'_>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(AppServerSession, ThreadId)> {
     let (codex_home, mut server) = connect_queue_server(options).await?;
@@ -437,8 +461,18 @@ async fn list_queue_pages<T: PartialEq>(
 async fn resolve_queue_target(
     app_server: &mut AppServerSession,
     codex_home: &Path,
-    target: &str,
+    target: SavedSessionTarget<'_>,
 ) -> Result<ThreadId> {
+    let target = match target {
+        SavedSessionTarget::Linked { main, side } => {
+            check_active_link_target(app_server, main, side).await?;
+            if let Some(child) = side {
+                lookup_saved_side_chat(app_server, codex_home, main, &child.to_string()).await?;
+            }
+            return Ok(side.unwrap_or(main));
+        }
+        SavedSessionTarget::NameOrId(target) => target,
+    };
     if let Ok(thread_id) = ThreadId::from_string(target) {
         return Ok(thread_id);
     }
@@ -455,15 +489,15 @@ async fn resolve_queue_target(
         .wrap_err_with(|| format!("app server returned invalid session id `{}`", thread.id))
 }
 
-pub(super) async fn run_session_queue_action_with_app_server(
+pub(super) async fn run_session_queue_action_with_app_server<'a>(
     app_server: &mut AppServerSession,
     codex_home: &Path,
-    target: &str,
+    target: impl Into<SavedSessionTarget<'a>>,
     message: Option<&str>,
     attachments: &[PathBuf],
     client_message_id: Option<&str>,
 ) -> Result<(ThreadId, ThreadQueueAddResponse)> {
-    let thread_id = resolve_queue_target(app_server, codex_home, target).await?;
+    let thread_id = resolve_queue_target(app_server, codex_home, target.into()).await?;
     let mut input = Vec::with_capacity(attachments.len() + usize::from(message.is_some()));
     if let Some(text) = message {
         input.push(UserInput::Text {

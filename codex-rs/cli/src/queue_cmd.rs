@@ -25,16 +25,15 @@ use crate::SessionArchiveConfigOverrides;
 use crate::finalize_session_archive_interactive;
 use crate::history_output::finish_output;
 use crate::resolve_remote_endpoint;
-use crate::sessions_cmd::current_session_default;
+use crate::session_link::SessionLinkTarget;
 use crate::sessions_cmd::single_line;
 use crate::sessions_cmd::write_json_line;
 
 #[derive(Debug, Parser)]
-#[command(defer(configure_help), mut_arg("thread", current_session_default))]
+#[command(defer(configure_help), mut_arg("session", |arg| arg.long("thread").value_name("THREAD")))]
 pub(crate) struct QueueCommand {
-    /// Session UUID or exact session name.
-    #[arg(long, value_name = "THREAD")]
-    thread: String,
+    #[command(flatten)]
+    target: SessionLinkTarget,
 
     /// Message text to queue.
     #[arg(
@@ -181,7 +180,7 @@ pub(crate) async fn run_queue_command(
     arg0_paths: Arg0DispatchPaths,
 ) -> anyhow::Result<()> {
     let QueueCommand {
-        thread,
+        mut target,
         message,
         message_stdin,
         attachments,
@@ -193,6 +192,7 @@ pub(crate) async fn run_queue_command(
         remote,
         config_overrides,
     } = command;
+    let (target, _) = target.resolve()?;
     let cli =
         finalize_session_archive_interactive(interactive, root_config_overrides, config_overrides);
     if cli.config_overrides.raw_overrides.iter().any(|entry| {
@@ -215,7 +215,7 @@ pub(crate) async fn run_queue_command(
     };
     if list {
         if let Some(id) = id {
-            let item = codex_tui::read_session_queue_item(&thread, &id, options, json)
+            let item = codex_tui::read_session_queue_item(target, &id, options, json)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -228,13 +228,13 @@ pub(crate) async fn run_queue_command(
             return Ok(finish_output(result)?);
         }
         if json {
-            let rows = codex_tui::list_session_queue(&thread, options, QueueEntry::from)
+            let rows = codex_tui::list_session_queue(target, options, QueueEntry::from)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let out = std::io::BufWriter::new(std::io::stdout().lock());
             return Ok(finish_output(write_json_line(out, &rows))?);
         }
-        let rows = codex_tui::list_session_queue_text(&thread, options, queue_line)
+        let rows = codex_tui::list_session_queue_text(target, options, queue_line)
             .await
             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -251,8 +251,8 @@ pub(crate) async fn run_queue_command(
     } else {
         message
     };
-    let output = codex_tui::run_session_queue_command_with_files(
-        thread,
+    let output = codex_tui::run_session_queue_for_target(
+        target,
         message,
         &attachments,
         client_message_id,

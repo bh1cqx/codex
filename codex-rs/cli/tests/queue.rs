@@ -23,6 +23,7 @@ const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
 enum QueueResponse {
     Success,
+    Linked,
     Read {
         json: bool,
         wrong_id: bool,
@@ -99,6 +100,20 @@ where
     let initialized: Value = serde_json::from_str(initialized.to_text()?)?;
     assert_eq!(initialized["method"], "initialized");
 
+    if matches!(response, QueueResponse::Linked) {
+        let check = websocket
+            .next()
+            .await
+            .context("missing linked-session check")??;
+        let check: Value = serde_json::from_str(check.to_text()?)?;
+        assert_eq!(check["method"], "thread/savedMembership");
+        assert_eq!(check["params"], json!({"threadId":THREAD_ID}));
+        websocket
+            .send(Message::text(
+                json!({"id":check["id"],"result":{"visible":true}}).to_string(),
+            ))
+            .await?;
+    }
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
     let method = match response {
@@ -127,6 +142,7 @@ where
             ]}
         }),
         QueueResponse::Success
+        | QueueResponse::Linked
         | QueueResponse::ResumeRejected { .. }
         | QueueResponse::SameIdDifferentInput => json!({
             "id": request["id"],
@@ -236,6 +252,18 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
         String::from_utf8(output.stdout)?,
         format!("Queued message queued-submission-id for thread {THREAD_ID}.\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_uses_the_linked_conversation_before_the_session_shell_default() -> Result<()> {
+    let (output, request) = run_remote_queue_command(QueueResponse::Linked, None).await?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(request["params"]["threadId"], THREAD_ID);
     Ok(())
 }
 
@@ -487,6 +515,7 @@ async fn run_remote_queue_command(
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected { .. });
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
+    let linked = matches!(response, QueueResponse::Linked);
     let read = matches!(response, QueueResponse::Read { .. });
     let list = read || matches!(response, QueueResponse::List { .. });
     let json = matches!(
@@ -525,6 +554,15 @@ async fn run_remote_queue_command(
         .args(resume.then_some("--resume"));
     if stdin.is_some() {
         command.env(CODEX_THREAD_ID_ENV_VAR, THREAD_ID);
+    } else if linked {
+        command.env(
+            CODEX_THREAD_ID_ENV_VAR,
+            "00000000-0000-4000-8000-000000000002",
+        );
+        command.args([
+            "--from-link",
+            &format!("https://ccx.example/?thread={THREAD_ID}&focusTurn=earlier"),
+        ]);
     } else {
         command.args(["--thread", THREAD_ID]);
     }
