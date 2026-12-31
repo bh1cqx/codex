@@ -253,7 +253,7 @@ impl<'a> ResumeRetryState<'a> {
 struct PreparedResumeConfig {
     state: ResumeConfigState,
     config: Config,
-    model_context: Option<ResumedHistory>,
+    history: Option<ResumedHistory>,
 }
 
 struct ThreadRevertRuntimeSnapshot {
@@ -3450,7 +3450,7 @@ impl ThreadRequestProcessor {
         let (thread_history, resume_source_thread) = self
             .load_resume_initial_history_from_stored_thread(
                 stored_thread,
-                /*prepared_model_context*/ None,
+                /*prepared_history*/ None,
             )
             .await?;
         let response_history = thread_history.clone();
@@ -5623,10 +5623,10 @@ impl ThreadRequestProcessor {
         } = params.clone();
         let include_turns = !exclude_turns;
 
-        let prepared_model_context = retry
+        let prepared_history = retry
             .prepared_config
             .as_mut()
-            .and_then(|prepared| prepared.model_context.take());
+            .and_then(|prepared| prepared.history.take());
         let (thread_history, resume_source_thread) = if let Some(history) = history {
             (
                 self.resume_thread_from_history(history.as_slice()).await?,
@@ -5667,10 +5667,23 @@ impl ThreadRequestProcessor {
                     "thread {id} already has an active writer"
                 )));
             }
+            // Legacy ID and path lookups can differ in preview, name and Git metadata.
+            let stored_thread = if prepared_history.is_some()
+                && stored_thread.history_mode == ThreadHistoryMode::Legacy
+            {
+                self.read_stored_thread_for_resume(
+                    &id.to_string(),
+                    stored_thread.rollout_path.as_ref(),
+                    /*include_history*/ false,
+                )
+                .await?
+            } else {
+                stored_thread
+            };
             let (thread_history, stored_thread) = self
                 .load_resume_initial_history_from_stored_thread(
                     stored_thread,
-                    prepared_model_context,
+                    prepared_history,
                 )
                 .await?;
             permit.check_id(stored_thread.thread_id)?;
@@ -5933,12 +5946,11 @@ impl ThreadRequestProcessor {
                 retry.prepared_config = Some(PreparedResumeConfig {
                     state: config_state,
                     config,
-                    model_context: if paginated_resume
-                        && let InitialHistory::Resumed(history) = thread_history
-                    {
-                        Some(history)
-                    } else {
-                        None
+                    history: match thread_history {
+                        InitialHistory::Resumed(history) if history.history_revision.is_some() => {
+                            Some(history)
+                        }
+                        _ => None,
                     },
                 });
                 // Recheck the thread and history after a possible archive, delete, or aliased resume.
@@ -6668,27 +6680,27 @@ impl ThreadRequestProcessor {
     async fn load_resume_initial_history_from_stored_thread(
         &self,
         stored_thread: StoredThread,
-        prepared_model_context: Option<ResumedHistory>,
+        prepared_history: Option<ResumedHistory>,
     ) -> Result<(InitialHistory, StoredThread), JSONRPCErrorError> {
+        if let Some(context) = prepared_history
+            && context.conversation_id == stored_thread.thread_id
+            && context.rollout_path == stored_thread.rollout_path
+            && let Some(revision) = context.history_revision.as_ref()
+            && self
+                .thread_store
+                .is_model_context_current(
+                    StoreLoadThreadHistoryParams {
+                        thread_id: stored_thread.thread_id,
+                        include_archived: true,
+                    },
+                    revision.clone(),
+                )
+                .await
+                .unwrap_or(false)
+        {
+            return Ok((InitialHistory::Resumed(context), stored_thread));
+        }
         if matches!(stored_thread.history_mode, ThreadHistoryMode::Paginated) {
-            if let Some(context) = prepared_model_context
-                && context.conversation_id == stored_thread.thread_id
-                && context.rollout_path == stored_thread.rollout_path
-                && let Some(revision) = context.history_revision.as_ref()
-                && self
-                    .thread_store
-                    .is_model_context_current(
-                        StoreLoadThreadHistoryParams {
-                            thread_id: stored_thread.thread_id,
-                            include_archived: true,
-                        },
-                        revision.clone(),
-                    )
-                    .await
-                    .unwrap_or(false)
-            {
-                return Ok((InitialHistory::Resumed(context), stored_thread));
-            }
             let model_context = self
                 .thread_store
                 .load_latest_model_context(StoreLoadThreadHistoryParams {
@@ -6706,7 +6718,6 @@ impl ThreadRequestProcessor {
             return Ok((history, stored_thread));
         }
 
-        drop(prepared_model_context);
         let thread_id = stored_thread.thread_id.to_string();
         let rollout_path = stored_thread.rollout_path.clone();
         let mut stored_thread = self

@@ -839,6 +839,7 @@ enum ResumeMutation {
 #[test_case(ResumeMutation::Archive, ThreadHistoryMode::Legacy; "archive")]
 #[test_case(ResumeMutation::Delete, ThreadHistoryMode::Legacy; "delete")]
 #[test_case(ResumeMutation::DuplicateResume, ThreadHistoryMode::Legacy; "duplicate_resume")]
+#[test_case(ResumeMutation::Unchanged, ThreadHistoryMode::Legacy; "unchanged_legacy_history")]
 #[test_case(ResumeMutation::Unchanged, ThreadHistoryMode::Paginated; "unchanged_paginated_history")]
 #[test_case(ResumeMutation::GitMetadata, ThreadHistoryMode::Paginated; "paginated_git_metadata")]
 #[test_case(ResumeMutation::ProjectDeletion, ThreadHistoryMode::Paginated; "paginated_project_deletion")]
