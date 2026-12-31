@@ -564,7 +564,11 @@ const client = createAgentClient({
     // Recheck the time zone on a poll even when the tab never loses focus.
     stopCalendarTimer();
   },
+  onCatalogStatusChange(before, after) {
+    if (before === catalogThreads || before === statusRows) statusRows = after;
+  },
   onCatalogSnippetChange(id, before, after) {
+    statusRows = undefined;
     if (before !== catalogThreads && before !== snippetRows) return;
     if (before === catalogThreads) changedSnippets.clear();
     snippetRows = after;
@@ -9159,7 +9163,7 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
-let snippetRows;
+let snippetRows, statusRows, flatCatalog;
 const changedSnippets = new Set();
 let firstSidebarTimer;
 function matchesCatalogColor(id) {
@@ -9519,10 +9523,19 @@ function renderCatalog(calendarChanged = false) {
       return;
     }
   }
+  // Status-only edits preserve the order of ungrouped rows.
+  const previousRows = flatCatalog && statusRows === threads && !snippetRows && sameView &&
+    catalogRecentSideChats === state.recentSideChats && !calendarChanged && !previewReadingAnchor &&
+    !pendingCatalogReturn && !rowMenu.focusedTrigger && !document.activeElement?.closest("#session-list") &&
+    !$("catalog").scrollTop ? catalogThreads : null;
+  flatCatalog = false;
+  statusRows = undefined;
   snippetRows = undefined;
   changedSnippets.clear();
-  catalogOperationsFrom = -Infinity;
-  catalogOperationsUntil = Infinity;
+  if (!previousRows) {
+    catalogOperationsFrom = -Infinity;
+    catalogOperationsUntil = Infinity;
+  }
   catalogWakesFrom = -Infinity;
   catalogWakesUntil = Infinity;
   for (const wake of Object.values(state.wakes)) {
@@ -9624,7 +9637,8 @@ function renderCatalog(calendarChanged = false) {
     ? new Set(ringingIds) : null;
   const uncheckedTerminals = terminalIds.length && (filter === "terminals" ? moreToCheck : state.hasMoreThreads)
     ? new Set(terminalIds) : null;
-  for (const thread of threads) {
+  for (let index = 0; index < threads.length; index++) {
+    const thread = threads[index];
     uncheckedDrafts?.delete(thread.id);
     uncheckedTerminals?.delete(thread.id);
     uncheckedRinging?.delete(thread.id);
@@ -9667,6 +9681,7 @@ function renderCatalog(calendarChanged = false) {
     if (ringing) counts.ringing++;
     const sideContext = filter === "working" && group !== "working" && workingChildren > 0 && (!exactId || link?.side);
     if (!catalogShown || (!sideContext && !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing))) continue;
+    if (previousRows?.[index] === thread) continue;
     if (link) {
       if (found && thread.id === link.main &&
           (filter !== "working" || (link.side ? catalogSideWorking(thread.id, link.side) : !sideContext))) {
@@ -9914,6 +9929,17 @@ function renderCatalog(calendarChanged = false) {
     ringingIds.length > 0,
   );
   showCatalogActivity(globalActivity);
+  if (previousRows) {
+    const records = renderedLists.get(list);
+    if (visible.some(({ row }) => !sameRowVersion(records.get(row.key)?.version, row.version))) {
+      catalogOptions = null;
+      return renderCatalog(calendarChanged);
+    }
+    for (const { row } of visible) row.update(records.get(row.key).node);
+    flatCatalog = true;
+    refreshCatalogTimes(false, true);
+    return;
+  }
   if (!catalogShown) {
     client.setCatalogPreviewPriority(null);
     client.setFocusedPreview(null);
@@ -9995,6 +10021,8 @@ function renderCatalog(calendarChanged = false) {
   const entries = catalogEntries(tree, grouping, folds, exactId, preferred);
   ccxBoot.claimCatalog?.(list, entries);
   const structureChanged = reconcile(list, entries, rowsBeforeCatalogSearch);
+  flatCatalog = !query && filter === "all" && !agentStates.size &&
+    visible.length === threads.length && entries.length === threads.length;
   list.toggleAttribute("data-default-page", defaultPage);
   if (!query) rowsBeforeCatalogSearch = undefined;
   ccxBoot.restoreCatalogFocus(state.catalogStatus === "ready");

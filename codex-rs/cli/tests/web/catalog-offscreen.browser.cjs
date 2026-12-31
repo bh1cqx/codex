@@ -233,6 +233,31 @@ async function check(browser, touch) {
     await observed.dispose();
     assert(lookedUp <= 2, `An unrelated repaint looked up ${lookedUp} distinct session rows`);
     await preview.getByRole("button", { name: "Close" }).click();
+    await page.locator("#query").focus();
+    await catalog.evaluate(pane => { pane.scrollTop = 0; });
+    const statusUpdates = await page.evaluateHandle(() => {
+      const visited = new Set(), toggle = Element.prototype.toggleAttribute;
+      Element.prototype.toggleAttribute = function (key, ...args) {
+        if (key === "data-query-result" && this.matches(".session-row")) visited.add(this.dataset.threadId);
+        return toggle.call(this, key, ...args);
+      };
+      return () => { Element.prototype.toggleAttribute = toggle; return [...visited]; };
+    });
+    const setStatus = (id, status) => socket.send(JSON.stringify({
+      method: "thread/status/changed", params: { threadId: id, status },
+    }));
+    const badge = (id, status) => page.locator(`#session-entry-${id} .session-row > .pill[data-status="${status}"]`);
+    setStatus(ids[1], { type: "active", activeFlags: [] });
+    setStatus(ids[2], { type: "notLoaded" });
+    await badge(ids[1], "working").waitFor({ state: "attached" });
+    await badge(ids[2], "saved").waitFor({ state: "attached" });
+    assert.equal(await page.locator('#session-activity [data-scope="working"] .count').textContent(), "1");
+    assert.equal(await page.locator('#filters [data-filter="idle"] .count').textContent(), String(rows.length - 2));
+    for (const id of ids.slice(1, 3)) setStatus(id, { type: "idle" });
+    for (const id of ids.slice(1, 3)) await badge(id, "idle").waitFor({ state: "attached" });
+    const visited = await statusUpdates.evaluate(restore => restore());
+    await statusUpdates.dispose();
+    assert.deepEqual(visited.sort(), ids.slice(1, 3), "Live status edits should update only the changed rows");
     const centerHit = () => {
       const row = document.activeElement;
       const { left, top, width, height } = row.getBoundingClientRect();

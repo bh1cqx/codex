@@ -1674,6 +1674,7 @@ export function createAgentClient({
   onCatalogRefresh,
   onInitialCatalogPages,
   onCatalogSnippetChange,
+  onCatalogStatusChange,
   onDrainProgress,
   beforeDisconnect,
   restartUiBlocker = () => "",
@@ -12758,7 +12759,9 @@ export function createAgentClient({
       }
       if (listing)
         listing.patches.set(id, { ...listing.patches.get(id), ...fields });
+      const previous = state.threads;
       updateRow(id, fields);
+      if (fields.status && previous !== state.threads) onCatalogStatusChange?.(previous, state.threads);
       if (state.mainThread?.id === id)
         state.mainThread = { ...state.mainThread, ...fields };
       if (method === "thread/section/changed") {
