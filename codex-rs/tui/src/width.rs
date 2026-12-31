@@ -67,10 +67,15 @@ impl AmbiguousWidth {
 
 /// Returns the display width Ratatui uses for terminal text without its `u16` limit.
 pub(crate) fn display_width(text: &str) -> usize {
-    if text.is_ascii() && !text.contains("\r\n") {
+    if text.len() <= 1 || (text.is_ascii() && !text.as_bytes().contains(&b'\r')) {
         return text.len();
     }
-    UnicodeWidthStr::width(text)
+    let width = UnicodeWidthStr::width(text);
+    // Both halfwidth sound marks start with 0xEF in UTF-8.
+    if !text.as_bytes().contains(&0xef) {
+        return width;
+    }
+    width
         + text
             .chars()
             .filter(|ch| matches!(ch, '\u{FF9E}' | '\u{FF9F}'))

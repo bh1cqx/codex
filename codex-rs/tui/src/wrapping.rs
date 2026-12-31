@@ -53,7 +53,7 @@ struct ProjectedText<'a> {
 /// indivisible and preserve leading whitespace as a wrapping opportunity.
 fn project_complex_graphemes(text: &str, mode: AmbiguousWidth) -> Option<ProjectedText<'_>> {
     // CRLF is the only multi-codepoint ASCII grapheme.
-    if text.is_ascii() && !text.contains("\r\n") {
+    if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
         return None;
     }
     let needs_projection = |g: &str| {
