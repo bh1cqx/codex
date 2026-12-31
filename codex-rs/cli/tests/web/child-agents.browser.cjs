@@ -96,6 +96,7 @@ function setup() {
     peers = new Set();
   return {
     calls,
+    peers,
     emit(item) {
       for (const peer of peers)
         peer.send(
@@ -208,10 +209,21 @@ async function verify(browser, fixed) {
     assert.equal(await rows.count(), expected);
     assert.match(await rows.first().locator("a").evaluate(el => getComputedStyle(el).fontFamily), /Georgia/);
     assert.match(await status(alpha).evaluate(el => getComputedStyle(el).fontFamily), /Verdana/);
+    assert.equal(await status(alpha).getAttribute("data-status"), "working");
+    const surface = chip => chip.evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(await surface(status(alpha)), "rgba(0, 0, 0, 0)");
     assert.equal(await status(alpha).textContent(), "Running");
     assert.equal(await status(beta).textContent(), "Unknown");
     assert.equal(await status(gamma).textContent(), "Interrupted");
-    if (!fixed) assert.equal(await status(saved).textContent(), "Saved");
+    if (!fixed) {
+      assert.equal(await status(saved).textContent(), "Saved");
+      assert.equal(await surface(status(saved)), "rgba(0, 0, 0, 0)");
+      for (const peer of rpc.peers) peer.send(JSON.stringify({
+        method: "thread/status/changed", params: { threadId: saved, status: { type: "idle" } },
+      }));
+      await status(saved).filter({ hasText: /^Idle$/ }).waitFor();
+      assert.equal(await status(saved).evaluate(el => getComputedStyle(el).outlineStyle), "solid");
+    }
     const untouched = rows.locator(`xpath=self::*[@data-child-id="${beta}"]`);
     await untouched.evaluate(row => {
       const first = Object.getOwnPropertyDescriptor(Element.prototype, "firstElementChild").get;

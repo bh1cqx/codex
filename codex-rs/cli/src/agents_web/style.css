@@ -3616,16 +3616,16 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   flex: none;
   font-size: var(--other-font-size, 12px);
 }
-.child-status[data-status="Completed"] {
+.child-status[data-status="completed"] {
   color: var(--success);
 }
-.child-status[data-status="Failed"] {
+.child-status[data-status="failed"] {
   color: var(--error);
 }
-.child-status[data-status="Running"] {
-  color: var(--working);
+.child-status.pill {
+  padding: 1px 6px;
 }
-.child-status[data-status="Interrupted"] {
+.child-status[data-status="interrupted"] {
   color: var(--attention);
 }
 @media (pointer: coarse) {

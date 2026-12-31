@@ -14563,7 +14563,8 @@ function updateChildAgentRow(row, label, status) {
   const badge = row.lastElementChild;
   if (badge.textContent !== status) {
     badge.textContent = status;
-    badge.dataset.status = status;
+    badge.dataset.status = status === "Running" ? "working" : status.toLowerCase();
+    badge.classList.toggle("pill", status === "Running" || status === "Idle");
   }
 }
 
