@@ -239,10 +239,10 @@ const ccxBoot = (() => {
       if (method !== "thread/status/changed" || id !== undefined ||
           typeof params?.threadId !== "string" || !sessionIdPattern.test(params.threadId) || !knownStatus(params.status)) return false;
       if (!replayed) {
-        if (pending) (openingStatuses ??= new Map()).set(params.threadId, params.status);
+        if (pending || catalogPeer) (openingStatuses ??= new Map()).set(params.threadId, params.status);
         const entry = openingCatalogRows?.get(params.threadId);
         if (entry) paintOpeningStatus(entry, params.status);
-        if (pending && openingQuery) queueCatalogRefresh();
+        if (refreshCatalog) queueCatalogRefresh();
       }
       return true;
     },
@@ -342,7 +342,7 @@ const ccxBoot = (() => {
     function update() {
       if (!sameVisit() || (pending ?? catalogPeer)?.readyState !== WebSocket.OPEN) return discard();
       if (document.hidden) hide();
-      else if (pending) show();
+      else if (pending || catalogPeer) show();
     }
     if (document.readyState === "loading" && !document.getElementById(readyId)) {
       const observer = new MutationObserver(() => {
@@ -393,7 +393,7 @@ const ccxBoot = (() => {
     if (catalogFrame) return;
     catalogFrame = requestAnimationFrame(() => {
       catalogFrame = 0;
-      if (catalog && !direct) refreshCatalog?.();
+      if ((catalog || catalogPeer) && !direct) refreshCatalog?.();
     });
   }
   let pendingCatalogPages, boundedCatalog = false;
@@ -536,6 +536,38 @@ const ccxBoot = (() => {
     list.addEventListener("pointerout", catalogTitlePointer);
   }
   let openingCatalogRows, openingStatuses, catalogPeer, recheckCatalog = false;
+  const emptyOpeningCounts = { all: 0, working: 0, attention: 0, idle: 0, saved: 0 };
+  let openingFilter = "all", openingFilterBar, adoptedFilter;
+  function updateOpeningActivity(counts) {
+    for (const button of document.querySelectorAll("#session-activity [data-scope]")) {
+      if (counts) {
+        const count = button.querySelector(".count"), value = String(counts[button.dataset.scope] ?? 0);
+        if (count.textContent !== value) count.textContent = value;
+      }
+      button.disabled = Boolean(openingFilterBar && !adoptedFilter);
+    }
+  }
+  function clearOpeningCounts(reset = true) {
+    if (!openingFilterBar) return;
+    if (reset) {
+      updateOpeningFilters(emptyOpeningCounts, "all");
+    }
+    openingFilterBar.removeAttribute("aria-describedby");
+    delete openingFilterBar.dataset.openingCounts;
+    openingFilterBar = undefined;
+    updateOpeningActivity();
+  }
+  function updateOpeningFilters(counts, active) {
+    for (const button of openingFilterBar.querySelectorAll("button[data-filter]")) {
+      const key = button.dataset.filter;
+      if (!Object.hasOwn(counts, key)) continue;
+      const count = button.querySelector(".count"), value = String(counts[key]);
+      if (count.textContent !== value) count.textContent = value;
+      const pressed = String(key === active);
+      if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+    }
+    updateOpeningActivity(counts);
+  }
   function clearCatalog() {
     if (catalogPeer) hideCatalog();
     else openingCatalogRows?.clear();
@@ -548,9 +580,11 @@ const ccxBoot = (() => {
   function hideCatalog(restoreFocus = false) {
     if (catalogPeer) {
       catalogPeer = undefined;
+      releaseOpeningPages();
       clearPreview();
     }
     if (!restoreFocus) openingCatalogRows = undefined;
+    clearOpeningCounts();
     const list = document.getElementById("session-list");
     if (!list?.hasAttribute("data-boot-rows")) return;
     const focused = list.contains(document.activeElement);
@@ -651,6 +685,7 @@ const ccxBoot = (() => {
       } else if (type !== "navigate" || (activation?.navigationType === "replace" &&
                  sessionStorage.getItem("codex-web-catalog-view"))) return;
     } catch { if (type === "reload") return; }
+    const pinnedSection = catalog[1].params.sectionId;
     const refresh = watchOpening("session-list", () => {
       const list = document.getElementById("session-list");
       if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
@@ -661,6 +696,7 @@ const ccxBoot = (() => {
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
+      const counts = { ...emptyOpeningCounts };
       for (const [page, group] of [[pinnedRows, pins], [recentRows, recent]]) {
         for (const row of page ?? []) {
           if (seen.size === 25) break;
@@ -668,11 +704,15 @@ const ccxBoot = (() => {
               seen.has(row.id) || row.ephemeral || row.archived || row.attachedToThreadId ||
               row.threadSource === "tui_side_chat" || row.parentThreadId || row.source?.subAgent) continue;
           // A recent row identifies a pin but does not give its section position.
-          if (group === recent && !pinOrderComplete && row.section?.id === catalog[1].params.sectionId) continue;
+          if (group === recent && !pinOrderComplete && row.section?.id === pinnedSection) continue;
           seen.add(row.id);
+          const status = openingStatuses?.get(row.id) ?? row.status;
+          const [key, label] = reportedStatus(knownStatus(status) ? status : null, false, catalogNeedsInput(row));
+          const bucket = ["approval", "input", "error"].includes(key) ? "attention" : key;
+          counts.all++;
+          if (Object.hasOwn(counts, bucket)) counts[bucket]++;
+          if (openingFilter !== "all" && openingFilter !== bucket) continue;
           if (match) {
-            const status = openingStatuses?.get(row.id) ?? row.status;
-            const [, label] = reportedStatus(knownStatus(status) ? status : null, false, catalogNeedsInput(row));
             const preview = typeof row.preview === "string" ? promptPreviewLabel(row.preview) : "";
             const title = row.name || preview || row.agentNickname || "Untitled session";
             if (![title, row.cwd, row.id, label, preview, row.model, row.modelProvider, row.gitInfo?.branch]
@@ -681,7 +721,13 @@ const ccxBoot = (() => {
           group.push(row);
         }
       }
-      if (!seen.size) return hideCatalog();
+      if (!seen.size && (!pinnedRows || !recentRows)) return hideCatalog();
+      if (!openingFilterBar) {
+        openingFilterBar = document.getElementById("filters");
+        openingFilterBar.dataset.openingCounts = "";
+        openingFilterBar.setAttribute("aria-describedby", "opening-filter-scope");
+      }
+      updateOpeningFilters(counts, openingFilter);
       openingCatalogRows = new Map();
       let next = list.firstElementChild;
       const batch = !next && document.createDocumentFragment();
@@ -735,7 +781,8 @@ const ccxBoot = (() => {
       }
       const empty = document.getElementById("list-empty");
       empty.hidden = pins.length + recent.length > 0;
-      if (!empty.hidden) empty.textContent = "No matches yet. Loading sessions…";
+      if (!empty.hidden) empty.textContent = query || openingFilter !== "all"
+        ? "No matches yet. Loading sessions…" : "Loading sessions…";
       if (focused && focused !== document.activeElement)
         (focused.isConnected ? focused : document.getElementById("catalog-title")).focus({ preventScroll: true });
     }, hideCatalog);
@@ -764,7 +811,17 @@ const ccxBoot = (() => {
     }
     document.addEventListener("click", event => {
       if (pending && event.target.closest?.("#clear-search")) clearSearch(document.getElementById("query"));
-    }, options);
+      const button = event.target.closest?.("#filters[data-opening-counts] button[data-filter]");
+      if ((pending || catalogPeer) && button && Object.hasOwn(emptyOpeningCounts, button.dataset.filter)) {
+        if (document.hidden || !sameVisit() || (pending ?? catalogPeer).readyState !== WebSocket.OPEN) return discard();
+        // Until the full list owns these rows, its filter handler cannot choose their scope.
+        event.stopPropagation();
+        openingFilter = button.dataset.filter;
+        adoptedFilter?.(openingFilter);
+        clearRowPress();
+        refresh();
+      }
+    }, { ...options, capture: true });
     document.addEventListener("keydown", event => {
       const key = event.key;
       if (!pending || !["Enter", "ArrowDown", "ArrowUp", "Escape"].includes(key) || event.defaultPrevented ||
@@ -864,6 +921,7 @@ const ccxBoot = (() => {
         recheckCatalog = true;
       } else if (handshake.catalogNotice(msg)) {
         clearRowPress();
+        if (typeof msg.method !== "string" || msg.method.startsWith("account/")) openingFilter = "all";
         hideCatalog();
         if (!direct) clearPreview();
         catalog = null;
@@ -978,8 +1036,9 @@ const ccxBoot = (() => {
     startupVisit?.abort();
     openingRow = undefined;
     if (!catalogPeer) hideCatalog(true);
-    openingStatuses = recentRows = pinnedRows = pendingCatalogPages = undefined;
-    pinOrderComplete = boundedCatalog = false;
+    if (!catalogPeer) releaseOpeningPages();
+    pendingCatalogPages = undefined;
+    boundedCatalog = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
         try { if (invalidatesOpening(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
@@ -994,8 +1053,13 @@ const ccxBoot = (() => {
     opening = catalog = resume = locating = turnCursor = sideLink = undefined;
     canResume = false;
   }
+  function releaseOpeningPages() {
+    openingStatuses = recentRows = pinnedRows = undefined;
+    pinOrderComplete = false;
+  }
   function discard({ keepRetryFocus = false } = {}) {
     const peer = pending;
+    openingFilter = "all";
     hideCatalog();
     if (!keepRetryFocus) catalogFocus = null;
     clearRowPress();
@@ -1026,9 +1090,16 @@ const ccxBoot = (() => {
     applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
     get openingQuery() { return openingQuery; },
+    get openingFilter() { return openingFilter; },
+    onOpeningFilter(change) {
+      adoptedFilter = change;
+      updateOpeningActivity();
+    },
     claimCatalog(list, entries) {
       if (!catalogPeer) return;
       catalogPeer = undefined;
+      clearOpeningCounts(false);
+      releaseOpeningPages();
       clearPreview();
       const keys = new Set(entries.map(entry => entry.key));
       for (const node of Array.from(list.children)) {

@@ -22,6 +22,8 @@ async function verifyOpeningStatuses(browser) {
   const notify = (threadId, status) => peer.send(JSON.stringify({ method: "thread/status/changed", params: { threadId, status } }));
   const row = id => page.locator('.session-row[data-thread-id="' + id + '"]');
   const badge = id => row(id).locator(".pill");
+  const filter = key => page.locator(`#filters [data-filter="${key}"]`);
+  const count = (key, value) => expect(filter(key).locator(".count")).toHaveText(String(value));
   async function shows(id, key, label) {
     await expect(badge(id)).toHaveAttribute("data-status", key);
     await expect(badge(id)).toBeVisible();
@@ -49,10 +51,29 @@ async function verifyOpeningStatuses(browser) {
     await expect(badge(unknown.id)).toHaveAttribute("data-status", "unknown");
     await expect(badge(unknown.id)).toBeHidden();
     await expect(row(pin.id)).toHaveCount(0);
+    await count("all", 4);
+    await count("working", 1);
+    await count("attention", 1);
+    await count("idle", 0);
+    await count("saved", 1);
+    const activity = page.locator('#session-activity [data-scope="working"]');
+    await expect(activity.locator(".count")).toHaveText("1");
+    await expect(activity).toBeDisabled();
+    await filter("working").click();
+    await expect(filter("working")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#session-list .session-row")).toHaveCount(1);
     notify(active.id, { type: "idle" });
+    await expect(page.locator("#session-list .session-row")).toHaveCount(0);
+    await count("working", 0);
+    await count("idle", 1);
+    await filter("idle").click();
     await shows(active.id, "idle", "Idle");
     notify(pin.id, { type: "active", activeFlags: ["waitingOnApproval", "waitingOnUserInput"] });
     releasePins();
+    await count("all", 5);
+    await count("attention", 2);
+    await expect(row(pin.id)).toHaveCount(0);
+    await filter("all").click();
     await shows(pin.id, "approval", "Approval");
     await expect(row(pin.id)).toHaveAttribute("data-attention", "approval");
     await shows(active.id, "idle", "Idle");
@@ -102,9 +123,17 @@ async function verifyOpeningStatuses(browser) {
     notify(active.id, { type: "idle" });
     await shows(active.id, "idle", "Idle");
 
+    await filter("attention").click();
+    await expect(early).toHaveCount(2);
     releaseApp();
     await expect.poll(() => Boolean(freshRecent && freshPins)).toBe(true);
+    await expect(activity).toBeEnabled();
     await expect(page.locator("#session-list")).toHaveAttribute("data-boot-rows", "");
+    await filter("saved").click();
+    await expect(filter("saved")).toHaveAttribute("aria-pressed", "true");
+    await expect(early).toHaveCount(1);
+    await shows(saved.id, "saved", "Saved");
+    await filter("all").click();
     notify(active.id, { type: "notLoaded" });
     await shows(active.id, "saved", "Saved");
     const retained = await badge(active.id).elementHandle();

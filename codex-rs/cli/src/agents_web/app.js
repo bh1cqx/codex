@@ -7995,6 +7995,11 @@ function restoreCatalogView() {
   }
 }
 restoreCatalogView();
+if (ccxBoot.openingFilter && ccxBoot.openingFilter !== "all") filter = ccxBoot.openingFilter;
+ccxBoot.onOpeningFilter?.(value => {
+  filter = value;
+  schedule();
+});
 // A reload can start before the browser delivers the last scroll event.
 $("catalog").addEventListener(
   "scroll",
@@ -9414,12 +9419,13 @@ function renderCatalog(calendarChanged = false) {
     catalogRowMatches = catalogMatch && new WeakMap();
   }
   const grouping = catalogGrouping;
-  if ((query && query !== ccxBoot.openingQuery) || grouping !== "recent" || filter !== "all" ||
+  if ((query && query !== ccxBoot.openingQuery) || grouping !== "recent" ||
+      (filter !== "all" && filter !== ccxBoot.openingFilter) ||
       catalogColor || catalogDirectory || state.selectedId) {
     clearOpeningCatalog();
   }
   if (ccxBoot.handshake?.showingCatalog && state.catalogStatus === "loading") {
-    if (!threads.length && query) return;
+    if (!threads.length && (query || filter !== "all")) return;
     for (const id of ccxBoot.openingCatalogRows.keys()) if (!client.catalogRow(id)) return;
   }
   const defaultPage = grouping === "recent" && filter === "all" &&

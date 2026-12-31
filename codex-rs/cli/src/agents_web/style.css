@@ -966,6 +966,13 @@ h1 {
   background: var(--filter-fill, var(--selected));
   box-shadow: inset 0 0 0 1px currentColor;
 }
+#filters[data-opening-counts] {
+  flex-wrap: wrap;
+}
+#filters[data-opening-counts] :is([data-filter="unread"], [data-filter="failed"], [data-filter="drafts"],
+    [data-filter="terminals"], [data-filter="ringing"], #more-filters) {
+  display: none;
+}
 .filters [data-filter="working"] {
   --filter-ink: var(--working);
   --filter-fill: var(--working-bg);
