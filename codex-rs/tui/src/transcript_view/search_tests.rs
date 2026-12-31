@@ -810,11 +810,27 @@ fn literal_search_preserves_unicode_source_offsets() {
 }
 
 #[test]
+fn directional_hits_keep_source_bytes_across_lowercase_expansions() {
+    for (text, query, first, last) in [
+        ("AaA", "aa", 0..2, 1..3),
+        ("aİbİ", "i", 1..3, 4..6),
+        ("aİbİ", "\u{307}", 1..3, 4..6),
+        ("İb", "\u{307}b", 0..3, 0..3),
+        ("K İ K", "k", 0..3, 7..8),
+        ("ΟΣ", "σ", 2..4, 2..4),
+        ("x界e\u{301}y", "界e\u{301}", 1..7, 1..7),
+    ] {
+        assert_eq!(find_literal(text, query, Direction::Newer), Some(first));
+        assert_eq!(find_literal(text, query, Direction::Older), Some(last));
+    }
+}
+
+#[test]
 fn scanning_yields_and_finds_a_match_crossing_a_chunk_boundary() {
     let text = format!(
         "{}nEeDlE{}",
         "a".repeat(SCAN_BYTES - 2),
-        "z".repeat(SCAN_BYTES * 2)
+        "z".repeat(SCAN_BYTES * (WINDOWS_PER_FRAME + 1))
     );
     let cells = vec![cell(text)];
     let mut view = TranscriptView {
@@ -863,7 +879,10 @@ fn short_history_entries_share_a_frame_without_starving_input() {
 
 #[test]
 fn replacing_scanned_content_restarts_search_while_reading_another_entry() {
-    let retired = format!("retired needle{}", "z".repeat(SCAN_BYTES * 2));
+    let retired = format!(
+        "retired needle{}",
+        "z".repeat(SCAN_BYTES * (WINDOWS_PER_FRAME + 1))
+    );
     let mut cells = vec![cell("reader stays here"), cell(retired)];
     let mut view = TranscriptView {
         area: Rect::new(
@@ -1888,7 +1907,7 @@ fn live_scanning_restarts_when_its_source_changes() {
         ..TranscriptView::default()
     };
     view.begin_search();
-    let retired = format!("needle{}", "z".repeat(SCAN_BYTES * 2));
+    let retired = format!("needle{}", "z".repeat(SCAN_BYTES * (WINDOWS_PER_FRAME + 1)));
     view.sync_live_tail(
         /*width*/ 80,
         /*key*/ None,

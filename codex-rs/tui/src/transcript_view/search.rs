@@ -11,6 +11,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use std::ops::Range;
+use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::select_mode::SelectSearchOrigin;
@@ -23,7 +24,7 @@ mod presentation;
 
 const QUERY_BYTES: usize = 4096;
 const SCAN_BYTES: usize = 16 * 1024;
-const ENTRIES_PER_FRAME: usize = 8;
+const WINDOWS_PER_FRAME: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Direction {
@@ -633,8 +634,8 @@ impl TranscriptView {
         {
             self.search.progress = Progress::Exhausted;
         }
-        let mut scanned_bytes = 0;
-        for _ in 0..ENTRIES_PER_FRAME {
+        let started = Instant::now();
+        for _ in 0..WINDOWS_PER_FRAME {
             let Progress::Scanning(mut cursor) = self.search.progress else {
                 return false;
             };
@@ -658,12 +659,10 @@ impl TranscriptView {
                 self.install_search_match(current_cells, anchor, window.start + range.end, layout);
                 return false;
             }
-            scanned_bytes += window.len();
             self.advance_search_cursor(cells, cursor, window, text.len());
-            // Batch short entries without letting a frame scan an unbounded transcript.
-            // The last window can overshoot the budget; its size and query overlap are bounded.
-            if scanned_bytes >= SCAN_BYTES {
-                return matches!(self.search.progress, Progress::Scanning(_));
+            // Leave most of the frame for painting and input, even when a layout is expensive.
+            if started.elapsed() >= crate::tui::TARGET_FRAME_INTERVAL / 4 {
+                break;
             }
         }
         matches!(self.search.progress, Progress::Scanning(_))
@@ -1044,21 +1043,33 @@ fn scan_window(text: &str, cursor: Cursor, query_len: usize) -> Range<usize> {
 }
 
 fn find_literal(text: &str, query: &str, direction: Direction) -> Option<Range<usize>> {
-    let mut folded = String::new();
-    let mut spans = Vec::new();
-    for (start, character) in text.char_indices() {
-        for lowercase in character.to_lowercase() {
-            folded.push(lowercase);
-            spans.push((folded.len(), start..start + character.len_utf8()));
-        }
-    }
+    let ascii = text.is_ascii();
+    let folded = if ascii {
+        text.to_ascii_lowercase()
+    } else {
+        text.chars().flat_map(char::to_lowercase).collect()
+    };
     let start = match direction {
         Direction::Older => folded.rfind(query),
         Direction::Newer => folded.find(query),
     }?;
-    let first = spans.partition_point(|(end, _)| *end <= start);
-    let last = spans.partition_point(|(end, _)| *end < start + query.len());
-    Some(spans.get(first)?.1.start..spans.get(last)?.1.end)
+    let end = start + query.len();
+    if ascii {
+        return Some(start..end);
+    }
+    // A hit can start or end inside one source character's lowercase expansion.
+    let mut folded_offset = 0;
+    let mut source_start = 0;
+    for (offset, character) in text.char_indices() {
+        if folded_offset <= start {
+            source_start = offset;
+        }
+        folded_offset += character.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if folded_offset >= end {
+            return Some(source_start..offset + character.len_utf8());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
