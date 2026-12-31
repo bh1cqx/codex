@@ -6989,6 +6989,45 @@ test("uploads prompt files on the selected thread and delivers their paths", asy
   assert.equal(deliveries.length, 3);
 });
 
+test("overlaps two file uploads, preserves order and stops a failed batch before retry", async t => {
+  const uploads = [], turns = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "web/promptAttachment/upload") uploads.push(q);
+    else if (q.method === "turn/start") { turns.push(q); p.respond(q, {}); }
+    else if (q.method === "thread/resume") p.respond(q, {thread: row("one"), initialTurnsPage: page([])});
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const file = name => ({type: "file", name, url: "data:application/octet-stream;base64,AP8="});
+  const image = {type: "image", url: "data:image/png;base64,AA=="};
+  const parts = [file("one.docx"), image, file("two.bin"), file("three")];
+  const accept = q => peer.respond(q, {path: "/uploads/" + q.params.name});
+  const sending = client.send("", parts);
+  await until(() => uploads.length >= 2);
+  assert.equal(uploads.length, 2);
+  peer.receive({id: uploads[1].id, error: {code: -32000, message: "Upload unavailable"}});
+  await setImmediate();
+  accept(uploads[0]);
+  await assert.rejects(sending, /Upload unavailable/);
+  assert.equal(uploads.length, 2);
+  assert.equal(turns.length, 0);
+
+  const retry = client.send("", parts);
+  await until(() => uploads.length >= 4);
+  assert.equal(uploads.length, 4);
+  accept(uploads[3]);
+  await until(() => uploads.length === 5);
+  accept(uploads[4]);
+  assert.equal(turns.length, 0);
+  accept(uploads[2]);
+  await retry;
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].params.input, parts.map(part => part === image ? image : {
+    type: "text", text: "Attached file " + JSON.stringify("/uploads/" + part.name), text_elements: [],
+  }));
+});
+
 test("preserves recovered native attachments and skill identities on send, steer and requeue", async (t) => {
   const restored = { type: "skill", name: "inspect", path: "/two/SKILL.md" };
   const parts = [

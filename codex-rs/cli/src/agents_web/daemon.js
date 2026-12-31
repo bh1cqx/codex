@@ -13836,18 +13836,34 @@ export function createAgentClient({
       ) throw new Error("The session changed before delivery. Check the current turn and send again.");
     }
     checkDelivery();
-    for (const [i, part] of parts.entries()) {
-      if (part?.type !== "file") continue;
-      const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
+    if (parts.some(part => part?.type === "file")) {
+      const entries = parts.entries();
+      let uploadError;
+      async function uploadNext() {
+        try {
+          for (const [i, part] of entries) {
+            if (uploadError) return;
+            if (part?.type !== "file") continue;
+            const url = part.blob instanceof Blob ? await fileDataUrl(part.blob) : part.url;
+            if (uploadError) return;
+            checkDelivery();
+            if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
+            const { path } = await request(promptUploadMethod, {
+              threadId, name: part.name, dataBase64: url.slice(PROMPT_FILE_URL.length),
+            });
+            checkDelivery();
+            if (typeof path !== "string" || !absoluteHostPath.test(path))
+              throw new Error(`CCX did not return a file path for “${part.name}”.`);
+            parts[i] = { type: "text", text: attachedFilePrefix + JSON.stringify(path), text_elements: [] };
+          }
+        } catch (error) {
+          uploadError ??= error;
+        }
+      }
+      // Two workers bound the number of large encoded file bodies held during a send.
+      await Promise.all([uploadNext(), uploadNext()]);
+      if (uploadError) throw uploadError;
       checkDelivery();
-      if (!url?.startsWith(PROMPT_FILE_URL)) throw new Error(`Reattach “${part.name}” before sending.`);
-      const { path } = await request(promptUploadMethod, {
-        threadId, name: part.name, dataBase64: url.slice(PROMPT_FILE_URL.length),
-      });
-      checkDelivery();
-      if (typeof path !== "string" || !absoluteHostPath.test(path))
-        throw new Error(`CCX did not return a file path for “${part.name}”.`);
-      parts[i] = { type: "text", text: attachedFilePrefix + JSON.stringify(path), text_elements: [] };
     }
     const params = {
       threadId,
