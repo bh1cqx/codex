@@ -256,6 +256,13 @@ impl ThreadView {
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
+            AppEvent::PromptFileReady {
+                thread_id,
+                cancel,
+                reference,
+            } => self
+                .chat_widget
+                .finish_prompt_file(thread_id, cancel, reference),
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {
@@ -397,7 +404,6 @@ impl ThreadView {
             | AppEvent::PersistServiceTierSelection { .. }
             | AppEvent::ExportTranscript { .. }
             | AppEvent::StagePromptFile { .. }
-            | AppEvent::PromptFileReady { .. }
             | AppEvent::OpenTranscriptExportFilePrompt { .. }
             | AppEvent::OpenReviewBranchPicker(_)
             | AppEvent::OpenReviewCommitPicker(_)
