@@ -1202,6 +1202,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         .await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            included_thread_ids: None,
             model_providers: None,
             updated_since: None,
             updated_before: None,
@@ -1267,6 +1268,7 @@ async fn thread_search_returns_content_matches() -> Result<()> {
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            included_thread_ids: None,
             model_providers: None,
             updated_since: None,
             updated_before: None,
@@ -1344,6 +1346,7 @@ async fn thread_search_acknowledges_scoped_content_pages() -> Result<()> {
     }
     let mut mcp = init_mcp(home.path()).await?;
     let mut params = codex_app_server_protocol::ThreadSearchParams {
+        included_thread_ids: None,
         model_providers: None,
         updated_since: None,
         updated_before: None,
@@ -1402,6 +1405,7 @@ async fn thread_search_matches_json_escaped_content() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            included_thread_ids: None,
             model_providers: None,
             updated_since: None,
             updated_before: None,
@@ -1705,6 +1709,7 @@ async fn thread_search_filters_by_source_kind() -> Result<()> {
     let mut mcp = init_mcp(codex_home.path()).await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            included_thread_ids: None,
             model_providers: None,
             updated_since: None,
             updated_before: None,
@@ -2554,6 +2559,7 @@ async fn thread_list_reports_loaded_subagent_direct_input_capability() -> Result
 
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
+            included_thread_ids: None,
             model_providers: None,
             updated_since: None,
             updated_before: None,

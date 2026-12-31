@@ -137,7 +137,11 @@ async fn run_search(
         SortDirection::Asc => codex_rollout::SortDirection::Asc,
         SortDirection::Desc => codex_rollout::SortDirection::Desc,
     };
-    if params.cwd_filters.as_ref().is_some_and(Vec::is_empty)
+    if params
+        .included_thread_ids
+        .as_ref()
+        .is_some_and(Vec::is_empty)
+        || params.cwd_filters.as_ref().is_some_and(Vec::is_empty)
         || matches!(output, SearchOutput::SavedCount { maximum: 0, .. })
     {
         return Ok(());
@@ -168,6 +172,7 @@ async fn run_search(
             .model_providers
             .as_ref()
             .is_some_and(|ids| !ids.is_empty())
+            || params.included_thread_ids.is_some()
             || params.cwd_filters.is_some()
             || params.git_branch.is_some()
             || !params.update_window.is_unbounded()
@@ -275,7 +280,11 @@ async fn small_scoped_rollouts(
         params.model_providers.as_deref(),
         params.update_window,
         params.creation_window,
-        FILE_LIMIT,
+        params.included_thread_ids.as_deref(),
+        params
+            .included_thread_ids
+            .as_ref()
+            .map_or(FILE_LIMIT, Vec::len),
     )
     .await
     .ok()
@@ -397,7 +406,7 @@ async fn finish_search(
                     git_branch: params.git_branch.as_deref(),
                     update_window: params.update_window,
                     creation_window: params.creation_window,
-                    included_thread_ids: None,
+                    included_thread_ids: params.included_thread_ids.as_deref(),
                     archived_only: params.archived,
                     allowed_sources: &allowed_sources,
                     model_providers: params.model_providers.as_deref(),
@@ -535,7 +544,12 @@ async fn eligible_search_item(
     ids: &[codex_protocol::ThreadId],
     originals: &OnceCell<HashMap<codex_protocol::ThreadId, PathBuf>>,
 ) -> bool {
-    if !matches_source(params, item) {
+    if !matches_source(params, item)
+        || params
+            .included_thread_ids
+            .as_ref()
+            .is_some_and(|ids| item.thread_id.is_none_or(|id| !ids.contains(&id)))
+    {
         return false;
     }
     if let Some(providers) = &params.model_providers

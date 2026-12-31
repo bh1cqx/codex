@@ -714,13 +714,7 @@ async fn read_session_pages(
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
     let mut source = SourcePages::new(kinds, scope, table, /*try_title_matches*/ true);
-    if scope.activity.is_some()
-        && matches!(
-            query,
-            SavedSessionQuery::Titles(_) | SavedSessionQuery::TitlesIgnoringCase(_)
-        )
-        && same_history_build(server)
-    {
+    if scope.activity.is_some() && same_history_build(server) {
         // The catalog accepts up to 100 included IDs. Larger live sets use the ordinary sorted pages.
         let loaded = server
             .thread_loaded_list(codex_app_server_protocol::ThreadLoadedListParams {
@@ -1023,6 +1017,7 @@ fn search_params(
     limit: Option<u32>,
 ) -> ThreadSearchParams {
     ThreadSearchParams {
+        included_thread_ids: None,
         include_attached_threads: false,
         current_account_only: scope.current_account_only,
         cursor,
@@ -1206,7 +1201,7 @@ impl SourcePages {
                     (page.next_cursor, page.model_provider_filter_applied)
                 }
                 SavedSessionQuery::Content(term) | SavedSessionQuery::ContentByRole(term, _) => {
-                    let params = search_params(
+                    let mut params = search_params(
                         &request_scope,
                         &self.kinds,
                         term,
@@ -1214,6 +1209,7 @@ impl SourcePages {
                         self.cursor.clone(),
                         Some(limit),
                     );
+                    params.included_thread_ids.clone_from(&self.loaded_ids);
                     let page = match search_page(server, params, &mut self.table).await {
                         Err(error) if query.role().is_some() && rejects_field(&error, "role") => {
                             return Err(error).wrap_err(SEARCH_ROLE_UNSUPPORTED);

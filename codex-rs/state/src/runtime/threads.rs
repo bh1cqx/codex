@@ -387,6 +387,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
             None,
             Default::default(),
             Default::default(),
+            None,
             limit,
         )
         .await
@@ -401,9 +402,11 @@ ON CONFLICT(child_thread_id) DO NOTHING
         model_providers: Option<&[String]>,
         window: crate::ThreadUpdateWindow,
         creation_window: crate::ThreadTimeWindow,
+        included_thread_ids: Option<&[ThreadId]>,
         limit: usize,
     ) -> anyhow::Result<Option<Vec<PathBuf>>> {
-        if cwds.is_none()
+        if included_thread_ids.is_none()
+            && cwds.is_none()
             && git_branch.is_none()
             && model_providers.is_none_or(<[String]>::is_empty)
             && window.is_unbounded()
@@ -414,6 +417,12 @@ ON CONFLICT(child_thread_id) DO NOTHING
         let mut query =
             QueryBuilder::<Sqlite>::new("SELECT rollout_path FROM threads WHERE archived = ");
         query.push_bind(archived);
+        if let Some(ids) = included_thread_ids {
+            query
+                .push(" AND id IN (SELECT value FROM json_each(")
+                .push_bind(sqlx::types::Json(ids.to_vec()))
+                .push("))");
+        }
         if let Some(cwds) = cwds {
             if cwds.is_empty() {
                 return Ok(Some(Vec::new()));
@@ -3640,6 +3649,7 @@ mod tests {
                         None,
                         update_window,
                         creation_window,
+                        None,
                         indices.len(),
                     )
                     .await?

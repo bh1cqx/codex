@@ -4120,6 +4120,7 @@ impl ThreadRequestProcessor {
         delivery: ThreadSearchDelivery,
     ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
         let ThreadSearchParams {
+            included_thread_ids,
             model_providers,
             include_attached_threads,
             current_account_only,
@@ -4191,7 +4192,11 @@ impl ThreadRequestProcessor {
         } else {
             (None, None)
         };
+        let included_thread_ids = included_thread_ids
+            .map(|ids| parse_thread_list_ids(ids, "included"))
+            .transpose()?;
         let store_params = StoreSearchThreadsParams {
+            included_thread_ids,
             model_providers: model_providers
                 .map(|ids| provider_filter_with_legacy_rows(ids, &self.config.model_provider_id)),
             git_branch,

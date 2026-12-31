@@ -1888,6 +1888,10 @@ pub struct ThreadListParams {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadSearchParams {
+    /// Limit content search to these thread IDs before paging, up to 100. An empty list matches nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub included_thread_ids: Option<Vec<String>>,
     /// Include persistent threads attached to a parent in search results.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_attached_threads: bool,

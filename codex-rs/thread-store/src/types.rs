@@ -487,6 +487,9 @@ impl ThreadSearchSourceKind {
 /// Parameters for searching thread content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchThreadsParams {
+    /// Restrict candidate histories and results to these thread IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_thread_ids: Option<Vec<ThreadId>>,
     /// Model provider IDs to include. An empty list or no filter includes every provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_providers: Option<Vec<String>>,

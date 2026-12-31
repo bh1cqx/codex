@@ -83,6 +83,7 @@ async fn authoritative_search_rechecks_stale_compressed_discovery() {
         generate_memories: false,
     };
     let params = SearchThreadsParams {
+        included_thread_ids: None,
         model_providers: None,
         git_branch: None,
         update_window: Default::default(),
@@ -220,6 +221,7 @@ async fn search_matches_selected_rollout_across_path_spellings_and_compression()
                 ] {
                     let page = store
                         .search_threads(SearchThreadsParams {
+                            included_thread_ids: None,
                             model_providers: None,
                             git_branch: None,
                             update_window: Default::default(),
@@ -295,6 +297,7 @@ async fn creation_window_uses_reported_rollout_time_for_title_and_content_pages(
             list.page_size = 1;
             list.sort_direction = direction;
             let mut search = SearchThreadsParams {
+                included_thread_ids: None,
                 model_providers: None,
                 git_branch: None,
                 update_window: Default::default(),
@@ -381,6 +384,7 @@ async fn git_branch_uses_own_latest_rollout_metadata_before_paging()
         list.git_branch = Some("topic".to_owned());
         list.sort_direction = direction;
         let mut search = SearchThreadsParams {
+            included_thread_ids: None,
             model_providers: None,
             git_branch: list.git_branch.clone(),
             update_window: Default::default(),
@@ -529,6 +533,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
 
     let store = LocalThreadStore::new(config, Some(state_db));
     let mut params = SearchThreadsParams {
+        included_thread_ids: None,
         model_providers: None,
         git_branch: None,
         update_window: Default::default(),
@@ -572,7 +577,7 @@ async fn source_kind_filter_applies_before_search_pagination() {
 }
 
 #[tokio::test]
-async fn directory_and_provider_scopes_filter_content_before_paging_and_partial_delivery()
+async fn directory_provider_and_thread_id_scopes_filter_content_before_paging_and_partial_delivery()
 -> Result<(), Box<dyn std::error::Error>> {
     let home = TempDir::new()?;
     let config = test_config(home.path());
@@ -623,29 +628,46 @@ async fn directory_and_provider_scopes_filter_content_before_paging_and_partial_
     }
     for database in [None, Some(db)] {
         let store = LocalThreadStore::new(config.clone(), database);
-        for (directories, providers, expected) in [
-            (Some(vec![a.clone()]), None, vec![ids[3], ids[0]]),
+        for (directories, providers, included, expected) in [
+            (Some(vec![a.clone()]), None, None, vec![ids[3], ids[0]]),
             (
                 Some(vec![a.clone(), b.clone()]),
                 None,
+                None,
                 vec![ids[3], ids[2], ids[0]],
             ),
-            (Some(Vec::new()), None, vec![]),
-            (None, None, vec![ids[3], ids[2], ids[1], ids[0]]),
-            (None, Some(vec![]), vec![ids[3], ids[2], ids[1], ids[0]]),
+            (Some(Vec::new()), None, None, vec![]),
+            (None, None, None, vec![ids[3], ids[2], ids[1], ids[0]]),
+            (
+                None,
+                Some(vec![]),
+                None,
+                vec![ids[3], ids[2], ids[1], ids[0]],
+            ),
             (
                 None,
                 Some(vec!["north".into(), "south".into()]),
+                None,
                 vec![ids[3], ids[2], ids[0]],
             ),
             (
                 Some(vec![a.clone()]),
                 Some(vec!["south".into()]),
+                None,
                 vec![ids[3]],
             ),
-            (None, Some(vec!["NORTH".into()]), vec![]),
+            (None, Some(vec!["NORTH".into()]), None, vec![]),
+            (None, None, Some(vec![]), vec![]),
+            (None, None, Some(vec![ids[0], ids[2]]), vec![ids[2], ids[0]]),
+            (
+                Some(vec![a.clone()]),
+                None,
+                Some(vec![ids[0], ids[2]]),
+                vec![ids[0]],
+            ),
         ] {
             let mut params = SearchThreadsParams {
+                included_thread_ids: included,
                 model_providers: providers,
                 git_branch: None,
                 update_window: Default::default(),
@@ -737,6 +759,7 @@ async fn searches_are_independent_across_catalog_refills() -> Result<(), Box<dyn
     let search = async |query: &str| {
         let page = store
             .search_threads(SearchThreadsParams {
+                included_thread_ids: None,
                 model_providers: None,
                 git_branch: None,
                 update_window: Default::default(),
@@ -854,6 +877,7 @@ async fn title_and_content_search_return_attached_parent_without_state_db() {
 
     let search = store
         .search_threads(SearchThreadsParams {
+            included_thread_ids: None,
             model_providers: None,
             git_branch: None,
             update_window: Default::default(),
@@ -976,6 +1000,7 @@ async fn streaming_search_never_reports_undiscovered_rows_from_a_shared_database
     db.upsert_thread(&metadata).await.unwrap();
     let store = LocalThreadStore::new(config, Some(db));
     let params = SearchThreadsParams {
+        included_thread_ids: None,
         model_providers: None,
         git_branch: None,
         update_window: Default::default(),
