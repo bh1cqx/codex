@@ -851,15 +851,35 @@ function catalogFailureReason(thread, statusKey) {
     ? message
     : "";
 }
-function scheduledStatus(wake, today = new Date(Date.now())) {
+let wakeFormats, checkedWakeFormats, detailFormat;
+const dateTimeFields = {
+  year: "numeric", month: "numeric", day: "numeric",
+  hour: "numeric", minute: "numeric", second: "numeric",
+};
+function timeDetail(date) {
+  detailFormat ??= new Intl.DateTimeFormat(undefined, dateTimeFields);
+  return detailFormat.format(date);
+}
+function scheduledTimeFormats() {
+  if (checkedWakeFormats) return checkedWakeFormats;
+  const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  if (wakeFormats?.locale !== locale || wakeFormats.timeZone !== timeZone) {
+    wakeFormats = {
+      locale, timeZone,
+      clock: new Intl.DateTimeFormat(undefined, {
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+      }),
+      details: new Intl.DateTimeFormat(undefined, { ...dateTimeFields, timeZoneName: "short" }),
+    };
+  }
+  // Rows rendered together share one lookup of the browser's current locale and time zone.
+  checkedWakeFormats = wakeFormats;
+  queueMicrotask(() => { checkedWakeFormats = undefined; });
+  return wakeFormats;
+}
+function scheduledStatus(wake, today = new Date(Date.now()), format = scheduledTimeFormats()) {
   const when = new Date(wake.atMs);
-  const clock = when.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
-  const label = `${wake.check ? "Checks" : "Wakes"} at ${clock}`;
+  const label = `${wake.check ? "Checks" : "Wakes"} at ${format.clock.format(when)}`;
   const date =
     when.toDateString() === today.toDateString()
       ? ""
@@ -879,11 +899,10 @@ function catalogStatusText(thread, [key, label] = catalogStatus(thread)) {
 }
 function pill(thread, previous, [key, label] = status(thread), match) {
   const wake = (key === "idle" || key === "saved") && upcomingWake(thread);
-  const format = wake && Intl.DateTimeFormat().resolvedOptions();
+  const format = wake && scheduledTimeFormats();
   const priorWake = previous?.scheduledWake;
   if (wake && priorWake?.atMs === wake.atMs && priorWake.check === wake.check &&
-      priorWake.unit === wake.unit && previous.wakeFormat.timeZone === format.timeZone &&
-      previous.wakeFormat.locale === format.locale && previous.dataset.status === key &&
+      priorWake.unit === wake.unit && previous.wakeFormat === format && previous.dataset.status === key &&
       previous.statusLabel === label && previous.statusMatch === match) return previous;
   const reuse = !wake && previous?.dataset.status === key && !previous.classList.contains("scheduled");
   if (reuse && previous.statusLabel === label && previous.statusMatch === match) return previous;
@@ -895,17 +914,17 @@ function pill(thread, previous, [key, label] = status(thread), match) {
   node.statusMatch = match;
   if (wake) {
     node.scheduledWake = wake;
-    node.wakeFormat = format;
     node.classList.add("scheduled");
-    node.refreshClock = (today) => {
-      const scheduled = scheduledStatus(wake, today);
+    node.refreshClock = (today, currentFormat = scheduledTimeFormats()) => {
+      const scheduled = scheduledStatus(wake, today, currentFormat);
+      node.wakeFormat = currentFormat;
       node.textContent = scheduled.label;
       if (scheduled.date) node.append(el("span", "wake-date", scheduled.date));
-      node.title = `${label} · ${wake.unit} · ${scheduled.when.toLocaleString(undefined, { timeZoneName: "short" })}`;
+      node.title = `${label} · ${wake.unit} · ${currentFormat.details.format(scheduled.when)}`;
       node.setAttribute("aria-label", `${label}. ${node.textContent}`);
       markStatusMatch(node, match);
     };
-    node.refreshClock(new Date(Date.now()));
+    node.refreshClock(new Date(Date.now()), format);
   } else markStatusMatch(node, match);
   return node;
 }
@@ -1000,7 +1019,7 @@ function refreshCatalogTimes(calendarChanged = false, tick = false) {
       }
       if (time.textContent !== text) time.textContent = text;
       if (formatChanged) {
-        time.title = `${time.closest(".session-entry").timeLabel} ${date.toLocaleString()}`;
+        time.title = `${time.closest(".session-entry").timeLabel} ${timeDetail(date)}`;
         time.setAttribute("aria-label", time.title);
       }
     }
@@ -1030,9 +1049,8 @@ function setTime(time, seconds, text, label) {
   if (date && Number.isFinite(date.getTime())) {
     time.dateTime = date.toISOString();
     time.textContent = text ?? localTimeLabel(date);
-    time.title = label
-      ? `${label} ${date.toLocaleString()}`
-      : date.toLocaleString();
+    const detail = timeDetail(date);
+    time.title = label ? `${label} ${detail}` : detail;
     if (label) time.setAttribute("aria-label", time.title);
   } else {
     time.textContent = text ?? "";
@@ -1069,6 +1087,7 @@ function syncCalendar() {
   stopCalendarTimer();
   calendarTimer = setTimeout(resumeCalendar, calendarEnd - now);
   if (changed) {
+    detailFormat = undefined;
     rowsBeforeCatalogSearch = undefined;
     resetLocalTimeFormats();
     refreshFinderDates();
@@ -1077,7 +1096,7 @@ function syncCalendar() {
       const date = new Date(time.dateTime);
       const text = localTimeLabel(date, today);
       if (time.textContent !== text) time.textContent = text;
-      const title = date.toLocaleString();
+      const title = timeDetail(date);
       if (time.title !== title) time.title = title;
     }
     if (anchor) restoreHistoryReadingAnchor(anchor);
@@ -9767,7 +9786,7 @@ function renderCatalog(calendarChanged = false) {
               const date = new Date(timing.at);
               time.textContent = label;
               time.dateTime = date.toISOString();
-              time.title = `${timing.label} ${date.toLocaleString()}`;
+              time.title = `${timing.label} ${timeDetail(date)}`;
               time.setAttribute("aria-label", time.title + (timing.at === earliest ? " · Earliest known" : ""));
               time.at = timing.at;
             }

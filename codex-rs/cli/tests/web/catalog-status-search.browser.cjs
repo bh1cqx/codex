@@ -431,11 +431,56 @@ async function verifyScheduledSearch(browser, phone) {
   }
 }
 
+async function verifyScheduledClockReuse(browser) {
+  const page = await browser.newPage({ locale: "fr-FR", timezoneId: "Europe/Paris" });
+  const now = Date.UTC(2027, 5, 1, 11);
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    id: "00000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+    name: "Report " + i, cwd: "/sample", status: idle, updatedAt: now / 1000 - i,
+  }));
+  const wakes = Object.fromEntries(rows.map((row, i) => [row.id, { atMs: now + (i + 1) * 60_000, unit: "daily" }]));
+  try {
+    await page.clock.setFixedTime(new Date(now));
+    await page.addInitScript(() => {
+      const original = Intl.DateTimeFormat.prototype.resolvedOptions;
+      window.clockLookups = 0;
+      Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+        window.clockLookups++;
+        return original.call(this);
+      };
+    });
+    await fixture([], ({ id, method, params, peer }) => {
+      let result;
+      if (method === "thread/list") result = { data: params.sectionId || params.archived ? [] : rows, nextCursor: null };
+      else if (method === "web/scheduledWakes") result = { wakes };
+      else return false;
+      peer.send(JSON.stringify({ id, result }));
+      return true;
+    })(page);
+    await page.goto(origin + "/#token=test");
+    const pills = page.locator("#session-list .pill.scheduled");
+    await pills.nth(rows.length - 1).waitFor();
+    await page.evaluate(() => { window.clockLookups = 0; });
+    await page.locator("#query").fill("Wakes at");
+    await pills.nth(rows.length - 1).locator("mark").waitFor();
+    assert(await page.evaluate(() => window.clockLookups) < rows.length);
+    const [clock, detail] = await page.evaluate(at => {
+      const date = new Date(at);
+      return [date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),
+        date.toLocaleString(undefined, { timeZoneName: "short" })];
+    }, wakes[rows[0].id].atMs);
+    const badge = page.locator(`.session-row[data-thread-id="${rows[0].id}"] .pill`);
+    assert.equal(await badge.textContent(), "Wakes at " + clock);
+    assert.equal(await badge.getAttribute("title"), "Idle · daily · " + detail);
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    await verifyScheduledClockReuse(browser);
     for (const phone of [false, true]) {
       await verify(browser, phone);
       await verifyScheduledSearch(browser, phone);
