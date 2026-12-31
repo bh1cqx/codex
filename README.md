@@ -493,7 +493,7 @@ You can turn it on during a task or arm an idle session for its next task. It ru
 
 Permission cards show the requested command, files, or access and label the available decisions, such as **Allow once**, **Allow for this turn**, or **Deny**. If declining also stops the turn, the button says **Deny and stop turn**.
 
-Under **Preferences → Fonts**, choose a general typeface or expand **Customize by area** to choose fonts for session titles, the session list, conversations, and code. The browser uses fonts installed on the device. **Restore default fonts** resets typefaces and desktop and mobile text sizes, including diff and file preview sizes. Choose **Save** to apply the change or **Cancel** to keep your saved fonts.
+Under **Preferences → Fonts**, choose a general typeface or set a font for session titles, the session list, conversations, and code. The browser uses fonts installed on the device. **Restore default fonts** resets typefaces and desktop and mobile text sizes, including diff and file preview sizes. Choose **Save** to apply the change or **Cancel** to keep your saved fonts.
 
 Under **Preferences → Text sizes**, choose a size from 11 to 24 px for **Prompts**, **Replies**, and **Other text** independently on **Desktop** and **Mobile**. Other text includes session lists, tool activity, and controls. The preview updates as you edit. **Theme default** restores that one size to the theme’s original setting. **Save** applies your choices to the host’s connected browsers. Diff and file previews have their own font size.
 

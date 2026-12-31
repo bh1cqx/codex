@@ -306,6 +306,11 @@ async function runVisual(browser, { capture = async () => {} } = {}) {
             )),
           );
           const idle = `.session-row[data-thread-id="${selected.id}"]`;
+          const idleOutline = await page.locator(idle + " .pill").evaluate(el => {
+            const { outlineColor, outlineStyle, outlineWidth, color } = getComputedStyle(el);
+            return outlineStyle === "solid" && outlineWidth === "1px" && outlineColor === color;
+          });
+          assert(idleOutline, "The Idle badge has a visible outline in its status color");
           const [name, directory] = await renderedContrast(
             page, [idle + " .row-title", idle + " .row-project"], "idle session",
           );

@@ -2381,6 +2381,9 @@ kbd {
 .pill[data-status="idle"] {
   color: var(--success);
   background: var(--success-bg);
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+  font-weight: 600;
 }
 @media (forced-colors: active) {
   .pill[data-status="working"],
@@ -2393,8 +2396,6 @@ kbd {
     forced-color-adjust: none;
     color: CanvasText;
     background: Canvas;
-    outline: 1px solid;
-    outline-offset: -1px;
   }
 }
 .session-row > .pill[data-status="saved"] {
@@ -8053,8 +8054,6 @@ dialog h2 {
   font: inherit;
 }
 #font-families label, #font-families select { min-width: 0; }
-#font-families details { margin-block: 8px; }
-#font-families summary { cursor: pointer; }
 .font-family-overrides {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
@@ -8062,7 +8061,7 @@ dialog h2 {
   margin-top: 8px;
 }
 @media (pointer: coarse) {
-  #font-families :is(select, summary, button) { min-height: 44px; }
+  #font-families :is(select, button) { min-height: 44px; }
 }
 .theme-preview {
   display: grid;

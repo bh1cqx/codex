@@ -51,7 +51,7 @@ async function open(page) {
   await page.getByRole("button", { name: "Preferences", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Preferences", exact: true });
   await editor.locator("#font-families").waitFor();
-  await editor.getByText("Customize by area", { exact: true }).click();
+  await expect(editor.getByRole("combobox", { name: "Session titles", exact: true })).toBeVisible();
   return editor;
 }
 
