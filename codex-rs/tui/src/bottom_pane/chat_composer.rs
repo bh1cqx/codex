@@ -3660,13 +3660,14 @@ impl ChatComposer {
     fn handle_key_event_without_popup(&mut self, key_event: KeyEvent) -> (InputResult, bool) {
         if key_event.code == KeyCode::F(6)
             && key_event.kind == KeyEventKind::Press
+            && self
+                .footer
+                .shortcut_guide_keys
+                .attach_file
+                .is_some_and(|key| key.is_press(key_event))
             && self.config.slash_commands_enabled
             && self.input_enabled()
             && !self.is_bang_shell_command()
-            && self
-                .keymap
-                .attach_file_shortcut()
-                .is_some_and(|key| key.is_press(key_event))
         {
             self.flush_pending_input();
             if self.guard_pending_image() {

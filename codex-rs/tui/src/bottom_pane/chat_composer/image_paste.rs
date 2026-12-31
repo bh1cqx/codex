@@ -53,7 +53,7 @@ impl ChatComposer {
         self.sync_popups();
     }
 
-    pub(crate) fn finish_file_attachment(&mut self, name: &str, reference: String) -> bool {
+    pub(crate) fn finish_file_attachment(&mut self, name: &str, mut reference: String) -> bool {
         self.flush_pending_paste_burst();
         let Some(target) = self.draft.textarea.pending_image_target() else {
             return false;
@@ -65,15 +65,18 @@ impl ChatComposer {
             .draft
             .pending_pastes
             .iter()
-            .any(|(key, _)| key == &label)
+            .any(|(key, _)| key.trim_start() == label)
         {
             number += 1;
             label = format!("[File {number}: {name}] ");
         }
+        if self.draft.textarea.text()[..target.start()].ends_with(|c: char| !c.is_whitespace()) {
+            label.insert(0, ' ');
+            reference.insert(0, ' ');
+        }
+        reference.push(' ');
         self.draft.textarea.insert_image_at(target, &label);
-        self.draft
-            .pending_pastes
-            .push((label, format!("{reference} ")));
+        self.draft.pending_pastes.push((label, reference));
         if started {
             self.finish_edit();
         }
@@ -109,13 +112,17 @@ mod tests {
         assert!(!pending.is_cancelled());
         pending.cancel();
 
-        composer.keymap.editor.move_left = vec![key_hint::plain(KeyCode::F(6))];
-        assert!(composer.keymap.attach_file_shortcut().is_none());
+        let config = toml::from_str(r#"editor.move_left = "f6""#).unwrap();
+        composer.set_keymap_bindings(&RuntimeKeymap::from_config(&config).unwrap());
+        assert!(composer.footer.shortcut_guide_keys.attach_file.is_none());
         assert!(matches!(
             composer.handle_key_event_without_popup(key).0,
             InputResult::None
         ));
         assert!(composer.draft.textarea.cursor() < composer.draft.textarea.text().len());
+        let config = toml::from_str(r#"vim_normal.move_left = "f6 h""#).unwrap();
+        composer.set_keymap_bindings(&RuntimeKeymap::from_config(&config).unwrap());
+        assert!(composer.footer.shortcut_guide_keys.attach_file.is_none());
     }
 
     #[test]
@@ -135,7 +142,6 @@ mod tests {
             composer.draft.textarea.cursor(),
             composer.draft.textarea.text().len()
         );
-        composer.insert_str(" ");
         let second = CancellationToken::new();
         composer.reserve_file_attachment(second.clone());
         composer.finish_file_attachment("memo.docx", r#"Attached file "/b/memo.docx""#.into());
@@ -146,7 +152,7 @@ mod tests {
                 .draft
                 .textarea
                 .text()
-                .contains("[File 2: memo.docx]")
+                .contains("Review both [File 2: memo.docx]")
         );
         let (text, _) = composer
             .prepare_submission_text(false)

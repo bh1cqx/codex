@@ -41,7 +41,7 @@ pub(crate) struct ShortcutGuideKeys {
     view: Option<KeyCode>,
     layer: Option<KeyCode>,
     paste_image: Option<ShortcutHint>,
-    attach_file: Option<ShortcutHint>,
+    pub(super) attach_file: Option<ShortcutHint>,
 }
 
 impl ShortcutGuideKeys {

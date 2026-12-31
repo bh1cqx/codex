@@ -774,11 +774,14 @@ impl RuntimeKeymap {
 
     pub(crate) fn attach_file_shortcut(&self) -> Option<KeyBinding> {
         let key = key_hint::plain(KeyCode::F(6));
-        let contexts = KeymapContextSet::new(KeymapContext::Composer)
-            .with(KeymapContext::Editor)
-            .with(KeymapContext::Global)
-            .with(KeymapContext::Chat);
-        (!self.has_binding_or_prefix(KeyCode::F(6).into(), contexts)).then_some(key)
+        let conflicts = |context: KeymapContext| context.overlaps(KeymapContext::Composer);
+        let claimed =
+            runtime_action_bindings(self)
+                .any(|action| conflicts(action.id.context) && action.bindings.contains(&key))
+                || self.chords.bindings.iter().any(|binding| {
+                    conflicts(binding.action.context) && binding.chord.prefix == key
+                });
+        (!claimed).then_some(key)
     }
 
     /// Ctrl paste is reserved. Alt paste yields to any active binding or chord prefix.
