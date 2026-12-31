@@ -534,6 +534,70 @@ async function externalSideAvailability(browser) {
     await p.close();
   }
 }
+async function workingSideFilter(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: { width: mobile ? 390 : 1280, height: 820 }, isMobile: mobile, hasTouch: mobile,
+  });
+  const active = { type: "active", activeFlags: [] }, idle = { type: "idle" };
+  const extra = "00000000-0000-4000-8000-000000000007";
+  const api = backend(true, [
+    { id: foreign, name: "Ridge profile", status: active },
+    { id: extra, name: "Creek profile", status: active },
+  ]);
+  const chip = page.locator('#filters [data-filter="working"]');
+  const count = chip.locator(".count");
+  const picks = page.locator("#session-list .catalog-side-chat");
+  const child = id => page.locator(`.catalog-side-chat[data-side-id="${id}"]`);
+  try {
+    await fixture([main, other], api.handle)(page);
+    await page.goto(origin + "/#token=test");
+    await expect(count).toHaveText("2");
+    const resumeReads = () => api.rpc.filter(req => req.method === "thread/resume").length;
+    const reads = resumeReads();
+    await chip.click();
+    await expect(row(page, main).locator(".pill")).toHaveText("Idle");
+    await expect(picks).toHaveCount(2);
+    await expect(child(saved)).toHaveCount(0);
+    const query = page.locator("#query");
+    await query.fill("Parent example");
+    await expect(page.locator("#catalog-match-count")).toHaveAttribute("data-count", "2");
+    await expect(row(page, main)).not.toHaveAttribute("data-query-result");
+    await expect(page.locator(".catalog-side-chat[data-query-result]")).toHaveCount(2);
+    await query.fill("Existing side");
+    await expect(picks).toHaveCount(0);
+    await query.fill("ridge");
+    await expect(picks).toHaveCount(1);
+    await expect(picks.first()).toHaveAttribute("data-side-id", foreign);
+    await query.fill("");
+    await child(extra).focus();
+    api.status(foreign, idle);
+    await expect(count).toHaveText("1");
+    await expect(child(extra)).toBeFocused();
+    api.status(main, active);
+    await expect(count).toHaveText("2");
+    await expect(row(page, main).locator(".pill")).toHaveText("Working");
+    await expect(child(saved)).toHaveCount(0);
+    api.status(main, idle);
+    await expect(count).toHaveText("1");
+    assert.equal(resumeReads(), reads);
+    if (mobile) {
+      await query.fill("Creek profile");
+      await query.press("Enter");
+    } else {
+      const header = page.locator('#session-activity [data-scope="working"]');
+      await expect(header.locator(".count")).toHaveText("1");
+      await header.click();
+      const finder = page.locator("#navigator");
+      await expect(finder.getByRole("option")).toHaveCount(1);
+      await expect(finder.getByRole("option")).toContainText("Creek profile");
+      await finder.getByRole("combobox").press("Enter");
+    }
+    await side(page, extra);
+    await expect(page.locator("#side-main-status")).toHaveText("Idle");
+    assert.equal(api.opened.at(-1).sideThreadId, extra);
+  } finally { await page.close(); }
+}
+
 async function recentSideHeader(browser, mobile) {
   const page = await browser.newPage({
     viewport: { width: mobile ? 320 : 1320, height: 770 }, isMobile: mobile, hasTouch: mobile,
@@ -2004,6 +2068,7 @@ if (require.main === module)
       for (const mobile of [false, true]) {
         await check(b, mobile);
         await recentSideHeader(b, mobile);
+        await workingSideFilter(b, mobile);
         await checkArchive(b, mobile);
         await filterSideChats(b, mobile);
         await temporaryReadingPosition(b, mobile);

@@ -2166,8 +2166,11 @@ export function installSessionFinder({
     if (!scope && !catalogLinkScope) return true;
     return Boolean(
       parent &&
-        (!scope || sessionGroup(parent) === scope) &&
-        (!catalogLinkScope || catalogLinkScope(parent)),
+        (scope === "working" && link.side
+          ? client.state.connection === "connected" && client.hasCatalogMembership(parent.id) &&
+            client.state.recentSideChats.get(parent.id)?.some(chat => chat.id === link.side && chat.active)
+          : !scope || sessionGroup(parent) === scope) &&
+        (!catalogLinkScope || catalogLinkScope(parent, link)),
     );
   }
   function bundleRow(link, result, turnLabel) {
@@ -2364,7 +2367,7 @@ export function installSessionFinder({
     if (searchDirectory || (query && author.value !== "all")) return [];
     const rows = [];
     const search = { query, match, exactId };
-    const showSides = scope === "active" || (!scope && !dateRange && !searchBranch && !catalogLinkScope);
+    const showSides = scope === "active" || scope === "working" || (!scope && !dateRange && !searchBranch && !catalogLinkScope);
     for (const thread of threads) {
       if (searchBranch && recordedGitBranch(thread.gitInfo) !== searchBranch) continue;
       if (!withinSessionDateRange(thread, dateRange)) continue;
