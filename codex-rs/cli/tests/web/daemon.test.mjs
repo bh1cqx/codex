@@ -8174,34 +8174,42 @@ test("a writer release during a pending retry is consumed once after the reply",
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rowA = row("a", 1, { canAcceptDirectInput: true });
   const busy = { message: "thread a already has an active writer" };
-  for (const manual of [false, true]) {
-    let resumes = 0, reads = 0, pending;
+  for (const mode of ["automatic", "manual", "overload", "history"]) {
+    let resumes = 0, reads = 0, pending, history;
+    const overloaded = { code: -32001, message: "Server overloaded" };
     const { client, peer } = await fixture(t, (p, q) => {
       if (q.method === "thread/resume") {
         if (++resumes === 1) p.receive({ id: q.id, error: busy });
         else pending = q;
       } else if (q.method === "thread/turns/list") {
         reads++;
-        p.respond(q, page([turn("saved")]));
+        if (mode === "history" && reads === 2) history = q;
+        else p.respond(q, page([turn("saved")]));
       } else return;
       return true;
     });
     await client.openThread("a");
     peer.notify("web/session/writerWatch", { threadId: "a" });
-    const attempt = manual ? client.reopenSavedHistory() : client.syncWriterPolling();
+    const attempt = mode === "automatic" ? client.syncWriterPolling() : client.reopenSavedHistory();
     await until(() => resumes === 2);
+    if (mode === "history") {
+      peer.receive({ id: pending.id, error: busy });
+      await until(() => history);
+    }
     peer.notify("web/session/writerReleased", { threadId: "a" });
     peer.notify("web/session/writerReleased", { threadId: "a" });
     await setImmediate();
     assert.equal(resumes, 2);
     assert.equal(client.state.thread.canAcceptDirectInput, false);
-    peer.receive({ id: pending.id, error: busy });
+    if (history) peer.respond(history, page([turn("older")]));
+    else peer.receive({ id: pending.id, error: mode === "overload" ? overloaded : busy });
     await until(() => resumes === 3);
     peer.notify("web/session/writerReleased", { threadId: "another" });
-    peer.receive({ id: pending.id, error: { code: -32001, message: "Server overloaded" } });
+    peer.receive({ id: pending.id, error: overloaded });
     await setImmediate();
     assert.equal(resumes, 3);
-    assert.equal(reads, 1);
+    assert.equal(reads, mode === "history" ? 2 : 1);
+    assert.equal(client.state.turns[0].id, "saved");
     peer.notify("web/session/writerReleased", { threadId: "a" });
     await until(() => resumes === 4);
     peer.respond(pending, { thread: rowA, initialTurnsPage: page([turn("live")]) });

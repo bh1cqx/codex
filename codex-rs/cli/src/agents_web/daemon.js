@@ -9247,12 +9247,6 @@ export function createAgentClient({
       }
       retry.pendingRelease = false;
       retry.refresh = manual;
-      if (manual) {
-        beforeSavedHistoryReplaced?.();
-        selection++;
-        state.loadingThread = true;
-        changed();
-      }
       const attempt = attach(id, selection, socket, activeSideStorage, HISTORY, null, retry);
       retry.attempt = attempt
         .catch((error) => {
@@ -9268,6 +9262,10 @@ export function createAgentClient({
           if (retry.pendingRelease) poll();
           else schedule();
         });
+      if (manual) {
+        state.loadingThread = true;
+        changed();
+      }
       return retry.attempt;
     }
     schedule();
@@ -9393,7 +9391,7 @@ export function createAgentClient({
               }).catch(() => {});
           }
           if (reopening) {
-            if (writerProbe && !state.loadingThread) {
+            if (writerProbe) {
               beforeSavedHistoryReplaced?.();
               generation = ++selection;
             }
@@ -9589,11 +9587,12 @@ export function createAgentClient({
             return;
           }
           const draining = serverDraining(error);
-          if (writerProbe && (!writerProbe.refresh || draining || busyWriter && writerProbe.pendingRelease)) {
+          if (writerProbe?.pendingRelease && (busyWriter || error.code === -32001)) return;
+          if (writerProbe && (!writerProbe.refresh || draining)) {
             // The daemon can reject a resume before checking the writer lease.
             if (error.code === -32001) return;
             if (busyWriter) {
-              writerProbe.released = writerProbe.pendingRelease;
+              writerProbe.released = false;
               watchWriter(id);
               return;
             }
@@ -9631,6 +9630,7 @@ export function createAgentClient({
             : await request("thread/turns/list", { threadId: id, ...conversationPage(initialPage, sideStorage) });
           if (!current() || (draining && account !== catalogAccount) || (fromOrigin && (!fromOrigin.current() || (fromOrigin.verifyRead && !(await fromOrigin.verifyRead())))))
             return;
+          if (busyWriter && writerProbe?.pendingRelease) return;
           show(
             {
               ...sessionMetadata(metadata),
