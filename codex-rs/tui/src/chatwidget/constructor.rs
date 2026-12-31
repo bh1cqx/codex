@@ -214,6 +214,7 @@ impl ChatWidget {
             session_telemetry,
             session_header: SessionHeader::new(header_model),
             initial_user_message,
+            initial_prompt_files: Vec::new(),
             status_account_display,
             remote_connection: None,
             app_server_path_convention: None,

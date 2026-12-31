@@ -27,6 +27,10 @@ pub struct Cli {
     #[arg(value_name = "PROMPT", value_hint = clap::ValueHint::Other)]
     pub prompt: Option<String>,
 
+    /// Attach a local file to the initial prompt, or stage it for editing when no prompt is given. Repeat for more files.
+    #[arg(long = "file", visible_alias = "attach", value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+    pub prompt_files: Vec<std::path::PathBuf>,
+
     /// Error out when config.toml contains fields that are not recognized by this version of Codex.
     #[arg(long = "strict-config", default_value_t = false)]
     pub strict_config: bool,

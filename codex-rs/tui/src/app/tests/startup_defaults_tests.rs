@@ -51,6 +51,7 @@ pub(super) async fn run_startup_for_test(
         CloudConfigBundleLoader::default(),
         initial_prompt,
         Vec::new(),
+        Vec::new(),
         selection,
         /*initial_permission_config*/ None,
         codex_feedback::CodexFeedback::new(),

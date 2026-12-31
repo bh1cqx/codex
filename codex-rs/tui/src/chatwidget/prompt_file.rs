@@ -4,6 +4,63 @@ use super::*;
 use tokio_util::sync::CancellationToken;
 
 impl ChatWidget {
+    pub(crate) async fn prepare_initial_prompt_files(
+        &mut self,
+        server: &mut crate::app_server_session::AppServerSession,
+        thread_id: ThreadId,
+        writable: bool,
+    ) {
+        let paths = std::mem::take(&mut self.initial_prompt_files);
+        if paths.is_empty() {
+            return;
+        }
+        let same_build =
+            paths.len() > 1 && crate::session_export_command::same_history_build(server);
+        let result = if writable {
+            codex_app_server_client::upload_prompt_files(
+                server.request_handle(),
+                || server.next_request_id(),
+                thread_id,
+                &paths,
+                same_build,
+            )
+            .await
+        } else {
+            Err(color_eyre::eyre::eyre!(
+                "Open this session for writing before attaching {}.",
+                paths[0].display()
+            ))
+        };
+        match result {
+            Ok(items) => {
+                let mut refs = Vec::new();
+                for item in items {
+                    if let codex_app_server_protocol::UserInput::Text { text, .. } = item {
+                        refs.push(text);
+                    }
+                }
+                let refs = refs.join("\n");
+                if let Some(message) = &mut self.initial_user_message {
+                    if !message.text.is_empty() {
+                        message.text.push('\n');
+                    }
+                    message.text.push_str(&refs);
+                } else {
+                    self.restore_user_message_to_composer(refs.into());
+                }
+            }
+            Err(error) => {
+                if let Some(message) = self.initial_user_message.take() {
+                    self.restore_user_message_to_composer(message);
+                }
+                self.add_error_message(
+                    codex_utils_cli::sanitize_terminal_text(format!("{error:#}").into())
+                        .into_owned(),
+                );
+            }
+        }
+    }
+
     pub(super) fn open_prompt_file_path(&mut self) {
         let Some(thread_id) = self.thread_id() else {
             self.add_error_message("Wait for the session to open before attaching a file.".into());

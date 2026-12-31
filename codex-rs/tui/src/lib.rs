@@ -2295,6 +2295,7 @@ async fn run_ratatui_app(
             session_selection = resume_picker::SessionSelection::AgentsOverview;
             cli.prompt = None;
             cli.images.clear();
+            cli.prompt_files.clear();
             startup_draft.update_session_selection(&mut tui, &session_selection)?;
         }
     }
@@ -2457,6 +2458,7 @@ async fn run_ratatui_app(
 
     let Cli {
         prompt,
+        prompt_files,
         shared,
         daemon_cli_executable,
         terminal_resume,
@@ -2659,6 +2661,7 @@ async fn run_ratatui_app(
         cloud_config_bundle,
         prompt,
         images,
+        prompt_files,
         session_selection,
         initial_permission_config,
         feedback,

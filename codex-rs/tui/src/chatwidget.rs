@@ -609,6 +609,7 @@ pub(crate) struct ChatWidget {
     session_telemetry: SessionTelemetry,
     session_header: SessionHeader,
     pub(crate) initial_user_message: Option<UserMessage>,
+    pub(crate) initial_prompt_files: Vec<PathBuf>,
     status_account_display: Option<StatusAccountDisplay>,
     pub(crate) remote_connection: Option<RemoteConnectionStatus>,
     pub(crate) app_server_path_convention: Option<PathConvention>,

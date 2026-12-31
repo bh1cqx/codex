@@ -1263,6 +1263,14 @@ async fn dispatch_cli(
             run_interactive_tui(interactive, remote, auth_token_env, arg0_paths).await?;
         handle_app_exit(exit_info, daemon_cli_executable.as_deref()).await
     };
+    anyhow::ensure!(
+        interactive.prompt_files.is_empty()
+            || matches!(
+                &subcommand,
+                None | Some(Subcommand::Resume(_) | Subcommand::Fork(_))
+            ),
+        "--file applies to an interactive prompt. For exec or queue, pass --attach after the subcommand."
+    );
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
     let session_options = |remote, config_overrides, interactive| {
         saved_session_command_options(
@@ -3022,6 +3030,9 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
         });
     }
 
+    interactive
+        .prompt_files
+        .append(&mut subcommand_cli.prompt_files);
     let TuiCli {
         mut cloud,
         shared,
@@ -3247,6 +3258,23 @@ enabled = true
                 )
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn launch_prompt_files_preserve_order_across_interactive_session_flags() {
+        let fresh = TuiCli::try_parse_from(["ccx", "--file", "station report.docx", "Inspect"])
+            .expect("interactive launch");
+        assert_eq!(fresh.prompt_files, [PathBuf::from("station report.docx")]);
+        assert_eq!(fresh.prompt.as_deref(), Some("Inspect"));
+
+        let resumed = finalize_resume_from_args(&[
+            "ccx", "--file", "first", "resume", "tid", "--attach", "second", "Continue",
+        ]);
+        assert_eq!(resumed.prompt_files, ["first", "second"].map(PathBuf::from));
+        assert_eq!(resumed.prompt.as_deref(), Some("Continue"));
+        let forked = finalize_fork_from_args(&["ccx", "fork", "tid", "--file", "empty"]);
+        assert_eq!(forked.prompt_files, [PathBuf::from("empty")]);
+        assert!(forked.prompt.is_none());
     }
 
     fn finalize_resume_from_args(args: &[&str]) -> TuiCli {

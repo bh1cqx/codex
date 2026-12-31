@@ -440,6 +440,7 @@ impl App {
         cloud_config_bundle: CloudConfigBundleLoader,
         initial_prompt: Option<String>,
         initial_images: Vec<PathBuf>,
+        initial_files: Vec<PathBuf>,
         session_selection: SessionSelection,
         initial_permission_config: Option<Box<Config>>,
         feedback: codex_feedback::CodexFeedback,
@@ -892,8 +893,8 @@ impl App {
         let enhanced_keys_supported = tui.enhanced_keys_supported();
         let wait_for_initial_session_configured =
             Self::should_wait_for_initial_session(&session_selection);
-        let should_prompt_for_paused_goal_after_startup_resume =
-            Self::should_prompt_for_paused_goal_after_startup_resume(
+        let should_prompt_for_paused_goal_after_startup_resume = initial_files.is_empty()
+            && Self::should_prompt_for_paused_goal_after_startup_resume(
                 &session_selection,
                 &initial_prompt,
                 &initial_images,
@@ -901,6 +902,7 @@ impl App {
         let mut offer_recap = matches!(&session_selection, SessionSelection::StartFresh)
             && initial_prompt.is_none()
             && initial_images.is_empty()
+            && initial_files.is_empty()
             && tui.is_alt_screen_enabled()
             && !crate::uses_remote_workspace_or_environment(
                 &app_server_target,
@@ -1316,6 +1318,9 @@ impl App {
         if startup_session_cancelled {
             start_in_agents_overview = true;
         }
+        if !start_in_agents_overview {
+            chat_widget.initial_prompt_files = initial_files;
+        }
         chat_widget.note_rendered_width(tui.terminal.last_known_screen_size.width);
         if pending_startup_thread_start && !start_in_agents_overview {
             chat_widget
@@ -1546,6 +1551,16 @@ See the Codex keymap documentation for supported actions and examples."
             if started.blocks_direct_input {
                 app.mark_primary_thread_parent_owned(thread_id);
             }
+            startup_draft
+                .run_until(
+                    tui,
+                    app.chat_widget.prepare_initial_prompt_files(
+                        &mut app_server,
+                        thread_id,
+                        view.is_interactive() && !started.blocks_direct_input,
+                    ),
+                )
+                .await?;
             view.prepare_widget(&mut app.chat_widget);
             match startup_draft
                 .run_until(
