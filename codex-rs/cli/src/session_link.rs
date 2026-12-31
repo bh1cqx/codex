@@ -87,6 +87,18 @@ pub(super) fn page_address(text: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
+pub(super) fn session_url(page: &Url, main: ThreadId, side: Option<ThreadId>) -> Url {
+    let mut url = page.clone();
+    {
+        let mut params = url.query_pairs_mut();
+        params.append_pair("thread", &main.to_string());
+        if let Some(side) = side {
+            params.append_pair("side", &side.to_string());
+        }
+    }
+    url
+}
+
 fn empty_turn_id(id: &str) -> bool {
     id.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
         .is_empty()
@@ -107,15 +119,8 @@ pub(super) fn turn_url(
             "This saved turn ID cannot be opened in the Command Center.",
         ));
     }
-    let mut url = page.clone();
-    {
-        let mut params = url.query_pairs_mut();
-        params.append_pair("thread", &main.to_string());
-        if let Some(side) = side {
-            params.append_pair("side", &side.to_string());
-        }
-        params.append_pair("focusTurn", turn);
-    }
+    let mut url = session_url(page, main, side);
+    url.query_pairs_mut().append_pair("focusTurn", turn);
     Ok(url)
 }
 

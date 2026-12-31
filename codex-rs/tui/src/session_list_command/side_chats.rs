@@ -32,12 +32,26 @@ pub async fn list_filtered_saved_side_chats(
     working_only: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    Ok(
+        list_saved_side_chats_with_parent(parent, working_only, options)
+            .await?
+            .1,
+    )
+}
+
+/// Resolve the parent and list its saved side chats on the same connection.
+pub async fn list_saved_side_chats_with_parent(
+    parent: &str,
+    working_only: bool,
+    options: SessionArchiveCommandOptions,
+) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
     let parent = side_chat_parent(&mut server, home.as_path(), parent).await?;
-    side_chat_rows(&mut server, parent, working_only).await
+    let rows = side_chat_rows(&mut server, parent, working_only).await?;
+    Ok((parent, rows))
 }
 
 async fn side_chat_rows(

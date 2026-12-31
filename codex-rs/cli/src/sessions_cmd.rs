@@ -8,8 +8,10 @@ use std::time::SystemTime;
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::JsonRows;
 use crate::history_output::finish_output;
 use crate::history_output::stdout_supports_highlighting;
+use crate::session_link;
 use anyhow::Context;
 use chrono::DateTime;
 use chrono::TimeDelta;
@@ -34,6 +36,7 @@ use owo_colors::OwoColorize;
 use owo_colors::Style;
 use sha2::Digest;
 use sha2::Sha256;
+use url::Url;
 
 pub(super) fn current_session_id() -> Option<String> {
     std::env::var(CODEX_THREAD_ID_ENV_VAR)
@@ -77,7 +80,11 @@ pub(crate) struct SideChatsCommand {
     #[arg(long)]
     pub(crate) working: bool,
 
-    /// Print the saved side-chat rows as a JSON array.
+    /// Print a Command Center link for each matching side chat using this web page address.
+    #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address)]
+    pub(crate) links: Option<Url>,
+
+    /// Print the results as a JSON array.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -86,11 +93,21 @@ pub(crate) async fn side_chats(
     parent: &str,
     working: bool,
     json: bool,
+    links: Option<Url>,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let rows = codex_tui::list_filtered_saved_side_chats(parent, working, options)
+    let (parent, rows) = codex_tui::list_saved_side_chats_with_parent(parent, working, options)
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    if let Some(page) = links {
+        return Ok(finish_output(write_side_chat_links(
+            std::io::stdout().lock(),
+            &rows,
+            &page,
+            parent,
+            json,
+        ))?);
+    }
     finish_output(write_rows(
         std::io::stdout().lock(),
         &rows,
@@ -99,6 +116,31 @@ pub(crate) async fn side_chats(
         false,
     ))?;
     Ok(())
+}
+
+fn write_side_chat_links(
+    mut out: impl Write,
+    rows: &[SavedSessionRow],
+    page: &Url,
+    parent: ThreadId,
+    json: bool,
+) -> std::io::Result<()> {
+    let mut links = JsonRows::default();
+    for row in rows {
+        let child = ThreadId::from_string(&row.id)
+            .ok()
+            .filter(|id| *id != parent)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid side-chat ID.")
+            })?;
+        let url = session_link::session_url(page, parent, Some(child));
+        if json {
+            links.push(url.as_str(), serde_json::ser::CompactFormatter)?;
+        } else {
+            writeln!(out, "{url}")?;
+        }
+    }
+    if json { links.finish(out) } else { out.flush() }
 }
 
 #[derive(Debug, Args)]
@@ -292,7 +334,8 @@ pub(crate) async fn run(
             scope.collect(query, limit, options).await
         } else {
             scope.collect_table(query, limit, options).await
-        }.map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        }
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let out = std::io::BufWriter::new(stdout.lock());
         write_rows(out, &rows, list.output.json, list.sort, list.show_branch)
     };
@@ -591,7 +634,10 @@ fn write_table_row(
         };
         let branch_column = if show_branch { "\tBRANCH" } else { "" };
         let match_column = if row.snippet.is_some() { "\tMATCH" } else { "" };
-        writeln!(out, "ID\t{label} (UTC)\tTITLE\tDIRECTORY{branch_column}{match_column}")?;
+        writeln!(
+            out,
+            "ID\t{label} (UTC)\tTITLE\tDIRECTORY{branch_column}{match_column}"
+        )?;
     }
     let timestamp = match sort {
         SavedSessionSort::Updated => row.updated_at,
@@ -630,6 +676,44 @@ mod tests {
     use super::*;
     use codex_app_server_protocol::SessionSource;
     use serde_json::json;
+
+    #[test]
+    fn side_chat_links_project_verified_ids_in_list_order() -> anyhow::Result<()> {
+        let parent = ThreadId::new();
+        let first = ThreadId::new();
+        let second = ThreadId::new();
+        let page = session_link::page_address("https://ccx.example/desk/?view=file#token=sample")?;
+        let row = |id: ThreadId| SavedSessionRow {
+            id: id.to_string(),
+            name: None,
+            preview: String::new(),
+            snippet: None,
+            created_at: 0,
+            updated_at: 0,
+            cwd: String::new(),
+            git_branch: None,
+            source: SessionSource::Cli,
+        };
+        let expected = [first, second]
+            .map(|id| format!("https://ccx.example/desk/?thread={parent}&side={id}"));
+        let mut rows = [row(first), row(second)];
+        let mut out = Vec::new();
+        write_side_chat_links(&mut out, &rows, &page, parent, false)?;
+        assert_eq!(
+            std::str::from_utf8(&out)?.lines().collect::<Vec<_>>(),
+            expected
+        );
+        out.clear();
+        write_side_chat_links(&mut out, &rows, &page, parent, true)?;
+        assert_eq!(serde_json::from_slice::<Vec<String>>(&out)?, expected);
+        for id in [parent.to_string(), "invalid".to_string()] {
+            out.clear();
+            rows[1].id = id;
+            assert!(write_side_chat_links(&mut out, &rows, &page, parent, true).is_err());
+            assert!(out.is_empty());
+        }
+        Ok(())
+    }
 
     #[test]
     fn table_timestamps_keep_extended_years_and_out_of_range_seconds() {
