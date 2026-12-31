@@ -20622,7 +20622,6 @@ function openPreferences(initial) {
             draft: attemptedSave ?? draft,
             unconfirmedSave: Boolean(attemptedSave),
             headerOpen: body.querySelector("#header-preferences")?.open,
-            fontsOpen: familyGroup.querySelector("details").open,
           }
         : null,
     hold: () => {
@@ -20674,7 +20673,6 @@ function openPreferences(initial) {
   }
   identifyEditor();
   if (initial?.headerOpen) headerSettings.open = true;
-  if (initial?.fontsOpen) familyGroup.querySelector("details").open = true;
   let working = "",
     failure = "";
 
