@@ -3019,7 +3019,7 @@ kbd {
   flex: 1 1 8rem;
   min-width: 0;
 }
-#session-worktree {
+#session-worktree, #catalog-preview-worktree {
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.5ch;
@@ -6336,6 +6336,15 @@ dialog h2 {
   direction: revert;
   text-align: start;
 }
+#catalog-preview:not([data-checkout="different"]) .catalog-preview-directory-label,
+#catalog-preview[data-checkout="same"] .catalog-preview-path {
+  display: none;
+}
+#catalog-preview-worktree .worktree-path { flex: 0 1 auto; max-width: 100%; white-space: nowrap; }
+.catalog-preview-directory-label { margin-block-start: 6px; }
+.catalog-preview-directory-label,
+#catalog-preview-worktree,
+#catalog-preview-branch,
 .catalog-preview-position,
 .catalog-preview-path,
 #catalog-preview-last-active,
@@ -6344,12 +6353,17 @@ dialog h2 {
   font: var(--other-font-size, 12px) var(--mono);
 }
 .catalog-preview-path { position: relative; }
-.catalog-preview-path > bdi {
+#catalog-preview-directory {
   display: block;
+  width: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   white-space: pre;
   overflow: hidden;
 }
-.catalog-preview-path > details:not([hidden]) + bdi {
+.catalog-preview-path > details:not([hidden]) + #catalog-preview-directory {
   position: absolute;
   inset-inline: 0;
   inset-block-start: 0;

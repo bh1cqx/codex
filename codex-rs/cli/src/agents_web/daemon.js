@@ -1660,6 +1660,13 @@ function accountQuotas(request, publish) {
   return { select, refresh, update };
 }
 
+function verifiedWorktree({ worktree }) {
+  if (typeof worktree?.path === "string" && absoluteHostPath.test(worktree.path) &&
+      (worktree.branch === null || typeof worktree.branch === "string") &&
+      (worktree.source === "session" || worktree.source === "command")) return worktree;
+  return null;
+}
+
 export function createAgentClient({
   connect,
   handshake,
@@ -1844,6 +1851,7 @@ export function createAgentClient({
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
+  let catalogWorktreeUnsupportedPeer;
   let worktreeCommand, worktreeScopeChanged = false, worktreeRevision = 0;
 
   function localWorktreeDirectory(environments, cwd) {
@@ -14246,11 +14254,18 @@ export function createAgentClient({
     },
     async currentWorktree() {
       const params = worktreeCommand ? { turnId: worktreeCommand.turnId, itemId: worktreeCommand.itemId } : {};
-      const { worktree } = await worktreeRequest("web/worktree/current", params);
-      if (typeof worktree?.path === "string" && worktree.path &&
-          (worktree.branch === null || typeof worktree.branch === "string") &&
-          (worktree.source === "session" || worktree.source === "command")) return worktree;
-      return null;
+      return verifiedWorktree(await worktreeRequest("web/worktree/current", params));
+    },
+    async catalogWorktree(id) {
+      const peer = socket;
+      if (!catalogSessionById(id) || catalogWorktreeUnsupportedPeer === peer) return null;
+      try {
+        return verifiedWorktree(await request("web/catalog/worktree", { threadId: id }));
+      } catch (error) {
+        if (error.code !== -32601) throw error;
+        if (peer === socket) catalogWorktreeUnsupportedPeer = peer;
+        return null;
+      }
     },
     async listWorktrees() {
       const { worktrees } = await worktreeRequest("web/worktree/list");

@@ -3361,6 +3361,24 @@ function worktreeForStatus() {
 function worktreeDialogOpen() {
   return $("dialog").open && ($("status-panel") || $("pwd-facts"));
 }
+function showWorktree(node, tree, currentTree, label = tree.source === "command" ? "Command worktree" : "Worktree") {
+  const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
+  if (node.title !== text) {
+    const path = button("", "worktree-path", () => {
+      const value = tree.path;
+      const current = () => path.isConnected && currentTree()?.path === value;
+      if (current()) void copyText(value, "Worktree path copied", "Copy this worktree path", false, current);
+    });
+    path.title = tree.path;
+    path.setAttribute("aria-label", `Copy worktree path ${tree.path}`);
+    path.append(el("bdi", "", tree.path));
+    const branch = el("span", "worktree-branch");
+    branch.append(" · ", el("bdi", "", tree.branch ?? "detached HEAD"));
+    node.replaceChildren(label + " · ", path, branch);
+    setTitle(node, text);
+  }
+  node.hidden = false;
+}
 function updateWorktreeLabel(thread, refresh = false) {
   const directory = client.worktreeDirectory;
   const headerVisible = lastHeaderProfile?.directory && !sessionDetailsCollapsed();
@@ -3393,23 +3411,7 @@ function updateWorktreeLabel(thread, refresh = false) {
     visit.tree = previous && tree && previous.path === tree.path &&
       previous.branch === tree.branch && previous.source === tree.source ? previous : tree;
     if (!tree) { worktreeLabel.hidden = true; return; }
-    const label = tree.source === "command" ? "Command worktree" : "Worktree";
-    const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
-    if (worktreeLabel.title !== text) {
-      const path = button("", "worktree-path", () => {
-        const value = tree.path;
-        const current = () => path.isConnected && worktreeForStatus()?.path === value;
-        if (current()) void copyText(value, "Worktree path copied", "Copy this worktree path", false, current);
-      });
-      path.title = tree.path;
-      path.setAttribute("aria-label", `Copy worktree path ${tree.path}`);
-      path.append(el("bdi", "", tree.path));
-      const branch = el("span", "worktree-branch");
-      branch.append(" · ", el("bdi", "", tree.branch ?? "detached HEAD"));
-      worktreeLabel.replaceChildren(label + " · ", path, branch);
-      setTitle(worktreeLabel, text);
-    }
-    worktreeLabel.hidden = false;
+    showWorktree(worktreeLabel, tree, worktreeForStatus);
   }).catch(error => {
     visit.unsupported = error.code === -32601;
     if (worktreeVisit === visit) {
@@ -4866,6 +4868,7 @@ function syncPreviewDirectory(id, path) {
     catalogPreview.directoryId = id;
     previewPathDetails.open = false;
     previewDirectory.textContent = $("catalog-preview-path-full").textContent = path;
+    previewDirectory.setAttribute("aria-label", `Copy working directory ${path}`);
     previewDirectory.parentElement.hidden = !path;
     fitPreviewDirectory();
     if (focused) {
@@ -4878,13 +4881,14 @@ function syncPreviewDirectory(id, path) {
   const short = path && compactSessionDirectory(path);
   if (label.textContent !== short) label.textContent = short;
 }
-$("catalog-preview-path-copy").onclick = () => {
+previewDirectory.onclick = $("catalog-preview-path-copy").onclick = () => {
   const view = currentCatalogPreview();
   if (!view) return;
   const id = view.id, path = previewDirectory.textContent;
   const current = () => catalogPreview === view && view.id === id && view.account === state.catalogAccount &&
     !draftScope.pending && !accountResetting && previewMember(id)?.cwd === path &&
-    previewPathDetails.open && previewPanel.open && previewDirectory.textContent === path;
+    (previewPathDetails.hidden || previewPathDetails.open) && previewPanel.open &&
+    previewPanel.dataset.checkout !== "same" && previewDirectory.textContent === path;
   if (path && current()) void copyText(path, "Working directory copied", "Copy this working directory", false, current);
 };
 function visiblePreviewEntry(id) {
@@ -4895,6 +4899,61 @@ function previewMember(id) {
   return catalogOwner === state.catalogAccount && visiblePreviewEntry(id)
     ? client.catalogSessionById(id)
     : null;
+}
+const previewWorktree = $("catalog-preview-worktree");
+function clearPreviewWorktree() {
+  previewWorktree.hidden = true;
+  previewWorktree.replaceChildren();
+  previewWorktree.removeAttribute("title");
+  delete previewPanel.dataset.checkout;
+}
+function syncPreviewBranch(thread, tree) {
+  const branch = recordedGitBranch(thread.gitInfo);
+  const field = $("catalog-preview-branch");
+  const label = branch && tree && branch !== tree.branch ? "Recorded branch · " : "";
+  if (field.textContent !== label + (branch ?? ""))
+    field.replaceChildren(...(branch ? [label, recordedBranchBadge(branch)] : []));
+  field.hidden = !branch || branch === tree?.branch;
+}
+function currentPreviewWorktree() {
+  const read = catalogPreview?.checkout;
+  return read?.current() && read.tree;
+}
+function syncPreviewWorktree(view, thread, refresh = false) {
+  if (!thread || state.connection !== "connected") return;
+  const { id, cwd } = thread;
+  const version = [id, cwd, thread.updatedAt, thread.status?.type];
+  const same = sameRowVersion(view.checkout?.version, version);
+  if (same && (!refresh || view.checkout.loading)) return;
+  const read = view.checkout = { version, loading: true, tree: same ? view.checkout.tree : null };
+  if (!same) clearPreviewWorktree();
+  read.current = () => {
+    if (catalogPreview !== view || view.checkout !== read || view.id !== id || !previewPanel.open ||
+        view.account !== state.catalogAccount || draftScope.pending || accountResetting || state.connection !== "connected") return false;
+    const row = previewMember(id);
+    return row && row.cwd === cwd;
+  };
+  requestAnimationFrame(async () => {
+    let tree;
+    try {
+      if (!read.current() || document.hidden) return;
+      tree = await client.catalogWorktree(id);
+    } catch {
+      // The recorded directory remains available when the host cannot verify a checkout.
+    } finally {
+      read.loading = false;
+    }
+    if (!read.current()) return;
+    read.tree = tree;
+    syncPreviewBranch(previewMember(id), tree);
+    if (!tree) return clearPreviewWorktree();
+    const sameDirectory = tree.path === cwd;
+    const restoreFocus = sameDirectory && previewDirectory.parentElement.contains(document.activeElement);
+    previewPanel.dataset.checkout = sameDirectory ? "same" : "different";
+    showWorktree(previewWorktree, tree, currentPreviewWorktree,
+      sameDirectory ? "Working directory and worktree" : undefined);
+    if (restoreFocus) previewWorktree.querySelector("button").focus({ preventScroll: true });
+  });
 }
 function previewText(field, text, pattern = catalogMatch, end = text.length) {
   const cached = catalogPreview.textFields ??= new Map();
@@ -5100,6 +5159,7 @@ function syncCatalogPreview(calendarChanged = false) {
   const thread = previewMember(id);
   if (!thread) return closeCatalogPreview();
   client.setFocusedPreview(id);
+  syncPreviewWorktree(view, thread);
   const lastActive = recency(thread);
   if (view.lastActive !== lastActive || calendarChanged) {
     view.lastActive = lastActive;
@@ -5125,11 +5185,7 @@ function syncCatalogPreview(calendarChanged = false) {
   const host = $("catalog-preview-badge");
   const badge = pill(thread, host.firstElementChild, runtime);
   if (!host.firstElementChild?.isEqualNode(badge)) host.replaceChildren(badge);
-  const branch = recordedGitBranch(thread.gitInfo);
-  const branchField = $("catalog-preview-branch");
-  if (branchField.textContent !== (branch ?? ""))
-    branchField.replaceChildren(...(branch ? [recordedBranchBadge(branch)] : []));
-  branchField.hidden = !branch;
+  syncPreviewBranch(thread, view.checkout?.tree);
   const turnId = reviewableFailureId(thread);
   if (turnId !== view.failure?.turnId || id !== view.failure?.id)
     view.failure = turnId ? { id, turnId, account: view.account } : null;
@@ -5225,6 +5281,8 @@ function closeCatalogPreview(restore = true) {
   syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
+  clearPreviewWorktree();
+  previewDirectory.removeAttribute("aria-label");
   client.setFocusedPreview(null);
   for (const control of previewPanel.querySelectorAll(".preview-message-heading button")) {
     control.messageTarget = null;
@@ -24931,6 +24989,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
   $("refresh").disabled = true;
 }
 function refreshVisibleSession() {
+  if (!document.hidden && catalogPreview) syncPreviewWorktree(catalogPreview, previewMember(catalogPreview.id), true);
   if (
     document.hidden ||
     fileWindow ||
