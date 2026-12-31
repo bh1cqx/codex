@@ -9273,6 +9273,7 @@ export function createAgentClient({
       }
       return retry.attempt;
     }
+    retry.released = opening?.released === true;
     if (opening?.watching) watching();
     else schedule();
     if (!opening || opening.released) watchWriter(id);
@@ -9660,7 +9661,13 @@ export function createAgentClient({
                 await resume(false);
                 return;
               } catch (retryError) {
-                if (resumed || (retryError.message !== error.message && retryError.code !== -32001)) throw retryError;
+                if (resumed) {
+                  if (!fromOrigin && subscription === id) subscription = null;
+                  request("thread/unsubscribe", { threadId: id }).catch(() => {});
+                  throw retryError;
+                }
+                if (retryError.message !== error.message && retryError.code !== -32001 && !serverDraining(retryError))
+                  throw retryError;
               }
             }
             page = await historyRead;

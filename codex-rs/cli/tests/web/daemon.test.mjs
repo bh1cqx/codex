@@ -8346,6 +8346,39 @@ test("a released writer can replace the pending saved page on a verified visit",
   }
 });
 
+test("a released writer keeps its opening transcript when the daemon starts draining", async t => {
+  const id = projectRow(1).id;
+  const metadata = row(id, 1, { ephemeral: false, canAcceptDirectInput: true });
+  const shutdown = { ...drainingError, data: { ...drainingError.data, queueDuringDrain: true } };
+  let resumes = 0, history;
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize")
+      p.respond(q, { userAgent: "codex/0.181.0", webDaemonDrain: true });
+    else if (q.method === "thread/resume" && q.params.threadId === id) {
+      const error = ++resumes === 1 ? { code: -32600, message: `thread ${id} already has an active writer` } : shutdown;
+      p.receive({ id: q.id, error });
+    } else if (q.method === "thread/read" && q.params.threadId === id) p.respond(q, { thread: metadata });
+    else if (q.method === "thread/turns/list" && q.params.threadId === id) {
+      if (!history) history = q;
+      else p.respond(q, page([turn("kept")]));
+    } else if (q.method === "thread/list" && q.params.includedThreadIds) p.respond(q, page([metadata]));
+    else return false;
+    return true;
+  });
+  const opening = client.openThread(id);
+  await until(() => history);
+  peer.notify("web/daemon/drainState", { draining: true, drainId: "later", canForce: false });
+  peer.notify("web/session/writerReleased", { threadId: id });
+  await until(() => resumes === 2);
+  peer.respond(history, page([turn("kept")]));
+  await opening;
+  assert(client.showingSavedHistory);
+  assert.equal(client.state.turns[0].id, "kept");
+  peer.notify("web/session/writerReleased", { threadId: id });
+  await until(() => client.queueDuringDrain);
+  assert.equal(client.state.thread.canAcceptDirectInput, false);
+});
+
 test("a writer release during a pending retry is consumed once after the reply", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rowA = row("a", 1, { canAcceptDirectInput: true });
