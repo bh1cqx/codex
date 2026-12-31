@@ -717,9 +717,10 @@ export function sessionDiff(turns, cwd = "") {
     current = new Map(),
     turnOrder = new Map(turns.map((turn, index) => [turn.id, index]));
   function record(change, turnId, sourceFile, priorFile) {
-    const { oldPath, newPath, kind, text, itemId } = change;
+    const { oldPath, newPath, kind, itemId } = change;
     const path = newPath || oldPath;
     if (!path) {
+      const text = change.text;
       if (text) other.push({ turnId, text, ...(itemId && { itemId }) });
       return;
     }
@@ -751,8 +752,12 @@ export function sessionDiff(turns, cwd = "") {
     for (const alias of [oldPath, newPath])
       if (alias && !file.aliases.includes(alias)) file.aliases.push(alias);
     keepFormerPaths(file, change.formerPaths);
+    let text;
     file.patches.push({
-      turnId, text, kind, oldPath, newPath, ...(itemId && { itemId }),
+      turnId, kind, oldPath, newPath, ...(itemId && { itemId }),
+      get text() {
+        return text ??= change.text;
+      },
     });
     current.set(key, file);
   }

@@ -154,6 +154,27 @@ test("an aggregate patch can supply a file without reading the duplicate item bo
   );
 });
 
+test("listing changed files leaves their patch bodies unread until a reader opens them", () => {
+  for (const [type, expected] of [["add", "+first\r\n+\n+last"], ["delete", "-first\r\n-\n-last"]]) {
+    let reads = 0;
+    const file = {
+      path: "survey.txt",
+      kind: { type },
+      get diff() {
+        reads++;
+        return "first\r\n\nlast";
+      },
+    };
+    const diff = sessionDiff([turn("t", [file])], cwd);
+    assert.deepEqual(diff.files.map(f => f.path), ["survey.txt"]);
+    assert.equal(reads, 0);
+    const patch = diff.files[0].patches[0];
+    assert.equal(patch.text, expected);
+    assert.equal(JSON.parse(JSON.stringify(patch)).text, expected);
+    assert.equal(reads, 1);
+  }
+});
+
 test("parses native moves and Git quoted rename/edit headers, including reused aliases", () => {
   const raw = String.raw`diff --git "a/old \303\251" "b/new \303\251"
 similarity index 90%
