@@ -496,12 +496,11 @@ impl LocalThreadStore {
         thread_id: ThreadId,
     ) -> ThreadStoreResult<Option<ThreadHistoryMode>> {
         let (recorder, _, mode) = live_writer::live_writer_parts(self, thread_id).await?;
-        let pending = recorder
-            .unpersisted_session_meta()
-            .await
-            .map_err(|error| ThreadStoreError::Internal {
+        let pending = recorder.unpersisted_session_meta().await.map_err(|error| {
+            ThreadStoreError::Internal {
                 message: error.to_string(),
-            })?;
+            }
+        })?;
         Ok(pending.is_none().then_some(mode))
     }
 
