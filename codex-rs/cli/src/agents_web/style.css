@@ -63,6 +63,7 @@
   --font-georgia: Georgia, "Liberation Serif", serif;
   --font-palatino: "Palatino Linotype", Palatino, "Book Antiqua", P052, Georgia, serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --catalog-title-font: var(--title-font-family, var(--list-font-family, var(--general-font-family, var(--font-palatino))));
   --mono: var(--general-font-family, var(--font-mono));
   --prompt-font-size: var(--desktop-prompt-font-size);
   --reply-font-size: var(--desktop-reply-font-size);
@@ -72,11 +73,11 @@
   color: var(--ink);
   background: var(--canvas);
 }
-#catalog, #navigator, #catalog-preview, #archive-preview, .theme-preview-head {
+#catalog, #navigator, #catalog-preview, #archive-preview, #inbox-list-pane, .theme-preview-head {
   --mono: var(--list-font-family, var(--general-font-family, var(--font-mono)));
   font-family: var(--list-font-family, inherit);
 }
-#conversation, .theme-preview-row {
+#conversation, #inbox-detail, .theme-preview-row {
   --mono: var(--session-font-family, var(--general-font-family, var(--font-mono)));
   font-family: var(--session-font-family, inherit);
 }
@@ -87,11 +88,11 @@
 #terminal-screens {
   --mono: var(--font-mono);
 }
-#conversation-title, #session-full-title, #side-main-name, .side-chat-title, #recent-side-chats button > bdi {
+#conversation-title, #session-full-title, #inbox-owner, #side-main-name, .side-chat-title, #recent-side-chats button > bdi {
   font-family: var(--title-font-family, var(--session-font-family, inherit));
 }
 #catalog-preview-title, #archive-preview-name, .finder-session-title, .menu-session-title,
-.catalog-side-chat > bdi {
+.catalog-side-chat > bdi, .inbox-session {
   font-family: var(--title-font-family, inherit);
 }
 @media (max-width: 760px) {
@@ -1993,7 +1994,7 @@ kbd {
 .theme-preview-head strong {
   text-align: start;
   color: color-mix(in srgb, var(--accent) 55%, var(--ink));
-  font-family: var(--title-font-family, var(--list-font-family, var(--general-font-family, var(--font-palatino))));
+  font-family: var(--catalog-title-font);
   font-size: calc(var(--other-font-size, 14px) + 2px);
   font-weight: 600;
   line-height: 1.25;
@@ -8054,6 +8055,10 @@ dialog h2 {
   font: inherit;
 }
 #font-families label, #font-families select { min-width: 0; }
+#font-families [data-font-role="title"] { font-family: var(--catalog-title-font); }
+#font-families [data-font-role="list"] { font-family: var(--list-font-family, inherit); }
+#font-families [data-font-role="session"] { font-family: var(--session-font-family, inherit); }
+#font-families [data-font-role="code"] { font-family: var(--code-font-family, var(--font-mono)); }
 .font-family-overrides {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));

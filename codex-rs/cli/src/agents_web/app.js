@@ -20759,10 +20759,6 @@ function openPreferences(initial) {
         ? draft[key][role]
         : saved;
       select.value = value ?? "";
-      if (key === "fontFamilies") {
-        const family = value ? `var(--font-${value})` : "";
-        if (select.style.fontFamily !== family) select.style.fontFamily = family;
-      }
     }
     for (const input of headerControls) {
       const { name, value } = input;

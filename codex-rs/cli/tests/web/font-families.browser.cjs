@@ -5,7 +5,7 @@ const { mockPreferences } = require("./preferences.browser.cjs");
 
 const id = "00000000-0000-4000-8000-000000000001";
 const row = { id, name: "Reading notes", preview: "Read the report", cwd: "/project",
-  updatedAt: 20, status: { type: "idle" }, historyMode: "paginated", canAcceptDirectInput: true };
+  updatedAt: 20, status: { type: "active", activeFlags: ["waitingOnApproval"] }, historyMode: "paginated", canAcceptDirectInput: true };
 const turn = { id: "last", status: "completed", items: [
   { id: "answer", type: "agentMessage", phase: "final_answer", text: "Read `report.txt` before saving." },
 ] };
@@ -68,6 +68,9 @@ async function verify(browser) {
 
     let editor = await open(tab);
     const choose = (label, value) => editor.getByRole("combobox", { name: label, exact: true }).selectOption(value);
+    const picker = role => `#font-families [data-font-role="${role}"]`;
+    await family(tab, picker("title"), /Palatino/);
+    await family(tab, picker("code"), /monospace/);
     await choose("General font", "georgia");
     await family(tab, ".row-title", /Georgia/);
     await family(tab, "#catalog", /Georgia/);
@@ -76,6 +79,7 @@ async function verify(browser) {
     await choose("Session list", "verdana");
     await family(tab, ".row-title", /Verdana/);
     await family(tab, ".theme-preview-head strong", /Verdana/);
+    await family(tab, picker("title"), /Verdana/);
     await family(tab, ".theme-preview-head .pill", /Verdana/);
     await choose("Session titles", "palatino");
     await choose("Theme", "nord");
@@ -87,11 +91,21 @@ async function verify(browser) {
     await family(tab, ".theme-preview-head strong", /Palatino/);
     await family(tab, ".theme-preview-row:last-child > :last-child", /Inter/);
     await family(tab, ".theme-preview-row code", /Georgia/);
+    await family(tab, picker("code"), /Georgia/);
     await editor.getByRole("button", { name: "Save", exact: true }).click();
     await expect(editor).toBeHidden();
     await family(pop, "#conversation-title", /Palatino/);
     await family(pop, '[data-item-id="answer"] p', /Inter/);
     await family(pop, '[data-item-id="answer"] code', /Georgia/);
+    await tab.locator('#filters [data-filter="attention"]').click();
+    await tab.locator("#open-decision-inbox").click();
+    await family(tab, ".inbox-session", /Palatino/);
+    await family(tab, ".inbox-cwd", /Verdana/);
+    await tab.locator(".inbox-entry").click();
+    await family(tab, "#inbox-owner", /Palatino/);
+    await family(tab, "#inbox-directory", /Inter/);
+    await tab.locator("#inbox-close").click();
+    await tab.locator('#filters [data-filter="all"]').click();
     const families = { general: "georgia", title: "palatino", list: "verdana", session: "inter", code: "georgia" };
     assert.deepEqual(service.patches, [{ fontFamilies: families, palette: "nord", colorScheme: "dark" }]);
 
