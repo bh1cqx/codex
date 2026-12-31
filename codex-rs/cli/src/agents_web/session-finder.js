@@ -102,7 +102,7 @@ export function installSessionFinder({
   isActiveSession,
   activeOperation,
   recentSideTitle,
-  activeSideBadge,
+  sideBadge,
   statusText,
   failureReason,
   agentOutcomes,
@@ -1419,8 +1419,9 @@ export function installSessionFinder({
             "aria-label",
             [row.title, row.detail, branch?.title].filter(Boolean).join(", "),
           );
-        } else if (row.sideChat?.active && activeSideBadge) {
-          detail.append(activeSideBadge("Active side chat"), " · ", row.sideParentTitle);
+        } else if ((row.sideChat?.active || row.sideChat?.idle === true) && sideBadge) {
+          const badge = row.sideChat.active ? sideBadge("Active side chat") : sideBadge("Idle side chat", "idle");
+          detail.append(badge, " · ", row.sideParentTitle);
         } else if (row.timeRange) {
           const { start, end } = row.timeRange;
           appendSavedExcerpt(detail, row.detail, matchAt(row.detail, start, end, false));
@@ -2360,7 +2361,7 @@ export function installSessionFinder({
   function sideChatRow(parent, chat, siblings, match, exactId) {
     if (!chat || (!chat.active && (scope || !match))) return;
     const title = recentSideTitle(chat, siblings);
-    const kind = chat.active ? "Active side chat" : "Recent side chat";
+    const kind = chat.active ? "Active side chat" : chat.idle === true ? "Idle side chat" : "Recent side chat";
     const sideParentTitle = threadTitle(parent);
     const detail = `${kind} · ${sideParentTitle}`;
     if (!match || match.test(title) || match.test(chat.id) || (chat.active && match.test(detail)))

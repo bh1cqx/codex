@@ -456,7 +456,9 @@ impl Temporary {
             if method == "thread/status/changed" {
                 self.snapshot["thread"]["status"] = params["status"].clone();
             } else if method == "turn/started" {
-                self.snapshot["thread"]["status"]["type"] = json!("active");
+                if self.snapshot["thread"]["status"]["type"] != "active" {
+                    self.snapshot["thread"]["status"] = json!({"type":"active","activeFlags":[]});
+                }
                 self.active_turn =
                     Some(json!({"id":params["turn"]["id"],"status":"inProgress","items":[]}));
             } else if method == "turn/completed"
