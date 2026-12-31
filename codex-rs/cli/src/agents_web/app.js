@@ -1276,6 +1276,7 @@ function recordDraftDelivery(change) {
                 : draft,
             ),
           ),
+          true,
         );
         if (!saved) {
           schedule();

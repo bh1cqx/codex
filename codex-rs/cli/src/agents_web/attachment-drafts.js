@@ -322,7 +322,7 @@ export class TabAttachmentDrafts {
     return files;
   }
   // Text and attachment names take precedence over cached image bytes.
-  saveValue(key, value) {
+  saveValue(key, value, keepDeliveryFiles = false) {
     try {
       if (fits(key, value)) return true;
       if (!this.#threads.size) return false;
@@ -332,7 +332,7 @@ export class TabAttachmentDrafts {
         const draft = this.#draft(thread);
         for (let file of draft?.refs ?? draft ?? empty) {
           const body = bodyKey(thread, file.id);
-          if (!bodies.has(this.scope + body)) continue;
+          if (!bodies.has(this.scope + body) || (keepDeliveryFiles && this.retained(thread, file.id))) continue;
           let url;
           if (draft.refs) {
             if (!file.body) continue;

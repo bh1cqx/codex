@@ -626,7 +626,7 @@ async function largeDraftFiles(browser) {
     assert(await send.isDisabled());
   } finally { await ctx.close(); }
 }
-async function recoverSubmittedDocuments(browser) {
+async function recoverSubmittedDocuments(browser, fullStorage = false) {
   const ctx = await browser.newContext(), page = await ctx.newPage(), thread = ids[0];
   const names = Array.from({ length: 12 }, (_, i) => i === 0 ? "Roadmap.docx" : i === 1 ? "LICENSE" : `Notes ${i}.dat`);
   const files = names.map((name, i) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.alloc(i === 1 ? 0 : 192 * 1024, i + 1) }));
@@ -655,6 +655,17 @@ async function recoverSubmittedDocuments(browser) {
     await editor.fill("Read the files.");
     await page.locator("#image-files").setInputFiles(files);
     await page.locator("#send:enabled").waitFor();
+    if (fullStorage) await page.evaluate(() => {
+      const storage = Storage.prototype.setItem;
+      const count = () => Object.keys(sessionStorage).filter(key => key.startsWith("codex-attachment-body:")).length;
+      const limit = count() - 1;
+      Storage.prototype.setItem = function(key, value) {
+        if ((key === "codex-pending-side-drafts" && count() > limit) ||
+            (key.startsWith("codex-attachment-body:") && this.getItem(key) === null && count() >= limit))
+          throw new DOMException("Quota reached", "QuotaExceededError");
+        return storage.call(this, key, value);
+      };
+    });
     await send.click();
     await uploading;
     const saved = await page.evaluate(() => ({
@@ -662,8 +673,13 @@ async function recoverSubmittedDocuments(browser) {
       files: Object.keys(sessionStorage).filter(key => key.startsWith("codex-attachment-body:")).length,
     }));
     assert.equal(saved.files, files.length);
-    assert.deepEqual(JSON.parse(saved.receipt)[0].images.map(file => file.storedPart?.name), names);
-    assert(!saved.receipt.includes("base64,"));
+    if (fullStorage) {
+      assert.equal(saved.receipt, null);
+      assert(await editor.evaluate(node => node.readOnly));
+    } else {
+      assert.deepEqual(JSON.parse(saved.receipt)[0].images.map(file => file.storedPart?.name), names);
+      assert(!saved.receipt.includes("base64,"));
+    }
     await page.reload();
     const recovery = page.locator("#side-draft-recovery");
     await page.waitForFunction(() => !document.getElementById("side-draft-recovery").hidden ||
@@ -910,6 +926,7 @@ async function saveTextUnderQuota(browser) {
     await draftFileRetention(browser);
     await largeDraftFiles(browser);
     await recoverSubmittedDocuments(browser);
+    await recoverSubmittedDocuments(browser, true);
     await verifyFileUploads(browser);
     await readAttachmentReferences(browser);
     await saveTextUnderQuota(browser);
