@@ -261,10 +261,27 @@ pub enum SavedSessionSort {
     Created,
 }
 
+/// Live status reported by the selected session host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SavedSessionActivity {
+    Working,
+    Idle,
+}
+
+impl SavedSessionActivity {
+    fn matches(self, status: &ThreadStatus) -> bool {
+        matches!(
+            (self, status),
+            (Self::Working, ThreadStatus::Active { .. }) | (Self::Idle, ThreadStatus::Idle)
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct SavedSessionScope<'a> {
     pub archived: bool,
     pub current_account_only: bool,
+    pub activity: Option<SavedSessionActivity>,
     pub cwds: &'a [String],
     pub model_providers: &'a [String],
     pub git_branch: Option<&'a str>,
@@ -288,6 +305,7 @@ pub async fn run_saved_session_query(
     SavedSessionScope {
         archived,
         current_account_only: false,
+        activity: None,
         cwds: cwd.as_slice(),
         model_providers: &[],
         git_branch: None,
@@ -317,6 +335,7 @@ pub async fn visit_saved_sessions(
     SavedSessionScope {
         archived,
         current_account_only: false,
+        activity: None,
         cwds: cwd.as_slice(),
         model_providers: &[],
         git_branch: None,
@@ -677,13 +696,16 @@ async fn read_session_pages(
     } else {
         scope.sources.iter().map(|source| source.kind()).collect()
     };
-    if let Some(count) = output.count_writer()
+    if scope.activity.is_none()
+        && let Some(count) = output.count_writer()
         && let Some(total) = native_saved_count(server, scope, query, &kinds, limit).await?
     {
         *count = total;
         return Ok(());
     }
-    if let Some(ids) = output.compact_id_writer() {
+    if scope.activity.is_none()
+        && let Some(ids) = output.compact_id_writer()
+    {
         if visit_id_pages(server, scope, query, &kinds, maximum, ids).await? {
             return Ok(());
         }
@@ -692,6 +714,27 @@ async fn read_session_pages(
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
     let mut source = SourcePages::new(kinds, scope, table, /*try_title_matches*/ true);
+    if scope.activity.is_some()
+        && matches!(
+            query,
+            SavedSessionQuery::Titles(_) | SavedSessionQuery::TitlesIgnoringCase(_)
+        )
+        && same_history_build(server)
+    {
+        // The catalog accepts up to 100 included IDs. Larger live sets use the ordinary sorted pages.
+        let loaded = server
+            .thread_loaded_list(codex_app_server_protocol::ThreadLoadedListParams {
+                cursor: None,
+                limit: Some(100),
+            })
+            .await?;
+        if loaded.next_cursor.is_none() && loaded.data.len() <= 100 {
+            if loaded.data.is_empty() {
+                return Ok(());
+            }
+            source.loaded_ids = Some(loaded.data);
+        }
+    }
     let result = visit_sources(
         server,
         scope,
@@ -1027,6 +1070,7 @@ const SEARCH_ROLE_UNSUPPORTED: &str = "This server cannot confirm the message au
 const ALL_PROVIDERS_UNSUPPORTED: &str = "The selected server cannot list sessions across all model providers (thread/list modelProviders).";
 
 struct SourcePages {
+    loaded_ids: Option<Vec<String>>,
     table: bool,
     try_title_matches: bool,
     kinds: Vec<ThreadSourceKind>,
@@ -1054,6 +1098,7 @@ impl SourcePages {
         try_title_matches: bool,
     ) -> Self {
         Self {
+            loaded_ids: None,
             table,
             try_title_matches,
             kinds,
@@ -1064,7 +1109,7 @@ impl SourcePages {
             exhausted: false,
             request_range: scope.range,
             request_created: scope.created,
-            scan_full_pages: false,
+            scan_full_pages: scope.activity.is_some(),
             skipped_since_match: 0,
             unscoped: false,
             branch_rejected: false,
@@ -1134,13 +1179,14 @@ impl SourcePages {
                         SavedSessionQuery::Titles(term) => term.clone(),
                         _ => None,
                     };
-                    let params = list_params(
+                    let mut params = list_params(
                         &request_scope,
                         &self.kinds,
                         search,
                         self.cursor.clone(),
                         Some(limit),
                     );
+                    params.included_thread_ids.clone_from(&self.loaded_ids);
                     let result = if let SavedSessionQuery::TitlesIgnoringCase(matcher) = query {
                         self.title_matches_page(server, params, matcher).await
                     } else {
@@ -1209,6 +1255,10 @@ impl SourcePages {
                     !cursor.is_empty() && self.seen_cursors.insert(cursor.clone()),
                     "The server returned a repeated or empty session cursor."
                 );
+            }
+            if let Some(filter) = scope.activity {
+                self.rows
+                    .retain(|(thread, _)| filter.matches(&thread.status));
             }
             if !scope.range.is_unbounded() || !scope.created.is_unbounded() {
                 // Older catalogs mix second and millisecond storage. A later page can return to the range.

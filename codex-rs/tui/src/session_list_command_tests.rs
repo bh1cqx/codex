@@ -46,6 +46,7 @@ async fn list_sessions(
         server,
         &SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -330,6 +331,7 @@ async fn requested_sources_filter_each_page_before_the_limit() -> color_eyre::Re
         });
         let scope = SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -416,6 +418,7 @@ async fn branch_filter_checks_each_page_on_servers_that_ignore_or_reject_it()
             });
             let scope = SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 created: Default::default(),
                 archived: content,
                 cwds: &[],
@@ -529,6 +532,7 @@ async fn unconfirmed_provider_pages_use_full_rows_before_applying_the_limit()
             });
             let scope = SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 model_providers: &["Local".into(), "hosted".into()],
                 git_branch: None,
                 archived: false,
@@ -612,6 +616,7 @@ async fn legacy_interactive_fallback_preserves_explicit_sources() -> color_eyre:
         }
         let scope = SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -704,6 +709,7 @@ async fn creation_order_merges_split_sources_across_pages_after_filtering_update
         });
         let scope = SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: SessionUpdateRange {
                 since: Some(1),
                 before: Some(2),
@@ -817,6 +823,7 @@ async fn content_search_keeps_server_snippets_with_their_threads() -> color_eyre
             &mut server,
             &SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 created: Default::default(),
                 model_providers: &[],
                 git_branch: None,
@@ -1142,6 +1149,7 @@ async fn repeated_directories_keep_one_order_and_limit_on_array_and_scalar_serve
             });
             let scope = SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 archived: true,
                 cwds: &dirs,
                 model_providers: &[],
@@ -1367,6 +1375,7 @@ async fn creation_and_update_ranges_check_every_page_of_older_catalogs() -> colo
             };
             let scope = SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 archived: content,
                 cwds: &[],
                 model_providers: &[],
@@ -1649,6 +1658,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
         };
         let scope = SavedSessionScope {
             current_account_only: false,
+            activity: None,
             sources: &[],
             archived: false,
             cwds: &[],
@@ -1692,6 +1702,7 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
 async fn native_saved_counts_preserve_filters_limits_and_errors() -> color_eyre::Result<()> {
     let scope = SavedSessionScope {
         current_account_only: false,
+        activity: None,
         archived: true,
         cwds: &["/first".into(), "/second".into()],
         model_providers: &["Local".into()],
@@ -1856,6 +1867,7 @@ async fn author_counts_fall_back_until_the_role_is_confirmed() -> color_eyre::Re
     });
     let scope = SavedSessionScope {
         current_account_only: false,
+        activity: None,
         archived: false,
         cwds: &[],
         git_branch: None,
@@ -1990,6 +2002,7 @@ async fn counting_restarts_without_double_counting_a_replayed_page() -> color_ey
         &mut server,
         &SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: Default::default(),
             sources: &[SavedSessionSource::Interactive],
             archived: false,
@@ -2078,6 +2091,7 @@ async fn stopping_or_failing_the_visitor_leaves_later_pages_unread() -> color_ey
             &mut server,
             &SavedSessionScope {
                 current_account_only: false,
+                activity: None,
                 created: Default::default(),
                 model_providers: &[],
                 git_branch: None,
@@ -2162,6 +2176,7 @@ async fn only_buffered_output_restarts_after_a_late_source_rejection() -> color_
         });
         let scope = SavedSessionScope {
             current_account_only: false,
+            activity: None,
             created: Default::default(),
             model_providers: &[],
             git_branch: None,
@@ -2250,5 +2265,88 @@ async fn empty_and_inverted_ranges_finish_before_connecting() -> color_eyre::Res
         err.to_string()
             .contains("start of the update range is after its end")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_status_counts_matching_rows_across_catalog_pages() -> color_eyre::Result<()> {
+    use super::SavedSessionActivity;
+
+    for activity in [SavedSessionActivity::Working, SavedSessionActivity::Idle] {
+        let (client, mut requests, _events) = CloudClient::channel(2);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let job = tokio::spawn(async move {
+            for page in 0..2 {
+                let request = requests.recv().await.expect("list page");
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected a request")
+                };
+                let ClientRequest::ThreadList { params, .. } = *rpc else {
+                    panic!("status needs catalog rows")
+                };
+                assert_eq!(params.limit, Some(100));
+                assert_eq!(params.cursor.as_deref(), (page == 1).then_some("older"));
+                let statuses = if page == 0 {
+                    vec![json!({"type":"notLoaded"}), json!({"type":"systemError"})]
+                } else {
+                    vec![
+                        json!({"type":"active","activeFlags":["waitingOnApproval"]}),
+                        json!({"type":"idle"}),
+                        json!({"type":"active","activeFlags":["waitingOnUserInput"]}),
+                    ]
+                };
+                let data: Vec<_> = statuses
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, status)| {
+                        let mut thread = row(page * 2 + i, 25 - i as i64, json!("cli"));
+                        thread["status"] = status;
+                        thread
+                    })
+                    .collect();
+                request
+                    .response
+                    .send(Ok(Ok(json!({
+                        "data":data,"nextCursor":(page==0).then_some("older")
+                    }))))
+                    .unwrap();
+            }
+        });
+        let scope = SavedSessionScope {
+            archived: false,
+            current_account_only: false,
+            activity: Some(activity),
+            cwds: &[],
+            model_providers: &[],
+            git_branch: None,
+            range: Default::default(),
+            created: Default::default(),
+            sort: SavedSessionSort::Updated,
+            sort_direction: SortDirection::Desc,
+            sources: &[],
+        };
+        let mut count = 0;
+        read_session_pages(
+            &mut server,
+            &scope,
+            &SavedSessionQuery::Titles(None),
+            Some(2),
+            &mut count,
+        )
+        .await?;
+        assert_eq!(
+            count,
+            if activity == SavedSessionActivity::Working {
+                2
+            } else {
+                1
+            }
+        );
+        job.await?;
+    }
     Ok(())
 }

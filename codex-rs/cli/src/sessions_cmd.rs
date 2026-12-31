@@ -30,6 +30,7 @@ use codex_protocol::queue_display::file_preview_label;
 use codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR;
 use codex_thread_store::LiteralMatcher;
 use codex_tui::HistoryTimeRange;
+use codex_tui::SavedSessionActivity;
 use codex_tui::SavedSessionQuery;
 use codex_tui::SavedSessionRow;
 use codex_tui::SavedSessionScope;
@@ -203,6 +204,14 @@ pub(crate) struct ListOptions {
     #[arg(long, conflicts_with_all = ["ids", "count", "json", "jsonl", "links"])]
     show_status: bool,
 
+    /// Only show sessions with a running turn, including turns waiting for approval or input.
+    #[arg(long, conflicts_with = "idle")]
+    working: bool,
+
+    /// Only show loaded sessions between turns.
+    #[arg(long)]
+    idle: bool,
+
     /// Include sessions updated at or after a UTC date, RFC 3339 timestamp, or lookback (e.g. 1h).
     #[arg(long, value_name = "WHEN", value_parser = parse_time_bound)]
     since: Option<TimeBound>,
@@ -280,6 +289,13 @@ pub(crate) async fn run(
     let scope = SavedSessionScope {
         archived: list.archived,
         current_account_only: list.links.is_some(),
+        activity: if list.working {
+            Some(SavedSessionActivity::Working)
+        } else if list.idle {
+            Some(SavedSessionActivity::Idle)
+        } else {
+            None
+        },
         cwds: &list.working_directories,
         model_providers: &list.model_providers,
         git_branch: list.git_branch.as_deref(),

@@ -106,6 +106,7 @@ pub use session_find_command::find_saved_turn_targets;
 pub use session_find_command::snippet_match_bytes;
 pub use session_find_command::visit_saved_occurrences;
 pub use session_list_command::HistoryTimeRange;
+pub use session_list_command::SavedSessionActivity;
 pub use session_list_command::SavedSessionQuery;
 pub use session_list_command::SavedSessionRow;
 pub use session_list_command::SavedSessionScope;
