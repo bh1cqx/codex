@@ -1,4 +1,25 @@
 const ccxBoot = (() => {
+  const themeKey = "codex-web-theme";
+  const palettes = new Set([
+    "github", "aurora", "ember", "lagoon", "velvet", "github-dimmed", "github-contrast",
+    "catppuccin", "nord", "solarized", "tokyo-night", "codex", "bright", "classic",
+  ]);
+  const validTheme = (palette, scheme) => palettes.has(palette) && ["system", "light", "dark"].includes(scheme);
+  let cachedTheme;
+  function rememberTheme({ palette, colorScheme }) {
+    const value = palette + "/" + colorScheme;
+    if (value === cachedTheme) return;
+    cachedTheme = value;
+    try { localStorage.setItem(themeKey, value); } catch {}
+  }
+  try {
+    cachedTheme = localStorage.getItem(themeKey);
+    const [palette, scheme, extra] = cachedTheme?.split("/") ?? [];
+    if (extra === undefined && validTheme(palette, scheme)) {
+      document.documentElement.dataset.palette = palette;
+      document.documentElement.dataset.colorScheme = scheme;
+    }
+  } catch {}
   const fontCacheKey = "codex-web-font-families";
   let cachedFonts = null;
   function paintFonts(families, draft) {
@@ -860,7 +881,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    applyFontFamilies, reportedStatus, catalogNeedsInput,
+    applyFontFamilies, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
     claimCatalog(list, entries) {
       if (!catalogPeer) return;

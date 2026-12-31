@@ -78,6 +78,8 @@ async function verify(browser) {
     await family(tab, ".theme-preview-head strong", /Verdana/);
     await family(tab, ".theme-preview-head .pill", /Verdana/);
     await choose("Session titles", "palatino");
+    await choose("Theme", "nord");
+    await editor.getByRole("radio", { name: "Dark", exact: true }).check();
     await choose("Conversation", "inter");
     await choose("Code", "georgia");
     await family(tab, ".row-title", /Palatino/);
@@ -91,8 +93,11 @@ async function verify(browser) {
     await family(pop, '[data-item-id="answer"] p', /Inter/);
     await family(pop, '[data-item-id="answer"] code', /Georgia/);
     const families = { general: "georgia", title: "palatino", list: "verdana", session: "inter", code: "georgia" };
-    assert.deepEqual(service.patches, [{ fontFamilies: families }]);
+    assert.deepEqual(service.patches, [{ fontFamilies: families, palette: "nord", colorScheme: "dark" }]);
 
+    editor = await open(tab);
+    await choose("Theme", "aurora");
+    await editor.getByRole("radio", { name: "Light", exact: true }).check();
     let release;
     const held = new Promise(resolve => { release = resolve; });
     const warm = await desktop.newPage();
@@ -101,7 +106,14 @@ async function verify(browser) {
       await warm.goto(origin + "/#token=test", { waitUntil: "commit" });
       await family(warm, "#session-list[data-boot-rows] .row-title", /Palatino/);
       await family(warm, "#session-list[data-boot-rows] .row-project", /Verdana/);
+      await expect(warm.locator("html")).toHaveAttribute("data-palette", "nord");
+      await expect(warm.locator("html")).toHaveCSS("color-scheme", "dark");
+      service.model.replaceOnDisk({ ...service.model.current, palette: "lagoon", colorScheme: "system" });
+      release();
+      await expect(warm.locator("html")).toHaveAttribute("data-palette", "lagoon");
+      await expect(warm.locator("html")).toHaveAttribute("data-color-scheme", "system");
     } finally { release(); await warm.close(); }
+    await editor.getByRole("button", { name: "Cancel" }).click();
 
     editor = await open(tab);
     const restore = () => editor.getByRole("button", { name: "Restore default fonts" }).click();

@@ -312,22 +312,6 @@ function validSessionColors(colors, allowClear = false) {
     )
   );
 }
-const PALETTES = new Set([
-  "github",
-  "aurora",
-  "ember",
-  "lagoon",
-  "velvet",
-  "github-dimmed",
-  "github-contrast",
-  "catppuccin",
-  "nord",
-  "solarized",
-  "tokyo-night",
-  "codex",
-  "bright",
-  "classic",
-]);
 const QUESTIONS = new Set([
   ELICITATION_REQUEST,
   "item/commandExecution/requestApproval",
@@ -3295,8 +3279,7 @@ export function createAgentClient({
     if (
       (width != null &&
         (!Number.isInteger(width) || width < 240 || width > 4096)) ||
-      !["system", "light", "dark"].includes(preferences?.colorScheme) ||
-      !PALETTES.has(preferences?.palette) ||
+      !ccxBoot.validTheme(preferences?.palette, preferences?.colorScheme) ||
       !["auto", "collapsed", "expanded"].includes(activityGroups) ||
       !["expanded", "collapsed"].includes(desktopActivityGroups) ||
       !["expanded", "collapsed"].includes(mobileActivityGroups) ||
