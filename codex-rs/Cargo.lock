@@ -2330,6 +2330,7 @@ dependencies = [
 name = "codex-app-server-client"
 version = "0.181.0-alpha.34"
 dependencies = [
+ "base64 0.22.1",
  "codex-api",
  "codex-app-server",
  "codex-app-server-protocol",
@@ -2350,6 +2351,7 @@ dependencies = [
  "codex-protocol",
  "codex-uds",
  "codex-utils-absolute-path",
+ "codex-utils-path",
  "codex-utils-path-uri",
  "color-eyre",
  "futures",

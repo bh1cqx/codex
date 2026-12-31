@@ -27,8 +27,10 @@ pub use codex_cloud_client::EnvironmentSelection;
 pub use codex_cloud_client::ProjectEnvironment;
 pub use codex_cloud_client::SavedEnvironment;
 mod path;
+mod prompt_file;
 use codex_app_server_remote_client as remote;
 use codex_app_server_remote_client::event_queue;
+pub use prompt_file::upload_prompt_file;
 mod remote_addr;
 pub use cloud::CLOUD_RECOVERY_NETWORK_BLOCKED;
 pub use cloud::CloudClient;
@@ -121,6 +123,22 @@ const IN_PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 pub use codex_app_server_remote_client::AppServerEvent;
 pub use codex_app_server_remote_client::RequestResult;
 pub use codex_app_server_remote_client::TypedRequestError;
+
+/// Whether the server does not recognize the requested RPC method.
+pub fn is_method_not_found(error: &TypedRequestError) -> bool {
+    let TypedRequestError::Server { method, source } = error else {
+        return false;
+    };
+    // Older servers report an unknown method as an invalid request during deserialization.
+    source.code == -32601
+        || (source.code == -32600
+            && (source
+                .message
+                .contains(&format!("unknown variant `{method}`"))
+                || (source.message.contains("unknown method")
+                    && source.message.contains(method.as_str()))))
+}
+
 use codex_app_server_remote_client::decode_typed_response;
 
 #[derive(Clone)]

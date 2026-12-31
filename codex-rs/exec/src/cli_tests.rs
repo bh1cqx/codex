@@ -279,3 +279,40 @@ fn subagent_flags_require_a_fresh_local_exec_prompt() {
         assert!(cli.apply_launch_flags().is_err());
     }
 }
+
+#[test]
+fn prompt_files_follow_command_line_order_including_resume_and_fork_options() {
+    for subcommand in [vec![], vec!["resume", "thread"], vec!["fork", "thread"]] {
+        let mut cli = Cli::try_parse_from(
+            ["ccx-exec", "--attach", "first,part.docx"]
+                .into_iter()
+                .chain(subcommand)
+                .chain(["--attach", "second", "--attach", "third.pdf"]),
+        )
+        .unwrap();
+        cli.apply_launch_flags().unwrap();
+        assert_eq!(
+            cli.prompt_options.attachments,
+            ["first,part.docx", "second", "third.pdf"].map(PathBuf::from)
+        );
+    }
+}
+
+#[test]
+fn prompt_files_require_a_saved_local_or_remote_prompt() {
+    for args in [
+        vec!["review", "--uncommitted"],
+        vec!["--ephemeral"],
+        vec!["--cloud"],
+    ] {
+        let mut cli =
+            Cli::try_parse_from(["ccx-exec", "--attach", "report"].into_iter().chain(args))
+                .unwrap();
+        assert!(
+            cli.apply_launch_flags()
+                .unwrap_err()
+                .to_string()
+                .contains("--attach")
+        );
+    }
+}

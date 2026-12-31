@@ -85,6 +85,7 @@ impl Cli {
         ) && let Some(crate::Command::Fork(args)) = &self.command
             && args.prompt.is_none()
             && self.prompt.is_none()
+            && self.prompt_options.attachments.is_empty()
         {
             anyhow::ensure!(value.is_none(), "{flag} requires a prompt when forking");
             return Ok(());

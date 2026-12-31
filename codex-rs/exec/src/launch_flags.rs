@@ -23,6 +23,10 @@ pub(crate) struct ExecLaunchFlags {
 
 #[derive(Debug, Default, clap::Args)]
 pub(crate) struct PromptOptions {
+    /// Attach a local regular file to the prompt. Repeat to attach several.
+    #[arg(long = "attach", value_name = "FILE")]
+    pub(crate) attachments: Vec<std::path::PathBuf>,
+
     /// Select the built-in web search mode for local exec. Full access can promote cached to live.
     #[arg(long, value_name = "MODE", value_parser = ["disabled", "cached", "indexed", "live"])]
     web_search: Option<String>,
@@ -34,11 +38,17 @@ pub(crate) struct PromptOptions {
 
 impl Cli {
     fn apply_prompt_options(&mut self) -> anyhow::Result<()> {
-        let child = match &self.command {
-            Some(Command::Resume(args)) => Some(&args.prompt_options),
-            Some(Command::Fork(args)) => Some(&args.prompt_options),
+        let mut child = match &mut self.command {
+            Some(Command::Resume(args)) => Some(&mut args.prompt_options),
+            Some(Command::Fork(args)) => Some(&mut args.prompt_options),
             Some(Command::Review(_)) | None => None,
         };
+        if let Some(options) = child.as_deref_mut() {
+            self.prompt_options
+                .attachments
+                .append(&mut options.attachments);
+        }
+        let child = child.as_deref();
         let reviewer = child
             .and_then(|options| options.approvals_reviewer.as_deref())
             .or(self.prompt_options.approvals_reviewer.as_deref())
@@ -47,6 +57,16 @@ impl Cli {
             .and_then(|options| options.web_search.as_ref())
             .or(self.prompt_options.web_search.as_ref())
             .cloned();
+        if !self.prompt_options.attachments.is_empty() {
+            anyhow::ensure!(
+                !matches!(self.command, Some(Command::Review(_))),
+                "--attach requires an exec prompt, resume, or fork"
+            );
+            anyhow::ensure!(
+                !self.cloud.enabled && !self.ephemeral,
+                "--attach requires a saved session on a local or remote app server"
+            );
+        }
         if self.cloud.enabled
             || self.remote.is_some()
             || matches!(self.command, Some(Command::Review(_)))

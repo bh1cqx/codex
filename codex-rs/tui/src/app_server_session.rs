@@ -293,19 +293,7 @@ pub(crate) fn is_detached_cloud_thread_read(error: &TypedRequestError) -> bool {
             && source.message == "Open this cloud conversation before reading its transcript.")
 }
 
-pub(crate) fn is_method_not_found(error: &TypedRequestError) -> bool {
-    let TypedRequestError::Server { method, source } = error else {
-        return false;
-    };
-    // Older servers report an unknown method as an invalid request during deserialization.
-    source.code == JSONRPC_METHOD_NOT_FOUND
-        || (source.code == JSONRPC_INVALID_REQUEST
-            && (source
-                .message
-                .contains(&format!("unknown variant `{method}`"))
-                || (source.message.contains("unknown method")
-                    && source.message.contains(method.as_str()))))
-}
+pub(crate) use codex_app_server_client::is_method_not_found;
 
 pub(crate) fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
     let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {

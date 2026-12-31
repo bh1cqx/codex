@@ -84,6 +84,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         cli.command,
         cli.prompt,
         Vec::new(),
+        cli.prompt_options.attachments,
         cli.color,
         cli.last_message_file,
         cli.json,
@@ -200,6 +201,7 @@ pub(super) async fn run_cloud(
 pub(super) struct PreparedTurn {
     session_id: Option<String>,
     input: Vec<codex_app_server_protocol::UserInput>,
+    attachments: Vec<PathBuf>,
     processor: Box<dyn EventProcessor>,
     bound_output: Option<codex_exec_server::BoundOutput>,
 }
@@ -208,6 +210,7 @@ pub(super) fn prepare(
     command: Option<ExecCommand>,
     prompt: Option<String>,
     mut images: Vec<PathBuf>,
+    attachments: Vec<PathBuf>,
     color: cli::Color,
     last_message_file: Option<PathBuf>,
     json: bool,
@@ -228,7 +231,7 @@ pub(super) fn prepare(
         }
         _ => anyhow::bail!("--remote supports exec and exec resume"),
     };
-    let prompt = resolve_prompt_with_stdin_context(prompt);
+    let prompt = resolve_prompt_with_stdin_context(prompt, &attachments);
     let mut input = Vec::new();
     // Bound aggregate memory while preparing inline images. The Cloud client
     // enforces the tighter encoded request limit before submitting the turn.
@@ -274,6 +277,7 @@ pub(super) fn prepare(
     Ok(PreparedTurn {
         session_id,
         input,
+        attachments,
         processor,
         bound_output,
     })
@@ -288,7 +292,8 @@ async fn run_turn(
 ) -> anyhow::Result<()> {
     let PreparedTurn {
         session_id,
-        input,
+        mut input,
+        attachments,
         mut processor,
         bound_output,
     } = turn;
@@ -360,6 +365,7 @@ async fn run_turn(
         }
     });
     let message_id = is_cloud.then(|| ThreadId::new().to_string());
+    append_prompt_files(&client, &mut ids, &thread.id, &attachments, &mut input).await?;
     let response = client
         .request_typed(ClientRequest::TurnStart {
             request_id: ids.next(),

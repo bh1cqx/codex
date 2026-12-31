@@ -1,9 +1,9 @@
 //! Upload explicitly selected local files before adding their daemon paths to a queue.
 
+use crate::AppServerPath;
+use crate::AppServerRequestHandle;
 use base64::engine::general_purpose::STANDARD;
 use base64::write::EncoderWriter;
-use codex_app_server_client::AppServerPath;
-use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadQueueUploadFileParams;
@@ -52,7 +52,8 @@ fn read_attachment(path: PathBuf, thread_id: ThreadId) -> Result<ThreadQueueUplo
     })
 }
 
-pub(super) async fn upload(
+/// Upload a private copy and return the prompt part referring to its daemon-host path.
+pub async fn upload_prompt_file(
     handle: AppServerRequestHandle,
     request_id: RequestId,
     thread_id: ThreadId,
@@ -62,12 +63,12 @@ pub(super) async fn upload(
     let params = tokio::task::spawn_blocking(move || read_attachment(path, thread_id)).await??;
     let request = ClientRequest::ThreadQueueUploadFile { request_id, params };
     let reply: ThreadQueueUploadFileResponse = match handle.request_typed(request).await {
-        Err(err) if crate::app_server_session::is_method_not_found(&err) => {
+        Err(err) if crate::is_method_not_found(&err) => {
             return Err(eyre!(
-                "The selected app server does not support queued file attachments. Update or restart it before retrying."
+                "The selected app server does not support prompt file attachments. Update or restart it before retrying."
             ));
         }
-        result => result.wrap_err("Could not upload the queued file")?,
+        result => result.wrap_err("Could not upload the prompt file")?,
     };
     ensure!(
         AppServerPath::from_absolute_str(&reply.path).is_some(),

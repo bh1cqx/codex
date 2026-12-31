@@ -50,8 +50,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-mod file;
-
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const THREAD_QUEUE_ADD_METHOD: &str = "thread/queue/add";
@@ -514,7 +512,7 @@ pub(super) async fn run_session_queue_action_with_app_server<'a>(
         };
         let mut uploads = stream::iter(attachments)
             .map(|path| {
-                file::upload(
+                codex_app_server_client::upload_prompt_file(
                     app_server.request_handle(),
                     app_server.next_request_id(),
                     thread_id,

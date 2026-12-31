@@ -13,6 +13,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 codex-app-server-remote-client = { workspace = true }
 codex-api = { workspace = true }
 codex-app-server = { workspace = true }
@@ -32,6 +33,7 @@ codex-http-client = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-protocol = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
+codex-utils-path = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 color-eyre = { workspace = true }
 futures = { workspace = true }

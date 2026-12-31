@@ -252,6 +252,7 @@ struct ExecRunArgs {
     dangerously_bypass_approvals_and_sandbox: bool,
     exec_span: tracing::Span,
     images: Vec<PathBuf>,
+    attachments: Vec<PathBuf>,
     json_mode: bool,
     last_message_file: Option<PathBuf>,
     model_provider: Option<String>,
@@ -326,7 +327,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         memory: _,
         new_conversation: _,
         launch_flags: _,
-        prompt_options: _,
+        prompt_options,
         conversation,
         mut command,
         daemon: _,
@@ -360,7 +361,11 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
             Some(ExecCommand::Review(_)) => {
                 anyhow::bail!("--cyber-access-program is not supported with `codex exec review`");
             }
-            Some(ExecCommand::Fork(args)) if args.prompt.is_none() && prompt.is_none() => {
+            Some(ExecCommand::Fork(args))
+                if args.prompt.is_none()
+                    && prompt.is_none()
+                    && prompt_options.attachments.is_empty() =>
+            {
                 anyhow::bail!("Forking with --cyber-access-program requires a prompt");
             }
             Some(ExecCommand::Resume(_) | ExecCommand::Fork(_)) | None => {}
@@ -778,7 +783,15 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
             skip_git_repo_check || get_git_repo_root(config.cwd.as_path()).is_some(),
             "Not inside a trusted directory and --skip-git-repo-check was not specified."
         );
-        let turn = remote::prepare(command, prompt, images, color, last_message_file, json_mode)?;
+        let turn = remote::prepare(
+            command,
+            prompt,
+            images,
+            prompt_options.attachments,
+            color,
+            last_message_file,
+            json_mode,
+        )?;
         let model = if overrides.model.is_some()
             || cli_kv_overrides.iter().any(|(key, _)| key == "model")
         {
@@ -926,6 +939,7 @@ pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Re
         dangerously_bypass_approvals_and_sandbox,
         exec_span: exec_span.clone(),
         images,
+        attachments: prompt_options.attachments,
         json_mode,
         last_message_file,
         model_provider,
@@ -994,6 +1008,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         dangerously_bypass_approvals_and_sandbox,
         exec_span,
         images,
+        attachments,
         json_mode,
         last_message_file,
         model_provider,
@@ -1081,7 +1096,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                     }
                 })
                 .or(root_prompt);
-            let prompt_text = resolve_prompt_with_stdin_context(prompt_arg);
+            let prompt_text = resolve_prompt_with_stdin_context(prompt_arg, &attachments);
             let mut items: Vec<UserInput> = imgs
                 .into_iter()
                 .chain(args.images.iter().cloned())
@@ -1103,8 +1118,8 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         }
         (Some(ExecCommand::Fork(args)), root_prompt, imgs) => {
             let prompt_arg = args.prompt.clone().or(root_prompt);
-            if let Some(prompt_arg) = prompt_arg {
-                let prompt_text = resolve_prompt_with_stdin_context(Some(prompt_arg));
+            if prompt_arg.is_some() || !attachments.is_empty() {
+                let prompt_text = resolve_prompt_with_stdin_context(prompt_arg, &attachments);
                 let mut items: Vec<UserInput> = imgs
                     .into_iter()
                     .chain(args.images.iter().cloned())
@@ -1133,7 +1148,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             }
         }
         (None, root_prompt, imgs) => {
-            let prompt_text = resolve_prompt_with_stdin_context(root_prompt);
+            let prompt_text = resolve_prompt_with_stdin_context(root_prompt, &attachments);
             let mut items: Vec<UserInput> = imgs
                 .into_iter()
                 .map(|path| UserInput::LocalImage { path, detail: None })
@@ -1490,6 +1505,15 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 }
                 None => None,
             };
+            let mut input = items.into_iter().map(Into::into).collect();
+            append_prompt_files(
+                &client,
+                &mut request_ids,
+                &primary_thread_id_for_span,
+                &attachments,
+                &mut input,
+            )
+            .await?;
             let response: TurnStartResponse = send_request_with_response(
                 &client,
                 ClientRequest::TurnStart {
@@ -1501,7 +1525,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                         parent_turn_id: None,
                         root_turn_id: None,
                         client_user_message_id: None,
-                        input: items.into_iter().map(Into::into).collect(),
+                        input,
                         tool_output: None,
                         responsesapi_client_metadata: None,
                         responsesapi_client_metadata_patch: None,
@@ -3021,6 +3045,32 @@ fn prompt_with_stdin_context(prompt: &str, stdin_text: &str) -> String {
     combined
 }
 
+async fn append_prompt_files(
+    client: &AppServerClient,
+    ids: &mut RequestIdSequencer,
+    thread: &str,
+    paths: &[PathBuf],
+    input: &mut Vec<codex_app_server_protocol::UserInput>,
+) -> anyhow::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let thread = ThreadId::from_string(thread)?;
+    input.retain(|item| !matches!(item, codex_app_server_protocol::UserInput::Text { text, .. } if text.is_empty()));
+    for path in paths {
+        let part = codex_app_server_client::upload_prompt_file(
+            client.request_handle(),
+            ids.next(),
+            thread,
+            path,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        input.push(part);
+    }
+    Ok(())
+}
+
 fn resolve_prompt(prompt_arg: Option<String>) -> String {
     match prompt_arg {
         Some(p) if p != "-" => p,
@@ -3038,8 +3088,14 @@ fn resolve_prompt(prompt_arg: Option<String>) -> String {
     }
 }
 
-fn resolve_prompt_with_stdin_context(prompt_arg: Option<String>) -> String {
+fn resolve_prompt_with_stdin_context(
+    prompt_arg: Option<String>,
+    attachments: &[PathBuf],
+) -> String {
     match prompt_arg {
+        None if !attachments.is_empty() => {
+            read_prompt_from_stdin(StdinPromptBehavior::OptionalAppend).unwrap_or_default()
+        }
         Some(prompt) if prompt != "-" => {
             if let Some(stdin_text) = read_prompt_from_stdin(StdinPromptBehavior::OptionalAppend) {
                 prompt_with_stdin_context(&prompt, &stdin_text)
