@@ -1,14 +1,57 @@
 //! Resolve the selected session's checkout from daemon-owned directories.
 use super::BrowserTab;
 use super::DaemonRpc;
+use super::JSONRPCRequest;
+use super::RequestId;
 use super::WithParams;
 use super::WorktreeDirectory;
+use super::rpc_error;
 use super::worktree_diff;
+use codex_protocol::ThreadId;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use std::path::Path;
 use std::path::PathBuf;
+
+pub(super) const CATALOG_PREFIX: &str = "web-catalog-worktree:";
+
+#[derive(Default)]
+pub(super) struct CatalogPreview {
+    visit: u64,
+    pub(super) thread: Option<String>,
+}
+
+impl CatalogPreview {
+    pub(super) fn request(&mut self, request: &JSONRPCRequest) -> Option<String> {
+        let params = request.params.as_ref()?.as_object()?;
+        let thread = params.get("threadId")?.as_str()?;
+        if params.len() != 1 || ThreadId::from_string(thread).ok()?.to_string() != thread {
+            return None;
+        }
+        self.visit = self.visit.wrapping_add(1);
+        self.thread = Some(thread.to_owned());
+        let id = format!("{CATALOG_PREFIX}{}", json!([self.visit, request.id]));
+        Some(
+            json!({
+                "id": id,
+                "method": "thread/worktree/read",
+                "params": {"threadId": thread, "currentAccountOnly": true},
+            })
+            .to_string(),
+        )
+    }
+
+    pub(super) fn response(&mut self, key: &str, text: &str) -> Option<String> {
+        let (visit, id): (u64, RequestId) = serde_json::from_str(key).ok()?;
+        if visit != self.visit || self.thread.take().is_none() {
+            return Some(rpc_error(Some(&id), -32602, "The session preview changed."));
+        }
+        let mut reply: Value = serde_json::from_str(text).ok()?;
+        reply["id"] = json!(id);
+        Some(reply.to_string())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

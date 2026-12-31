@@ -1706,6 +1706,9 @@ async fn relay(
                             browser.send(BrowserMessage::text(rpc_error(Some(&previous.id), -32000, &message))).await?;
                         }
                     }
+                    Ok(Some(BrowserRequest::CatalogWorktree(message))) => {
+                        daemon.send(DaemonMessage::text(message)).await?;
+                    }
                     Ok(Some(BrowserRequest::CatalogMembership(id, ids))) => {
                         if !catalog_lookups.is_empty() {
                             browser.send(BrowserMessage::text(json!({"id":id,"error":{"code":-32000,"message":"Session lookup is already running."}}).to_string())).await?;
@@ -2378,7 +2381,8 @@ async fn relay(
                         let harmless = envelope.as_ref().is_some_and(|envelope| {
                             if envelope.method.is_none() && envelope.id.is_some() {
                                 return reconnect_request.take_if(|id| Some(&*id) == envelope.id.as_ref()).is_some()
-                                    || envelope.id.as_ref().is_some_and(|id| tab.catalog_refreshes.contains(id));
+                                    || envelope.id.as_ref().is_some_and(|id| tab.catalog_refreshes.contains(id))
+                                    || matches!(envelope.id.as_ref(), Some(RequestId::String(id)) if id.starts_with(current_worktree::CATALOG_PREFIX));
                             }
                             envelope.id.is_none() && matches!(envelope.method, Some("item/agentMessage/delta" | "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" | "item/plan/delta" | "item/commandExecution/outputDelta"))
                         });
@@ -2553,6 +2557,7 @@ enum BrowserRequest {
     ThreadContext(ContextRead),
     CatalogMark(CatalogMark),
     CatalogMembership(RequestId, Vec<ThreadId>),
+    CatalogWorktree(String),
     SavedOpening(RequestId, ThreadId, bool, Option<RequestId>),
     OccurrenceSearch(
         RequestId,
@@ -3284,7 +3289,7 @@ fn client_message(
                 || tab.catalog_item_pages.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
                 || tab.mcp_inventory_reads.contains_key(&req.id)
-                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(mcp_inventory::PREFIX) || id.starts_with(queue_preview::PREFIX)) =>
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(current_worktree::CATALOG_PREFIX) || id.starts_with(mcp_inventory::PREFIX) || id.starts_with(queue_preview::PREFIX)) =>
         {
             return Err(rpc_error(
                 Some(&req.id),
@@ -4033,6 +4038,13 @@ fn client_message(
                 search,
             )));
         }
+        JSONRPCMessage::Request(req) if req.method == "web/catalog/worktree" => {
+            let message = tab
+                .catalog_worktree
+                .request(req)
+                .ok_or_else(|| rpc_error(Some(&req.id), -32602, "Expected a saved session ID."))?;
+            return Ok(Some(BrowserRequest::CatalogWorktree(message)));
+        }
         JSONRPCMessage::Request(req) if req.method == "web/catalog/loadedMembership" => {
             let ids = tab
                 .catalog_membership
@@ -4597,6 +4609,7 @@ struct BrowserTab {
     output_reads: HashMap<RequestId, saved_output::Projection>,
     catalog_message_excerpts: HashMap<RequestId, Vec<String>>,
     catalog_item_pages: catalog_preview::FirstItemPages,
+    catalog_worktree: current_worktree::CatalogPreview,
     requested_catalog_items: bool,
     initial_opening: Option<InitialOpening>,
     requested_catalog_pages: bool,
@@ -5496,6 +5509,11 @@ impl BrowserTab {
         {
             let id = note.params["threadId"].as_str();
             if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
+                && self.catalog_worktree.thread.as_deref() == id
+            {
+                self.catalog_worktree.thread = None;
+            }
+            if matches!(envelope.method, Some("thread/archived" | "thread/deleted"))
                 && self.confirmed_agent_parent.is_some_and(|r| {
                     id.is_some_and(|id| {
                         id == r.thread_id.to_string() || id == r.parent_thread_id.to_string()
@@ -5740,6 +5758,16 @@ fn browser_daemon_envelope<'a>(
         )
     ) {
         return None;
+    }
+    if envelope.method.is_none()
+        && let Some(RequestId::String(wire)) = envelope.id.as_ref()
+        && let Some(key) = wire.strip_prefix(current_worktree::CATALOG_PREFIX)
+    {
+        return if main_connection {
+            tab.catalog_worktree.response(key, text).map(Cow::Owned)
+        } else {
+            None
+        };
     }
     if envelope.method.is_none()
         && let Some(id) = envelope
@@ -6015,6 +6043,7 @@ fn browser_daemon_envelope<'a>(
             if !same_owner {
                 tab.catalog_membership = Default::default();
                 tab.catalog_item_pages.account_changed();
+                tab.catalog_worktree.thread = None;
                 tab.catalog_projects_generation = tab.catalog_projects_generation.wrapping_add(1);
                 // A start or fork still awaiting its thread ID belongs to the previous account.
                 if tab.resume_selection.is_none() {

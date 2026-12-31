@@ -4218,6 +4218,84 @@ async fn side_recent_watches_only_verified_parents_in_the_current_account() -> a
 
 #[cfg(unix)]
 #[tokio::test]
+async fn catalog_worktree_uses_one_scoped_request_and_discards_obsolete_replies()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("preview.sock");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let addr = start_web(&path).await?;
+    let accept = async {
+        Ok::<_, anyhow::Error>(tokio_tungstenite::accept_async(listener.accept().await?.0).await?)
+    };
+    let (mut browser, mut daemon) = tokio::try_join!(tab(addr), accept)?;
+    let wire = |value: Value| DaemonMessage::text(value.to_string());
+    browser
+        .send(wire(json!({"id":1,"method":"initialize","params":{}})))
+        .await?;
+    assert_eq!(next(&mut daemon).await?["method"], "initialize");
+    daemon
+        .send(wire(json!({"id":1,"result":{"userAgent":"codex/0.181.0"}})))
+        .await?;
+    assert_eq!(next(&mut browser).await?["id"], 1);
+
+    let a = ThreadId::new();
+    let b = ThreadId::new();
+    let preview = |id, thread| {
+        wire(json!({"id":id,"method":"web/catalog/worktree","params":{"threadId":thread}}))
+    };
+    let checkout = json!({"worktree":{"path":"/survey","branch":null,"source":"command"}});
+    let reply = |request: &Value| wire(json!({"id":request["id"],"result":checkout}));
+    browser.send(preview(2, a)).await?;
+    let first = next(&mut daemon).await?;
+    assert_eq!(first["method"], "thread/worktree/read");
+    assert_eq!(
+        first["params"],
+        json!({"threadId":a,"currentAccountOnly":true})
+    );
+    browser.send(preview(3, b)).await?;
+    let latest = next(&mut daemon).await?;
+    assert_eq!(
+        latest["params"],
+        json!({"threadId":b,"currentAccountOnly":true})
+    );
+    daemon.send(reply(&first)).await?;
+    let stale = next(&mut browser).await?;
+    assert_eq!(stale["id"], 2);
+    assert!(stale.get("result").is_none());
+    daemon.send(reply(&latest)).await?;
+    assert_eq!(next(&mut browser).await?, json!({"id":3,"result":checkout}));
+
+    for change in [
+        json!({"method":"thread/archived","params":{"threadId":a}}),
+        json!({"method":"account/updated","params":{"reason":"login"}}),
+    ] {
+        browser.send(preview(4, a)).await?;
+        let query = next(&mut daemon).await?;
+        daemon.send(wire(change.clone())).await?;
+        assert_eq!(next(&mut browser).await?, change);
+        daemon.send(reply(&query)).await?;
+        let stale = next(&mut browser).await?;
+        assert_eq!(stale["id"], 4);
+        assert!(stale.get("error").is_some() && stale.get("result").is_none());
+    }
+
+    browser
+        .send(wire(
+            json!({"id":5,"method":"web/catalog/worktree","params":{"threadId":a,"cwd":"/survey"}}),
+        ))
+        .await?;
+    assert_eq!(next(&mut browser).await?["error"]["code"], -32602);
+    browser
+        .send(wire(
+            json!({"id":6,"method":"thread/worktree/read","params":{"threadId":a}}),
+        ))
+        .await?;
+    assert_eq!(next(&mut browser).await?["error"]["code"], -32601);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn catalog_occurrence_checks_replace_older_reads_and_drop_changed_account_results()
 -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
