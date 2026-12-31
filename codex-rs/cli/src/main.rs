@@ -1224,7 +1224,7 @@ async fn dispatch_cli(
         Some(Subcommand::Turns(options)) => Some(("turns", &options.remote)),
         Some(Subcommand::Find(options)) => Some(("find", &options.session.remote)),
         Some(Subcommand::Sessions(options)) => Some(("sessions", &options.remote)),
-        Some(Subcommand::SideChats(options)) => Some(("side-chats", &options.session.remote)),
+        Some(Subcommand::SideChats(options)) => Some(("side-chats", &options.remote)),
         Some(Subcommand::Worktree(cmd)) => Some(("worktree", &cmd.remote)),
         Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
         Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
@@ -1840,21 +1840,8 @@ async fn dispatch_cli(
             sessions_cmd::run(cmd.list, options).await?;
         }
         Some(Subcommand::SideChats(cmd)) => {
-            let options = session_options(
-                cmd.session.remote,
-                cmd.session.config_overrides,
-                interactive,
-            )?;
-            sessions_cmd::side_chats(
-                &cmd.session.target,
-                cmd.working,
-                cmd.show_status,
-                cmd.limit,
-                cmd.json,
-                cmd.links,
-                options,
-            )
-            .await?;
+            let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
+            sessions_cmd::side_chats(cmd.target, cmd.list, options).await?;
         }
         Some(Subcommand::Worktree(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
@@ -2627,7 +2614,7 @@ fn reject_unsupported_worktree_for_subcommand(
         Some(Subcommand::Delete(command)) => command.session.config_overrides.shared.worktree,
         Some(Subcommand::Queue(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Sessions(command)) => command.config_overrides.shared.worktree,
-        Some(Subcommand::SideChats(command)) => command.session.config_overrides.shared.worktree,
+        Some(Subcommand::SideChats(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Worktree(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Turns(command)) => command.config_overrides.shared.worktree,
         Some(Subcommand::Find(command)) => command.session.config_overrides.shared.worktree,

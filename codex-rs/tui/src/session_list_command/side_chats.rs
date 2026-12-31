@@ -1,5 +1,6 @@
 use super::SavedSessionRow;
 use crate::app_server_session::AppServerSession;
+use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::saved_side_of;
 use crate::named_session_lookup::side_chat_parent;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -49,8 +50,8 @@ pub async fn list_saved_side_chats_with_parent(
 }
 
 /// Resolve the parent and list at most the requested number of matching side chats.
-pub async fn list_limited_saved_side_chats(
-    parent: &str,
+pub async fn list_limited_saved_side_chats<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
     working_only: bool,
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
@@ -59,18 +60,32 @@ pub async fn list_limited_saved_side_chats(
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
-    let parent = side_chat_parent(&mut server, home.as_path(), parent).await?;
-    let rows = side_chat_rows(&mut server, parent, working_only, limit).await?;
+    let (parent, linked_side) = match parent.into() {
+        SavedSessionTarget::NameOrId(name) => (
+            side_chat_parent(&mut server, home.as_path(), name).await?,
+            None,
+        ),
+        SavedSessionTarget::Linked { main, side } => (main, side),
+    };
+    let rows = side_chat_rows(&mut server, parent, linked_side, working_only, limit).await?;
     Ok((parent, rows))
 }
 
 async fn side_chat_rows(
     server: &mut AppServerSession,
     parent: ThreadId,
+    linked_side: Option<ThreadId>,
     working_only: bool,
     limit: Option<usize>,
 ) -> Result<Vec<SavedSessionRow>> {
-    check_active_link_target(server, parent, None).await?;
+    check_active_link_target(server, parent, linked_side).await?;
+    if let Some(side) = linked_side {
+        let thread = server.read_target_metadata(side).await?;
+        color_eyre::eyre::ensure!(
+            thread.id == side.to_string() && saved_side_of(&thread, &parent.to_string()),
+            "The link does not point to a saved side chat of this parent."
+        );
+    }
     let mut query = server
         .active_side_chat_query(parent)
         .await?
@@ -180,11 +195,11 @@ mod tests {
                             assert!(params.current_account_only);
                             match params.cursor.as_deref() {
                                 None => {
-                                    assert_eq!(params.limit, limit.map(|_| 1));
+                                    assert_eq!(params.limit, Some(if limit.is_some() { 1 } else { 100 }));
                                     Ok(json!({"data":[row(ThreadId::new(), idle.clone(), None)],"nextCursor":"1"}))
                                 }
                                 Some("1") => {
-                                    assert_eq!(params.limit, limit.map(|_| 2));
+                                    assert_eq!(params.limit, Some(if limit.is_some() { 2 } else { 100 }));
                                     Ok(json!({"data":[
                                         row(finished, active.clone(), None),
                                         row(waiting, active.clone(), Some("tui_side_chat"))
@@ -212,7 +227,7 @@ mod tests {
                     request.response.send(Ok(response)).unwrap();
                 }
             });
-            let rows = side_chat_rows(&mut session, parent, true, limit).await?;
+            let rows = side_chat_rows(&mut session, parent, None, true, limit).await?;
             if limit.is_none() {
                 assert_eq!(
                     serde_json::to_value(&rows[1].status)?,
@@ -310,7 +325,7 @@ mod tests {
                         .unwrap();
                 }
             });
-            let error = side_chat_rows(&mut session, parent, true, Some(1))
+            let error = side_chat_rows(&mut session, parent, None, true, Some(1))
                 .await
                 .unwrap_err();
             let expected = if visible {

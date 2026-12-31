@@ -173,7 +173,7 @@ impl AppServerSession {
             included_thread_ids: None,
             excluded_thread_ids: None,
         };
-        if matches!(self.request_handle, AppServerRequestHandle::InProcess(_)) {
+        if crate::session_export_command::same_history_build(self) {
             return Ok(Some(query));
         }
         // Older local daemons can silently ignore unknown fields. Require the
@@ -302,10 +302,8 @@ impl AppServerSession {
             if remaining == 0 {
                 return Ok(threads);
             }
-            if limit.is_some() {
-                // Grow pages after misses so a sparse filter can scan older chats in batches.
-                query.limit = Some(remaining.saturating_add(skipped).min(100) as u32);
-            }
+            // Grow pages after misses so a sparse filter can scan older chats in batches.
+            query.limit = Some(remaining.saturating_add(skipped).min(100) as u32);
             let response = if table {
                 crate::session_list_command::table_list_page(self, query.clone(), &mut table).await
             } else {

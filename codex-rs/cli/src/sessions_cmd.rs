@@ -63,64 +63,74 @@ pub(crate) struct SessionsCommand {
 }
 
 #[derive(Debug, Args)]
-#[command(mut_arg("target", |arg| arg.value_name("PARENT").help("Parent session UUID or exact name.")))]
+#[command(mut_arg("worktree", |arg| arg.hide(true)))]
+#[command(mut_arg("session", |arg| arg.value_name("PARENT").help("Parent session UUID or exact name. Defaults to the current session inside a session shell.")))]
 pub(crate) struct SideChatsCommand {
     #[clap(flatten)]
-    pub(crate) session: crate::SessionArchiveCommand,
+    pub(crate) target: session_link::SessionLinkTarget,
 
+    #[clap(flatten)]
+    pub(crate) remote: InteractiveRemoteOptions,
+
+    #[clap(flatten)]
+    pub(crate) config_overrides: SessionArchiveConfigOverrides,
+
+    #[clap(flatten)]
+    pub(crate) list: SideChatListOptions,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SideChatListOptions {
     /// Show only side chats with a running turn, including turns waiting for input or approval.
     #[arg(long)]
-    pub(crate) working: bool,
+    working: bool,
 
     /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
     #[arg(long, conflicts_with_all = ["links", "json"])]
-    pub(crate) show_status: bool,
+    show_status: bool,
 
     /// Show at most N matching side chats, most recently updated first.
     #[arg(long, value_name = "N")]
-    pub(crate) limit: Option<NonZeroUsize>,
+    limit: Option<NonZeroUsize>,
 
     /// Print a Command Center link for each matching side chat using this web page address.
     #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address)]
-    pub(crate) links: Option<Url>,
+    links: Option<Url>,
 
     /// Print the results as a JSON array.
     #[arg(long)]
-    pub(crate) json: bool,
+    json: bool,
 }
 
 pub(crate) async fn side_chats(
-    parent: &str,
-    working: bool,
-    show_status: bool,
-    limit: Option<NonZeroUsize>,
-    json: bool,
-    links: Option<Url>,
+    mut target: session_link::SessionLinkTarget,
+    list: SideChatListOptions,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
+    let (parent, _) = target.resolve()?;
     let (parent, rows) = codex_tui::list_limited_saved_side_chats(
         parent,
-        working,
-        limit.map(NonZeroUsize::get),
+        list.working,
+        list.limit.map(NonZeroUsize::get),
         options,
     )
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    if let Some(page) = links {
+    if let Some(page) = list.links {
         return Ok(finish_output(write_side_chat_links(
             std::io::stdout().lock(),
             &rows,
             &page,
             parent,
-            json,
+            list.json,
         ))?);
     }
     finish_output(write_rows(
         std::io::stdout().lock(),
         &rows,
-        json,
+        list.json,
         SavedSessionSort::Updated,
-        TableFormat::for_stdout(false, show_status),
+        TableFormat::for_stdout(false, list.show_status),
     ))?;
     Ok(())
 }
@@ -759,6 +769,38 @@ mod tests {
     use super::*;
     use codex_app_server_protocol::SessionSource;
     use serde_json::json;
+
+    #[test]
+    fn side_chat_list_accepts_a_copied_link_or_literal_parent() {
+        use crate::MultitoolCli;
+        use crate::Subcommand;
+        use clap::Parser;
+
+        let link = "https://ccx.example/?thread=00000000-0000-4000-8000-000000000001";
+        let parse = |args: &[&str]| {
+            MultitoolCli::try_parse_from(
+                ["ccx", "side-chats"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let Some(Subcommand::SideChats(cmd)) = parse(&["--from-link", link, "--working"])
+            .unwrap()
+            .subcommand
+        else {
+            panic!("expected side chats")
+        };
+        assert_eq!(cmd.target.from_link.as_deref(), Some(link));
+        assert!(cmd.list.working);
+        let Some(Subcommand::SideChats(cmd)) = parse(&[link]).unwrap().subcommand else {
+            panic!("expected side chats")
+        };
+        assert_eq!(cmd.target.session.as_deref(), Some(link));
+        assert_eq!(
+            parse(&["parent", "--from-link", link]).unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
 
     #[test]
     fn side_chat_links_project_verified_ids_in_list_order() -> anyhow::Result<()> {
