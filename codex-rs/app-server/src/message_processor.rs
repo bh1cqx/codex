@@ -32,6 +32,7 @@ use crate::request_processors::ConfigRequestProcessor;
 use crate::request_processors::EnvironmentRequestProcessor;
 use crate::request_processors::FeedbackRequestProcessor;
 use crate::request_processors::FsRequestProcessor;
+use crate::request_processors::ForkConfig;
 use crate::request_processors::GitRequestProcessor;
 use crate::request_processors::InitializeRequestProcessor;
 use crate::request_processors::MarketplaceRequestProcessor;
@@ -1194,6 +1195,7 @@ impl MessageProcessor {
             },
             ClientRequest::ThreadStart { .. }
             | ClientRequest::ThreadFork { .. }
+            | ClientRequest::ThreadForkWithParentSettings { .. }
             | ClientRequest::ThreadDirectoryContinue { .. }
             | ClientRequest::ThreadRevert { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
@@ -1624,6 +1626,25 @@ impl MessageProcessor {
                     .thread_fork(
                         request_id.clone(),
                         params,
+                        ForkConfig::Default,
+                        app_server_client_name.clone(),
+                        client_version.clone(),
+                        client_mcp_extensions.clone(),
+                    )
+                    .await
+            }
+            ClientRequest::ThreadForkWithParentSettings { params, .. } => {
+                self.thread_processor
+                    .thread_fork(
+                        request_id.clone(),
+                        codex_app_server_protocol::ThreadForkParams {
+                            thread_id: params.thread_id,
+                            model: params.model,
+                            exclude_turns: true,
+                            defer_goal_continuation: true,
+                            ..Default::default()
+                        },
+                        ForkConfig::Parent(params.effort),
                         app_server_client_name.clone(),
                         client_version.clone(),
                         client_mcp_extensions.clone(),

@@ -618,6 +618,13 @@ client_request_definitions! {
         serialization: thread_or_path(params.thread_id, params.path),
         response: v2::ThreadForkResponse,
     },
+    #[experimental("thread/fork/withParentSettings")]
+    ThreadForkWithParentSettings => "thread/fork/withParentSettings" {
+        params: v2::ThreadForkWithParentSettingsParams,
+        serialization: thread_id(params.thread_id),
+        manual_payload_conversion: manual,
+        response: v2::ThreadForkResponse,
+    },
     #[experimental("thread/sample")]
     ThreadSample => "thread/sample" {
         params: v2::ThreadSampleParams,

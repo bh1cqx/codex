@@ -1826,7 +1826,8 @@ impl AnalyticsReducer {
                     out,
                 );
             }
-            ClientResponse::ThreadFork { response, .. } => {
+            ClientResponse::ThreadFork { response, .. }
+            | ClientResponse::ThreadForkWithParentSettings { response, .. } => {
                 self.emit_thread_initialized(
                     connection_id,
                     response.thread,

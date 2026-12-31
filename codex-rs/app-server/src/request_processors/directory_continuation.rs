@@ -553,7 +553,7 @@ impl ThreadRequestProcessor {
                         client_name,
                         client_version,
                         extensions,
-                        Some(plan.config),
+                        ForkConfig::Directory(Box::new(plan.config)),
                     ))
                     .await?;
                 } else {

@@ -13,8 +13,10 @@ mod directory_continuation;
 #[path = "thread_worktree.rs"]
 mod thread_worktree;
 
+mod parent_fork;
 mod resume_permit;
 mod workspace_switching;
+pub(crate) use parent_fork::ForkConfig;
 use resume_permit::ResumePermit;
 
 #[path = "thread_resume_account.rs"]
@@ -851,6 +853,7 @@ impl ThreadRequestProcessor {
         &self,
         request_id: ConnectionRequestId,
         params: ThreadForkParams,
+        fork_config: ForkConfig,
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
@@ -862,7 +865,7 @@ impl ThreadRequestProcessor {
             app_server_client_name,
             app_server_client_version,
             client_mcp_extensions,
-            None,
+            fork_config,
         ))
         .await
         .map(|()| None)
@@ -7067,11 +7070,15 @@ impl ThreadRequestProcessor {
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
-        directory_config: Option<Config>,
+        fork_config: ForkConfig,
     ) -> Result<(), JSONRPCErrorError> {
-        let directory_expected = directory_config
-            .as_ref()
-            .map(directory_continuation::Expected::capture);
+        let directory_expected = match &fork_config {
+            ForkConfig::Directory(config) => {
+                Some(directory_continuation::Expected::capture(config))
+            }
+            _ => None,
+        };
+        let parent_settings = matches!(fork_config, ForkConfig::Parent(_));
         if params.experimental_disable_prediction_mcp && !params.experimental_prediction_mode {
             return Err(invalid_request(
                 "`experimentalDisablePredictionMcp` requires `experimentalPredictionMode: true`",
@@ -7159,6 +7166,14 @@ impl ThreadRequestProcessor {
                 /*include_history*/ false,
             )
             .await?;
+        if parent_settings {
+            thread_resume_account::check(
+                &self.config.features,
+                app_server_client_name.as_deref(),
+                &self.auth_manager,
+                &source_thread,
+            )?;
+        }
         let loaded_parent = self
             .thread_manager
             .get_thread(source_thread.thread_id)
@@ -7361,15 +7376,15 @@ impl ThreadRequestProcessor {
             !has_permission_override(request_overrides.as_ref(), &typesafe_overrides);
         let needs_latest_settings =
             restore_approval_policy || restore_approvals_reviewer || restore_permission_profile;
-        let loaded_parent_settings = if paginated_source && needs_latest_settings {
-            if let Some(parent) = loaded_parent.as_ref() {
-                let snapshot = parent.thread_settings_snapshot().await;
-                Some(PersistedResumeSettings::from(&snapshot))
-            } else {
-                None
+        let (live_settings, environments) = match loaded_parent.as_ref() {
+            Some(parent) if parent_settings => {
+                let (settings, environments) = parent.fork_parent_settings().await;
+                (Some(settings), Some(environments))
             }
-        } else {
-            None
+            Some(parent) if paginated_source && needs_latest_settings => {
+                (Some(parent.thread_settings_snapshot().await), None)
+            }
+            _ => (None, None),
         };
         let latest_settings_history = if paginated_source
             && needs_latest_settings
@@ -7387,7 +7402,7 @@ impl ThreadRequestProcessor {
         };
         // The fork cutoff can remove the only TurnContext that records the selected version.
         // Recover it from the untrimmed source or live parent, independently of permission overrides.
-        let source_multi_agent_version = InitialHistory::Resumed(ResumedHistory {
+        let parent_history = InitialHistory::Resumed(ResumedHistory {
             history_revision: None,
             conversation_id: source_thread_id,
             history: Arc::clone(
@@ -7396,19 +7411,21 @@ impl ThreadRequestProcessor {
                     .unwrap_or(&source_history_items),
             ),
             rollout_path: source_thread.rollout_path.clone(),
-        })
-        .get_multi_agent_version()
-        .or_else(|| {
+        });
+        let source_multi_agent_version = parent_history.get_multi_agent_version().or_else(|| {
             loaded_parent
                 .as_ref()
                 .and_then(|parent| parent.multi_agent_version())
         });
-        let persisted_settings = loaded_parent_settings.or_else(|| {
-            let history = latest_settings_history
-                .as_deref()
-                .unwrap_or_else(|| source_history_items.as_ref());
-            PersistedResumeSettings::from_history(history, source_thread_id)
-        });
+        let persisted_settings = live_settings
+            .as_ref()
+            .map(PersistedResumeSettings::from)
+            .or_else(|| {
+                PersistedResumeSettings::from_history(
+                    parent_history.get_rollout_items(),
+                    source_thread_id,
+                )
+            });
         if let Some(persisted_settings) = persisted_settings {
             if restore_approval_policy {
                 typesafe_overrides.approval_policy = Some(persisted_settings.approval_policy);
@@ -7423,11 +7440,22 @@ impl ThreadRequestProcessor {
             );
         }
         let (inherited_options, inherited_settings) = inherited_fork.unzip();
-        let options = if let Some(config) = directory_config {
+        let options = if let ForkConfig::Directory(config) = fork_config {
             StartThreadOptions {
                 client_mcp_extensions,
-                ..StartThreadOptions::new(config)
+                ..StartThreadOptions::new(*config)
             }
+        } else if let ForkConfig::Parent(effort) = fork_config {
+            Box::pin(self.parent_fork_options(
+                &source_thread,
+                &parent_history,
+                live_settings.as_ref(),
+                environments,
+                effort,
+                typesafe_overrides,
+                client_mcp_extensions,
+            ))
+            .await?
         } else if let Some(options) = inherited_options {
             *options
         } else {
@@ -7442,6 +7470,7 @@ impl ThreadRequestProcessor {
                 ..StartThreadOptions::new(config)
             }
         };
+        drop(parent_history);
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();
@@ -7749,6 +7778,11 @@ impl ThreadRequestProcessor {
 
         let notif = thread_started_notification(thread);
         let connection_id = request_id.connection_id;
+        let response = if parent_settings {
+            ClientResponsePayload::ThreadForkWithParentSettings(response)
+        } else {
+            ClientResponsePayload::ThreadFork(response)
+        };
         self.outgoing
             .send_response_with_thread_originator(request_id, response, thread_originator)
             .await;

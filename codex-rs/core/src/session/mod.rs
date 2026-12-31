@@ -2713,6 +2713,21 @@ impl Session {
             .thread_settings_snapshot(&state.session_configuration.environments)
     }
 
+    pub(crate) async fn fork_parent_settings(
+        &self,
+    ) -> (ThreadSettingsSnapshot, Vec<TurnEnvironmentRequest>) {
+        let state = self.state.lock().await;
+        let config = &state.session_configuration;
+        let settings = config.thread_settings_snapshot(&config.environments);
+        let environments = config
+            .environments
+            .iter()
+            .cloned()
+            .map(TurnEnvironmentSelection::into_request)
+            .collect();
+        (settings, environments)
+    }
+
     /// Keep this guard through registration and publication to order the initial tier
     /// with settings commits from the already-running submission loop.
     pub(crate) async fn lock_pending_service_tier(

@@ -37,6 +37,7 @@ use codex_app_server_protocol::ThreadAttachmentRemoveResponse;
 use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
+use codex_app_server_protocol::ThreadForkWithParentSettingsParams;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadListParams;
@@ -152,6 +153,121 @@ async fn list_threads(mcp: &mut TestAppServer) -> Result<ThreadListResponse> {
     )
     .await??;
     to_response::<ThreadListResponse>(list_resp)
+}
+
+#[test_case(ThreadHistoryMode::Legacy, false, false)]
+#[test_case(ThreadHistoryMode::Paginated, false, true)]
+#[test_case(ThreadHistoryMode::Paginated, true, false)]
+#[test_case(ThreadHistoryMode::Legacy, true, true)]
+#[tokio::test]
+async fn fork_with_parent_settings(
+    history_mode: ThreadHistoryMode,
+    cold: bool,
+    empty_roots: bool,
+) -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Saved").await;
+    let home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let extra = TempDir::new()?;
+    let cwd = cwd.path().canonicalize()?.abs();
+    let roots: Vec<_> = if empty_roots {
+        Vec::new()
+    } else {
+        vec![
+            cwd.clone().into(),
+            extra.path().canonicalize()?.abs().into(),
+        ]
+    };
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config("model_reasoning_effort = 'low'")
+        .with_extra_config(&format!(
+            "[model_providers.saved]\nname = 'Saved'\nbase_url = '{}/v1'\nwire_api = 'responses'",
+            server.uri()
+        ))
+        .write(home.path())?;
+    let launch = || {
+        TestAppServer::builder()
+            .with_codex_home(home.path())
+            .without_managed_config()
+    };
+    let mut mcp = launch().build_initialized().await?;
+    let environments = if !cold && empty_roots {
+        Vec::new()
+    } else {
+        vec![codex_app_server_protocol::TurnEnvironmentParams {
+            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+            cwd: cwd.clone().into(),
+            runtime_workspace_roots: Some(roots.clone()),
+        }]
+    };
+    let start = mcp
+        .send_thread_start_request(ThreadStartParams {
+            history_mode: Some(history_mode),
+            model: Some("saved-model".into()),
+            model_provider: Some("saved".into()),
+            config: Some([("model_reasoning_effort".into(), json!("high"))].into()),
+            cwd: Some(cwd.display().to_string()),
+            runtime_workspace_roots: Some(roots.clone()),
+            environments: Some(environments),
+            permissions: Some(":read-only".into()),
+            approval_policy: Some(AskForApproval::OnRequest),
+            ..Default::default()
+        })
+        .await?;
+    let parent: ThreadStartResponse = mcp.read_response(start).await?;
+    mcp.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: parent.thread.id.clone(),
+        input: vec![UserInput::Text {
+            text: "Save the source.".into(),
+            text_elements: Vec::new(),
+        }],
+        ..Default::default()
+    })
+    .await?;
+    if cold {
+        mcp.shutdown_gracefully().await?;
+        mcp = launch().build_initialized().await?;
+    }
+    for (model, effort) in [
+        (None, None),
+        (Some("other-model"), None),
+        (None, Some(ReasoningEffort::Medium)),
+    ] {
+        let child: ThreadForkResponse = mcp
+            .request(|request_id| ClientRequest::ThreadForkWithParentSettings {
+                request_id,
+                params: ThreadForkWithParentSettingsParams {
+                    thread_id: parent.thread.id.clone(),
+                    model: model.map(str::to_owned),
+                    effort: effort.clone(),
+                },
+            })
+            .await?;
+        assert_eq!(
+            child.thread.forked_from_id.as_ref(),
+            Some(&parent.thread.id)
+        );
+        assert_ne!(child.thread.id, parent.thread.id);
+        assert!(child.thread.turns.is_empty());
+        assert!(!child.thread.ephemeral);
+        assert_eq!(child.model_provider, "saved");
+        assert_eq!(child.model, model.unwrap_or("saved-model"));
+        assert_eq!(
+            child.reasoning_effort,
+            effort.or(Some(ReasoningEffort::High))
+        );
+        assert_eq!(child.cwd, parent.cwd);
+        assert_eq!(child.runtime_workspace_roots, roots);
+        assert_eq!(child.approval_policy, parent.approval_policy);
+        assert_eq!(
+            child.active_permission_profile,
+            parent.active_permission_profile
+        );
+        if !cold {
+            assert_eq!(child.thread.environments, parent.thread.environments);
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -66,6 +66,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsageInfo;
+use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnEnvironmentSelections;
@@ -1625,6 +1626,13 @@ impl CodexThread {
     /// Returns thread-owned settings suitable for rollout persistence and resume.
     pub async fn thread_settings_snapshot(&self) -> ThreadSettingsSnapshot {
         self.session.thread_settings_snapshot().await
+    }
+
+    /// Captures the same generation of thread settings and executor selections for a fork.
+    pub async fn fork_parent_settings(
+        &self,
+    ) -> (ThreadSettingsSnapshot, Vec<TurnEnvironmentRequest>) {
+        self.session.fork_parent_settings().await
     }
 
     /// Captures thread-owned settings and environment selections for runtime restoration.
