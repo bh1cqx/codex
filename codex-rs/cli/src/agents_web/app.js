@@ -4922,7 +4922,7 @@ function currentPreviewWorktree() {
 function syncPreviewWorktree(view, thread, refresh = false) {
   if (!thread || state.connection !== "connected") return;
   const { id, cwd } = thread;
-  const version = [id, cwd, thread.updatedAt, thread.status?.type];
+  const version = [id, cwd, thread.updatedAt, thread.status?.type, client.catalogWorktreeRevision];
   const same = sameRowVersion(view.checkout?.version, version);
   if (same && (!refresh || view.checkout.loading)) return;
   const read = view.checkout = { version, loading: true, tree: same ? view.checkout.tree : null };

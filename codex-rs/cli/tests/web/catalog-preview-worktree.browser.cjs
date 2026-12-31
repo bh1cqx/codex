@@ -95,6 +95,34 @@ async function verify(browser, phone) {
     await waits(7);
     reads[6].reply(null);
     await expect(tree).toBeHidden();
+
+    const notice = (method, threadId, data) => reads[6].peer.send(JSON.stringify({method, params: {threadId, ...data}}));
+    const settled = {turn: {id: "survey-turn", status: "completed", items: []}};
+    const delta = {turnId: "survey-turn", itemId: "map", delta: "more output"};
+    const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    notice("turn/completed", ids[1], settled);
+    notice("item/commandExecution/outputDelta", ids[0], delta);
+    await frames();
+    assert.equal(reads.length, 7);
+    notice("turn/completed", ids[0], settled);
+    await waits(8);
+    reads[7].reply({path, branch: "after-turn", source: "command"});
+    await expect(tree).toContainText("after-turn");
+    const settings = {threadSettings: {cwd: "/survey", environments: [{environmentId:"local", cwd: "/lake"}]}};
+    notice("thread/settings/updated", ids[0], settings);
+    await waits(9);
+    reads[8].reply({path:"/lake", branch:"shore", source:"session"});
+    await expect(tree).toHaveText("Worktree · /lake · shore");
+    const cmd = {turnId: "field-turn", item: {type: "commandExecution", id: "map", cwd: "/field"}};
+    notice("item/started", ids[0], cmd);
+    await waits(10);
+    reads[9].reply({path:"/field", branch:"field", source:"command"});
+    await expect(tree).toHaveText("Command worktree · /field · field");
+    notice("thread/settings/updated", ids[0], settings);
+    notice("item/started", ids[0], {...cmd, item:{...cmd.item, id:"next"}});
+    notice("item/commandExecution/outputDelta", ids[0], delta);
+    await frames();
+    assert.equal(reads.length, 10);
     await close();
     assert.deepEqual(writes, []);
   } finally { await page.close(); }

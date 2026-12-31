@@ -1851,7 +1851,7 @@ export function createAgentClient({
   let running = false;
   let serial = 0;
   let nextActivityOrder = 0;
-  let catalogWorktreeUnsupportedPeer;
+  let catalogWorktreeUnsupportedPeer, focusedCheckout;
   let worktreeCommand, worktreeScopeChanged = false, worktreeRevision = 0;
 
   function localWorktreeDirectory(environments, cwd) {
@@ -4144,6 +4144,7 @@ export function createAgentClient({
     pendingChildPreviews.clear();
     scanAllPreviews = backgroundPreviews = false;
     preferredPreviewIds = focusedPreviewId = null;
+    focusedCheckout = undefined;
     preferFilteredPreview = true;
     for (const job of previewJobs.values()) job.stale = true;
     for (const resume of previewContinuations.splice(0)) resume();
@@ -4157,6 +4158,24 @@ export function createAgentClient({
       currentOperation: null,
       lastConfirmedFailure: null,
     }));
+  }
+
+  function observeFocusedCheckout(method, p) {
+    if (method === "thread/settings/updated") {
+      const settings = p.threadSettings;
+      if (!settings || (settings.cwd === undefined && settings.environments === undefined)) return;
+      const cwd = localWorktreeDirectory(settings.environments, settings.cwd ?? catalogRow(p.threadId)?.cwd);
+      if (focusedCheckout.cwd === cwd) return;
+      focusedCheckout.cwd = cwd;
+      focusedCheckout.command = undefined;
+    } else if (method === "item/started" && p.item?.type === "commandExecution") {
+      const cwd = p.item.cwd;
+      if (typeof cwd !== "string" || !absoluteHostPath.test(cwd) || cwd === focusedCheckout.command) return;
+      focusedCheckout.command = cwd;
+    } else if (method !== "turn/completed" && method !== "thread/reverted" &&
+        !(method === "thread/status/changed" && p.status?.type === "idle")) return;
+    focusedCheckout.revision++;
+    changed();
   }
 
   function observeCatalogActivity(method, p) {
@@ -12399,6 +12418,7 @@ export function createAgentClient({
         (method.startsWith("item/") || method.startsWith("turn/") || method.startsWith("hook/") ||
          method === "thread/tokenUsage/updated" || method === "thread/settings/updated"))
       return;
+    if (focusedCheckout && id === focusedPreviewId) observeFocusedCheckout(method, p);
     if (method === "thread/closed" || method === "thread/unarchived" || method === "thread/deleted")
       attachedReadUntil.delete(id);
     if (method === "thread/started") attachedReadUntil.delete(p.thread?.id);
@@ -14256,6 +14276,7 @@ export function createAgentClient({
       const params = worktreeCommand ? { turnId: worktreeCommand.turnId, itemId: worktreeCommand.itemId } : {};
       return verifiedWorktree(await worktreeRequest("web/worktree/current", params));
     },
+    get catalogWorktreeRevision() { return focusedCheckout?.revision; },
     async catalogWorktree(id) {
       const peer = socket;
       if (!catalogSessionById(id) || catalogWorktreeUnsupportedPeer === peer) return null;
@@ -14394,6 +14415,8 @@ export function createAgentClient({
     setFocusedPreview(id) {
       if (id === focusedPreviewId) return;
       focusedPreviewId = id;
+      const row = id && catalogRow(id);
+      focusedCheckout = row && { cwd: localWorktreeDirectory(row.environments, row.cwd), revision: 0 };
       if (id) loadPreviews();
     },
     pendingRecentSides(parent) {
