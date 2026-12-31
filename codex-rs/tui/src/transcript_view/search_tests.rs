@@ -816,6 +816,7 @@ fn directional_hits_keep_source_bytes_across_lowercase_expansions() {
         ("aİbİ", "i", 1..3, 4..6),
         ("aİbİ", "\u{307}", 1..3, 4..6),
         ("İb", "\u{307}b", 0..3, 0..3),
+        ("long prefix İbİ", "\u{307}bi", 12..17, 12..17),
         ("K İ K", "k", 0..3, 7..8),
         ("ΟΣ", "σ", 2..4, 2..4),
         ("x界e\u{301}y", "界e\u{301}", 1..7, 1..7),

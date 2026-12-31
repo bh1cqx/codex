@@ -1057,16 +1057,33 @@ fn find_literal(text: &str, query: &str, direction: Direction) -> Option<Range<u
     if ascii {
         return Some(start..end);
     }
-    // A hit can start or end inside one source character's lowercase expansion.
+    // A match may cover just part of a character's lowercase expansion.
+    // Count bytes from the nearer end of the window.
+    let range = start..end;
+    if start <= folded.len() - end {
+        folded_source_range(text.chars(), range)
+    } else {
+        let reverse =
+            folded_source_range(text.chars().rev(), folded.len() - end..folded.len() - start)?;
+        Some(text.len() - reverse.end..text.len() - reverse.start)
+    }
+}
+
+fn folded_source_range(
+    characters: impl Iterator<Item = char>,
+    range: Range<usize>,
+) -> Option<Range<usize>> {
+    let mut source_offset = 0;
     let mut folded_offset = 0;
     let mut source_start = 0;
-    for (offset, character) in text.char_indices() {
-        if folded_offset <= start {
-            source_start = offset;
+    for character in characters {
+        if folded_offset <= range.start {
+            source_start = source_offset;
         }
+        source_offset += character.len_utf8();
         folded_offset += character.to_lowercase().map(char::len_utf8).sum::<usize>();
-        if folded_offset >= end {
-            return Some(source_start..offset + character.len_utf8());
+        if folded_offset >= range.end {
+            return Some(source_start..source_offset);
         }
     }
     None
