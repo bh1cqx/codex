@@ -1416,6 +1416,7 @@ async function verifyUnchangedRefresh(browser) {
     const pinned = page.locator('.group-toggle[data-group="pinned"]');
     await pinned.click();
     await entry(0).waitFor({ state: "hidden" });
+    await page.waitForFunction(id => !document.getElementById("session-entry-" + id).querySelector(".session-face").hasAttribute("data-in-view"), host.threads[0].id);
     await page.evaluate(() => {
       const list = document.getElementById("session-list");
       window.listWrites = 0;
