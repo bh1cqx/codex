@@ -262,6 +262,39 @@ test("a verified early resume that finds another writer uses the normal saved-hi
   assert(!peer.messages.some(q => q.method === "thread/resume"));
 });
 
+test("a writer released during an adopted opening gets a fresh resume request", async t => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  let history, resume;
+  const peer = new Peer((p,q) => {
+    if (q.method === "thread/read") p.respond(q, {thread:row(id, 1, {ephemeral:false})});
+    else if (q.method === "thread/turns/list") history = q;
+    else if (q.method === "thread/resume") resume = q;
+    else return false;
+    return true;
+  });
+  peer.open();
+  const frames = [
+    { id: handshake.id, result: { webSavedOpening:true, webBootResume:true } },
+    { id: handshake.openingId, result: { threadId:id, message:null } },
+    { id: handshake.resumeId, error:{code:-32600, message:`thread ${id} already has an active writer`} },
+  ].map(f => JSON.stringify(f));
+  const client = createAgentClient({connect:() => peer, singleThreadId:id, directThreadId:id, onChange() {},
+    handshake: {...handshake, takeFrames:() => ({frames, opening:id, resume:id})}});
+  t.after(() => client.close());
+  client.start();
+  await until(() => history);
+  assert(!peer.messages.some(q => q.method === "thread/resume"));
+  peer.notify("web/session/writerReleased", {threadId: id});
+  await until(() => resume);
+  assert.notEqual(resume.id, handshake.resumeId);
+  assert.equal(resume.params.threadId, id);
+  peer.respond(resume, {thread: row(id, 1, {canAcceptDirectInput: true}), initialTurnsPage: page([turn("live")])});
+  await until(() => client.state.thread?.canAcceptDirectInput);
+  peer.respond(history, page([turn("old")]));
+  await setImmediate();
+  assert.deepEqual(client.state.turns.map(t => t.id), ["live"]);
+});
+
 test("a warm direct link adopts a verified opening requested at initialization", async t => {
   const id = "00000000-0000-4000-8000-000000000001";
   const { client, peer } = await fixture(t, (p, q) => {

@@ -9500,12 +9500,12 @@ export function createAgentClient({
           }
         }
         let resumed = false;
-        async function resume(warmSide) {
+        async function resume(warmSide, startup) {
           // Install the snapshot at its frame boundary, before dispatching any subsequent delta.
           const projection = conversationPage(initialPage, sideStorage);
-          if (earlyResume) {
+          if (startup) {
             bootResume = null;
-            earlyResume.resolve();
+            startup.resolve();
           }
           await request(
             warmSide ? "web/sideConversation/resume" : "thread/resume",
@@ -9563,11 +9563,11 @@ export function createAgentClient({
               }
             },
             undefined,
-            earlyResume ? handshake.resumeId : undefined,
+            startup ? handshake.resumeId : undefined,
           );
         }
         try {
-          await resume(fromOrigin?.kind === "side");
+          await resume(fromOrigin?.kind === "side", earlyResume);
         } catch (error) {
           if (!current()) return;
           if (resumed) {
