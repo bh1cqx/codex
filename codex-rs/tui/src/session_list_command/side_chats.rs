@@ -7,7 +7,9 @@ use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_turn_command::check_active_link_target;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadSortKey;
+use codex_app_server_protocol::ThreadStatus;
 use codex_protocol::ThreadId;
 use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::OptionExt;
@@ -21,17 +23,27 @@ pub async fn list_saved_side_chats(
     parent: &str,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<SavedSessionRow>> {
+    list_filtered_saved_side_chats(parent, false, options).await
+}
+
+/// List saved side chats, optionally limiting the result to those with a running turn.
+pub async fn list_filtered_saved_side_chats(
+    parent: &str,
+    working_only: bool,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<SavedSessionRow>> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
     let parent = side_chat_parent(&mut server, home.as_path(), parent).await?;
-    side_chat_rows(&mut server, parent).await
+    side_chat_rows(&mut server, parent, working_only).await
 }
 
 async fn side_chat_rows(
     server: &mut AppServerSession,
     parent: ThreadId,
+    working_only: bool,
 ) -> Result<Vec<SavedSessionRow>> {
     check_active_link_target(server, parent, None).await?;
     let mut query = server
@@ -43,8 +55,12 @@ async fn side_chat_rows(
     let parent = parent.to_string();
     let table = crate::session_export_command::same_history_build(server);
     let children = server.list_attached_threads(query, table).await?;
+    let matches_status =
+        |thread: &Thread| !working_only || matches!(thread.status, ThreadStatus::Active { .. });
     let rows = futures::stream::iter(children.into_iter().filter(|row| {
-        !row.ephemeral && row.attached_to_thread_id.as_deref() == Some(parent.as_str())
+        matches_status(row)
+            && !row.ephemeral
+            && row.attached_to_thread_id.as_deref() == Some(parent.as_str())
     }))
     .map(|mut child| {
         // Older catalogs omit the source that distinguishes side chats from other attachments.
@@ -54,7 +70,7 @@ async fn side_chat_rows(
             if let Some(mut peer) = fallback {
                 let id = ThreadId::from_string(&child.id)?;
                 let current = peer.read_target_metadata(id).await?;
-                if !saved_side_of(&current, parent) {
+                if !saved_side_of(&current, parent) || !matches_status(&current) {
                     return Ok(None);
                 }
                 child.name = current.name;
@@ -79,7 +95,67 @@ mod tests {
     use codex_app_server_client::CloudClient;
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::JSONRPCErrorError;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn working_filter_skips_idle_siblings_and_rechecks_older_rows() -> Result<()> {
+        let parent = ThreadId::new();
+        let waiting = ThreadId::new();
+        let finished = ThreadId::new();
+        let active = json!({"type":"active", "activeFlags":["waitingOnApproval"]});
+        let idle = json!({"type":"idle"});
+        let row = move |id: ThreadId, status: serde_json::Value, source: Option<&str>| {
+            json!({
+                "id":id, "sessionId":id, "attachedToThreadId":parent, "threadSource":source,
+                "preview":"", "updatedAt":2, "createdAt":1, "cwd":"/work", "ephemeral":false,
+                "modelProvider":"test", "cliVersion":"test", "source":"cli", "status":status, "turns":[]
+            })
+        };
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut session = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let peer = tokio::spawn(async move {
+            let mut reads = Vec::new();
+            while let Some(request) = requests.recv().await {
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected request")
+                };
+                let response = match *rpc {
+                    ClientRequest::ThreadSavedMembership { .. } => Ok(json!({"visible":true})),
+                    ClientRequest::ThreadList { params, .. } if params.parent_thread_id.is_some() => {
+                        Err(JSONRPCErrorError {
+                            code: -32600,
+                            message: "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId".into(),
+                            data: None,
+                        })
+                    }
+                    ClientRequest::ThreadList { .. } => Ok(json!({"data":[
+                        row(ThreadId::new(), idle.clone(), None),
+                        row(waiting, active.clone(), Some("tui_side_chat")),
+                        row(finished, active.clone(), None)
+                    ], "nextCursor":null})),
+                    ClientRequest::ThreadRead { params, .. } => {
+                        assert!(!params.include_turns);
+                        reads.push(params.thread_id);
+                        Ok(json!({"thread":row(finished, idle.clone(), Some("tui_side_chat"))}))
+                    }
+                    _ => panic!("unexpected side-chat request"),
+                };
+                request.response.send(Ok(response)).unwrap();
+            }
+            reads
+        });
+        let rows = side_chat_rows(&mut session, parent, true).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, waiting.to_string());
+        drop(session);
+        assert_eq!(peer.await?, [finished.to_string()]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn side_chat_listing_scopes_parent_name_lookup_to_the_active_account() -> Result<()> {
@@ -160,7 +236,9 @@ mod tests {
                         .unwrap();
                 }
             });
-            let error = side_chat_rows(&mut session, parent).await.unwrap_err();
+            let error = side_chat_rows(&mut session, parent, true)
+                .await
+                .unwrap_err();
             let expected = if visible {
                 "cannot list saved side chats by parent"
             } else {

@@ -73,6 +73,10 @@ pub(crate) struct SideChatsCommand {
     #[clap(flatten)]
     pub(crate) session: crate::SessionArchiveCommand,
 
+    /// Show only side chats with a running turn, including turns waiting for input or approval.
+    #[arg(long)]
+    pub(crate) working: bool,
+
     /// Print the saved side-chat rows as a JSON array.
     #[arg(long)]
     pub(crate) json: bool,
@@ -80,10 +84,11 @@ pub(crate) struct SideChatsCommand {
 
 pub(crate) async fn side_chats(
     parent: &str,
+    working: bool,
     json: bool,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let rows = codex_tui::list_saved_side_chats(parent, options)
+    let rows = codex_tui::list_filtered_saved_side_chats(parent, working, options)
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     finish_output(write_rows(

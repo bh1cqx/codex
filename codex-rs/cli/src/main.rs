@@ -1841,7 +1841,7 @@ async fn dispatch_cli(
                 cmd.session.config_overrides,
                 interactive,
             )?;
-            sessions_cmd::side_chats(&cmd.session.target, cmd.json, options).await?;
+            sessions_cmd::side_chats(&cmd.session.target, cmd.working, cmd.json, options).await?;
         }
         Some(Subcommand::Worktree(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
