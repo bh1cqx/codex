@@ -564,11 +564,11 @@ const client = createAgentClient({
     // Recheck the time zone on a poll even when the tab never loses focus.
     stopCalendarTimer();
   },
-  onCatalogStatusChange(before, after) {
-    if (before === catalogThreads || before === statusRows) statusRows = after;
+  onCatalogRowChange(before, after) {
+    if (before === catalogThreads || before === patchedRows) patchedRows = after;
   },
   onCatalogSnippetChange(id, before, after) {
-    statusRows = undefined;
+    patchedRows = undefined;
     if (before !== catalogThreads && before !== snippetRows) return;
     if (before === catalogThreads) changedSnippets.clear();
     snippetRows = after;
@@ -8936,7 +8936,14 @@ function catalogControlInView(control) {
     top = Math.max(box.top, view.top),
     bottom = Math.min(box.bottom, view.bottom);
   if (left >= right || top >= bottom) return false;
-  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+  const x = (left + right) / 2, y = (top + bottom) / 2;
+  if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight) return false;
+  const jump = $("catalog-filter-jump");
+  if (jump.hidden) return true;
+  // The floating catalog buttons can cover a row at the bottom of the pane.
+  const slot = jump.parentElement.getBoundingClientRect();
+  if (y < slot.top || y >= slot.bottom || x < slot.left || x >= slot.right) return true;
+  const hit = document.elementFromPoint(x, y);
   return hit !== null && !hit.closest(".catalog-jump-slot button");
 }
 
@@ -9163,7 +9170,7 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
-let snippetRows, statusRows, patchableCatalog;
+let snippetRows, patchedRows, patchableCatalog;
 const changedSnippets = new Set();
 let firstSidebarTimer;
 function matchesCatalogColor(id) {
@@ -9523,10 +9530,10 @@ function renderCatalog(calendarChanged = false) {
       return;
     }
   }
-  const previousRows = patchableCatalog && statusRows === threads && !snippetRows && sameView &&
+  const previousRows = patchableCatalog && patchedRows === threads && !snippetRows && sameView &&
     catalogRecentSideChats === state.recentSideChats && !calendarChanged && !revealedDecision ? catalogThreads : null;
   patchableCatalog = false;
-  statusRows = undefined;
+  patchedRows = undefined;
   snippetRows = undefined;
   changedSnippets.clear();
   if (!previousRows) {

@@ -239,7 +239,7 @@ async function check(browser, touch) {
       socket.send(JSON.stringify({ method: "thread/status/changed", params: { threadId: ids[i], status } }));
     };
     const badge = (i, status) => page.locator(`#session-entry-${ids[i]} .session-row > .pill[data-status="${status}"]`);
-    async function checkStatusChanges() {
+    async function checkLiveChanges() {
       const statusUpdates = await page.evaluateHandle(() => {
         const visited = new Set(), toggle = Element.prototype.toggleAttribute;
         Element.prototype.toggleAttribute = function (key, ...args) {
@@ -254,14 +254,24 @@ async function check(browser, touch) {
       await badge(2, "saved").waitFor({ state: "attached" });
       assert.equal(await page.locator('#session-activity [data-scope="working"] .count').textContent(), "1");
       assert.equal(await page.locator('#filters [data-filter="idle"] .count').textContent(), String(rows.length - 2));
+      rows[1].name = pins.length ? "Pinned field notes" : "Field notes";
+      socket.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: ids[1], threadName: rows[1].name } }));
+      await page.locator(`#session-entry-${ids[1]} .row-more[aria-label="Actions for ${rows[1].name}"]`).waitFor({ state: "attached" });
+      const unread = page.locator(`#session-entry-${ids[2]} .unread-dot`);
+      for (const firstUnread of [{ type: "turn", turnId: "review" }, null]) {
+        rows[2].readState = { revision: firstUnread ? "unread" : "read", firstUnread };
+        socket.send(JSON.stringify({ method: "thread/readState/changed", params: { threadId: ids[2], readState: rows[2].readState } }));
+        await unread.waitFor({ state: firstUnread ? "attached" : "detached" });
+        assert.equal(await page.locator('#filters [data-filter="unread"] .count').textContent(), firstUnread ? "1" : "0");
+      }
       for (const i of [1, 2]) setStatus(i, { type: "idle" });
       for (const i of [1, 2]) await badge(i, "idle").waitFor({ state: "attached" });
       const visited = await statusUpdates.evaluate(restore => restore());
       await statusUpdates.dispose();
       const layout = pins.length ? "folded pins with keyboard focus" : "ungrouped";
-      assert.deepEqual(visited.sort(), ids.slice(1, 3), `Live status edits should update only the changed rows (${layout})`);
+      assert.deepEqual(visited.sort(), ids.slice(1, 3), `Live edits should update only the changed rows (${layout})`);
     }
-    await checkStatusChanges();
+    await checkLiveChanges();
     pins = rows.slice(0, 2);
     await page.locator("#refresh").click();
     const pinned = page.locator('.group-toggle[data-group="pinned"]');
@@ -275,7 +285,7 @@ async function check(browser, touch) {
       document.activeElement.matches(":focus-visible") && document.getElementById("catalog").scrollTop > 0, ids[140]);
     const y = () => middle.evaluate(row => row.getBoundingClientRect().top);
     const initialY = await y();
-    await checkStatusChanges();
+    await checkLiveChanges();
     setStatus(1, { type: "active", activeFlags: ["waitingOnApproval"] });
     await pinned.locator(".group-waiting", { hasText: "1 waiting" }).waitFor({ state: "attached" });
     assert.equal(await pinned.getAttribute("aria-expanded"), "false");
