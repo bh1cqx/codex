@@ -54,6 +54,8 @@ async function verify(browser, width) {
       historyMode: "paginated",
       canAcceptDirectInput: true,
     };
+    const neighbor = { ...rec, id: "00000000-0000-4000-8000-000000000052",
+      name: "Archive notes", status: { type: "idle" }, updatedAt: now - 30 };
     let readState = { revision: "initial", firstUnread: null };
     const calls = [];
     let socket, releasePreview;
@@ -63,12 +65,14 @@ async function verify(browser, width) {
       calls.push(method);
       const send = (result) => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "thread/list") {
-        const data = params.sourceKinds?.length || params.sectionId ? [] : [rec];
+        const data = params.sourceKinds?.length || params.sectionId ? [] : [rec, neighbor];
         send({
           data,
           readStates: data.length ? { [id]: readState } : {},
           nextCursor: null,
         });
+      } else if (params?.threadId === neighbor.id && (method === "thread/turns/list" || method === "thread/items/list")) {
+        send({ data: [], nextCursor: null });
       } else if (method === "thread/turns/list") {
         const result = { data: [{ ...current, items: [] }], nextCursor: null };
         if (holdPreview) releasePreview = () => send(result);
@@ -227,17 +231,27 @@ async function verify(browser, width) {
       .locator("#conversation-title")
       .getByText(rec.name, { exact: true })
       .waitFor();
+    await p.locator('[data-item-id="opaque"]').waitFor();
     const visibility = await p.evaluateHandle(() => {
       let writes = 0;
       const observer = new MutationObserver((records) => { writes += records.length; });
       for (const panel of document.querySelectorAll(".decision-check"))
         observer.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+      observer.observe(document.getElementById("query"), { attributes: true, attributeFilter: ["title"] });
       return () => { observer.disconnect(); return writes; };
     });
     emit("item/agentMessage/delta", { turnId: current.id, itemId: "reply", delta: " Checked." });
     await p.locator('[data-item-id="reply"]').getByText(/Checked\./).waitFor();
-    assert.equal(await visibility.evaluate((finish) => finish()), 0, "Streaming a reply should leave unchanged search panels alone");
+    assert.equal(await visibility.evaluate((finish) => finish()), 0, "Streaming a reply should leave the catalog search controls alone");
     await visibility.dispose();
+    const visits = width >= 600 && await p.locator(`.session-row[data-thread-id="${neighbor.id}"]`).evaluateHandle(row => {
+      let count = 0;
+      row.toggleAttribute = function (name, ...args) {
+        if (name === "data-query-result") count++;
+        return Element.prototype.toggleAttribute.call(this, name, ...args);
+      };
+      return () => { delete row.toggleAttribute; return count; };
+    });
     const tool = {
       id: "lookup",
       type: "mcpToolCall",
@@ -252,6 +266,10 @@ async function verify(browser, width) {
     if (width < 600) await p.locator("#back").click();
     const priorResumes = calls.filter((m) => m === "thread/resume").length;
     await live.getByText("Running reports · lookup", { exact: true }).waitFor();
+    if (visits) {
+      assert.equal(await visits.evaluate(finish => finish()), 0, "A new tool should update only its session preview");
+      await visits.dispose();
+    }
     tool.status = "completed";
     emit("item/completed", { turnId: current.id, item: tool });
     current.status = "failed";

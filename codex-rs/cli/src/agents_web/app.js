@@ -569,6 +569,8 @@ const client = createAgentClient({
   },
   onCatalogSnippetChange(id, before, after) {
     patchedRows = undefined;
+    // The selected parent's snippet does not change its child agents.
+    if (childThreads === before && id === childSession) childThreads = after;
     if (before !== catalogThreads && before !== snippetRows) return;
     if (before === catalogThreads) changedSnippets.clear();
     snippetRows = after;
@@ -9174,6 +9176,7 @@ function keepCatalogSessionVisible() {
 }
 
 let catalogThreads, catalogOptions, catalogColors, catalogOwner, catalogRecentSideChats;
+let catalogSelectedOperation;
 let snippetRows, patchedRows, patchableCatalog;
 const changedSnippets = new Set();
 let firstSidebarTimer;
@@ -9381,9 +9384,9 @@ function renderCatalog(calendarChanged = false) {
   if (catalogQueryInput.placeholder !== searchHint) catalogQueryInput.placeholder = searchHint;
   if (terminalNumber === null) catalogQueryInput.removeAttribute("aria-keyshortcuts");
   else catalogQueryInput.setAttribute("aria-keyshortcuts", "Enter Shift+Enter");
-  catalogQueryInput.title = terminalScope
+  setTitle(catalogQueryInput, terminalScope
     ? "Search by terminal name, program, or #number. Enter shows a numbered terminal. Shift+Enter reads its output."
-    : ordinaryQueryHint;
+    : ordinaryQueryHint);
   const revealedOwner = revealedDecision && client.catalogSessionById(revealedDecision.id);
   if (revealedDecision &&
       (revealedDecision.account !== state.catalogAccount || revealedDecision.scope !== catalogReturnScope() ||
@@ -9475,7 +9478,6 @@ function renderCatalog(calendarChanged = false) {
     selectedTiming?.label,
     filter === "attention" && calendarStart,
     filter === "attention" && calendarFormat,
-    selectedOperation,
     agentRevision,
     state.hasMoreThreads,
     client.hasMoreCatalogThreads,
@@ -9488,6 +9490,7 @@ function renderCatalog(calendarChanged = false) {
     state.catalogMetadataRevision,
   ]);
   const now = Date.now();
+  const operationChanged = selectedOperation !== catalogSelectedOperation;
   const wakesChanged = now < catalogWakesFrom || now >= catalogWakesUntil;
   const sameView = now >= catalogOperationsFrom && now < catalogOperationsUntil &&
     !wakesChanged && catalogOptions === options && catalogColors === colors;
@@ -9498,15 +9501,19 @@ function renderCatalog(calendarChanged = false) {
     refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
   }
   if (sameView && catalogRecentSideChats === state.recentSideChats) {
-    // Snippet text can affect search matches and the position of a scrolled row.
+    if (operationChanged && state.thread && (catalogThreads === threads || snippetRows === threads)) {
+      changedSnippets.add(state.thread.id);
+      snippetRows = threads;
+    }
+    // Search matches and an in-flight scroll restoration need the full layout.
     if (snippetRows === threads && !query && !calendarChanged && !previewReadingAnchor &&
-        !rowMenu.focusedTrigger && !pendingCatalogReturn &&
-        (!catalogShown || !$("catalog").scrollTop)) {
+        !rowMenu.focusedTrigger && !pendingCatalogReturn && !reloadCatalogPosition) {
       refreshScopedSessions(selectedRuntime?.[1], calendarChanged, agentRevision);
       const focused = document.activeElement;
       const keepFocus = catalogShown && !browsingCatalogByScroll &&
         focused?.closest("#session-list .session-entry:not([data-pinned])") &&
         focused.matches(":focus-visible") && catalogControlInView(focused);
+      const top = catalogShown && !keepFocus && catalogScrollAnchor();
       if (catalogShown) for (const id of changedSnippets) {
         const node = $(`session-entry-${id}`);
         if (!node?.catalogSearch) continue;
@@ -9522,19 +9529,23 @@ function renderCatalog(calendarChanged = false) {
           ...catalogSnippet(thread, key, hasDraft(id), hasFailedLastTurn(thread, key), null, node.catalogSearch.fullTitle),
         });
       }
+      if (top) positionCatalogRow(top.row, top.y);
       if (keepFocus && !catalogControlInView(focused))
         revealCatalogFocus(() => focused, { center: true });
-      if (snippetRows === threads) catalogThreads = threads;
+      if (snippetRows === threads) {
+        catalogThreads = threads;
+        catalogSelectedOperation = selectedOperation;
+      }
       snippetRows = undefined;
       changedSnippets.clear();
     }
-    if (catalogThreads === threads) {
+    if (catalogThreads === threads && catalogSelectedOperation === selectedOperation) {
       if (catalogShown && !document.hidden && (now < lastCatalogTick || now >= nextCatalogTick))
         refreshCatalogTimes(false, true);
       return;
     }
   }
-  const previousRows = patchableCatalog && patchedRows === threads && !snippetRows && sameView &&
+  const previousRows = !operationChanged && patchableCatalog && patchedRows === threads && !snippetRows && sameView &&
     catalogRecentSideChats === state.recentSideChats && !calendarChanged && !revealedDecision ? catalogThreads : null;
   patchableCatalog = false;
   patchedRows = undefined;
@@ -9577,6 +9588,7 @@ function renderCatalog(calendarChanged = false) {
   refreshScopedSessions(selectedRuntime?.[1], calendarChanged || wakesChanged, agentRevision);
   catalogOwner = state.catalogAccount;
   catalogThreads = threads;
+  catalogSelectedOperation = selectedOperation;
   catalogOptions = options;
   catalogColors = colors;
   catalogRecentSideChats = state.recentSideChats;
@@ -14449,7 +14461,7 @@ function childAgentRows(parent, turns, threads, saved) {
 }
 
 let childSession,
-  childTurns,
+  childActivity,
   childThreads,
   savedChildren,
   renderedChildren,
@@ -14579,9 +14591,10 @@ function renderChildAgents(reset) {
   }
   if (savedChildren && !savedChildren.current()) savedChildren = null;
   const changed = reset || parent.id !== childSession;
+  const activity = agentActivityRevision(state.turns);
   if (
     !changed &&
-    (childTurns === state.turns || continuedItemOutput(childTurns, state.turns)) &&
+    childActivity === activity &&
     childThreads === state.threads &&
     renderedChildren === savedChildren &&
     childRowsRevision === savedChildren?.revision
@@ -14591,7 +14604,7 @@ function renderChildAgents(reset) {
   childRowsRevision = savedChildren?.revision;
   if (changed) panel.open = false;
   childSession = parent.id;
-  childTurns = state.turns;
+  childActivity = activity;
   childThreads = state.threads;
   const rows = childAgentRows(
     parent,
