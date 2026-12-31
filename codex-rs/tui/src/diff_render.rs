@@ -497,9 +497,6 @@ fn render_changes_block(
             lang.as_deref(),
             preview_lines,
         );
-        if let Some(limit) = preview_lines {
-            lines.truncate(limit);
-        }
         out.extend(prefix_hyperlink_lines(lines, prefix.into(), prefix.into()));
     }
 
@@ -549,6 +546,7 @@ fn render_change_with_preview(
                     break;
                 }
                 let syn = syntax_lines.as_ref().and_then(|lines| lines.get(i));
+                let remaining_rows = preview_lines.map(|limit| limit - out.len());
                 out.extend(render_wrapped_diff_line(
                     i + 1,
                     kind,
@@ -557,6 +555,7 @@ fn render_change_with_preview(
                     line_number_width,
                     syn.map(Vec::as_slice),
                     style_context,
+                    remaining_rows,
                 ));
             }
         }
@@ -662,89 +661,38 @@ fn render_change_with_preview(
                         let syntax_spans = hunk_syntax_lines
                             .as_ref()
                             .and_then(|syntax_lines| syntax_lines.get(line_idx));
-                        match l {
+                        let (line_number, kind, text) = match l {
                             diffy::Line::Insert(text) => {
-                                let s = text.trim_end_matches('\n');
-                                if let Some(syn) = syntax_spans {
-                                    out.extend(render_wrapped_diff_line(
-                                        new_ln,
-                                        DiffLineType::Insert,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        Some(syn),
-                                        style_context,
-                                    ));
-                                } else {
-                                    out.extend(render_wrapped_diff_line(
-                                        new_ln,
-                                        DiffLineType::Insert,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        /*syntax_spans*/ None,
-                                        style_context,
-                                    ));
-                                }
+                                let number = new_ln;
                                 new_ln += 1;
+                                (number, DiffLineType::Insert, text)
                             }
                             diffy::Line::Delete(text) => {
-                                let s = text.trim_end_matches('\n');
-                                if let Some(syn) = syntax_spans {
-                                    out.extend(render_wrapped_diff_line(
-                                        old_ln,
-                                        DiffLineType::Delete,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        Some(syn),
-                                        style_context,
-                                    ));
-                                } else {
-                                    out.extend(render_wrapped_diff_line(
-                                        old_ln,
-                                        DiffLineType::Delete,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        /*syntax_spans*/ None,
-                                        style_context,
-                                    ));
-                                }
+                                let number = old_ln;
                                 old_ln += 1;
+                                (number, DiffLineType::Delete, text)
                             }
                             diffy::Line::Context(text) => {
-                                if preview_lines.is_some() {
-                                    old_ln += 1;
-                                    new_ln += 1;
-                                    continue;
-                                }
-                                let s = text.trim_end_matches('\n');
-                                if let Some(syn) = syntax_spans {
-                                    out.extend(render_wrapped_diff_line(
-                                        new_ln,
-                                        DiffLineType::Context,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        Some(syn),
-                                        style_context,
-                                    ));
-                                } else {
-                                    out.extend(render_wrapped_diff_line(
-                                        new_ln,
-                                        DiffLineType::Context,
-                                        s,
-                                        width,
-                                        line_number_width,
-                                        /*syntax_spans*/ None,
-                                        style_context,
-                                    ));
-                                }
+                                let number = new_ln;
                                 old_ln += 1;
                                 new_ln += 1;
+                                if preview_lines.is_some() {
+                                    continue;
+                                }
+                                (number, DiffLineType::Context, text)
                             }
-                        }
+                        };
+                        let remaining_rows = preview_lines.map(|limit| limit - out.len());
+                        out.extend(render_wrapped_diff_line(
+                            line_number,
+                            kind,
+                            text.trim_end_matches('\n'),
+                            width,
+                            line_number_width,
+                            syntax_spans.map(Vec::as_slice),
+                            style_context,
+                            remaining_rows,
+                        ));
                     }
                 }
             }
@@ -817,6 +765,7 @@ pub(crate) fn push_wrapped_diff_line_with_style_context(
         line_number_width,
         /*syntax_spans*/ None,
         style_context,
+        /*max_rows*/ None,
     ))
 }
 
@@ -844,9 +793,11 @@ pub(crate) fn push_wrapped_diff_line_with_syntax_and_style_context(
         line_number_width,
         Some(syntax_spans),
         style_context,
+        /*max_rows*/ None,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_wrapped_diff_line(
     line_number: usize,
     kind: DiffLineType,
@@ -855,6 +806,7 @@ fn render_wrapped_diff_line(
     line_number_width: usize,
     syntax_spans: Option<&[RtSpan<'static>]>,
     style: DiffRenderStyleContext,
+    max_rows: Option<usize>,
 ) -> Vec<HyperlinkLine> {
     let DiffRenderStyleContext {
         theme,
@@ -916,7 +868,7 @@ fn render_wrapped_diff_line(
     ));
     source.continuation_indent = continuation.clone();
     let available = width.saturating_sub(gutter_width + 2).max(/*other*/ 1);
-    let chunks = wrap_styled_spans(&styled, available);
+    let chunks = wrap_styled_spans_prefix(&styled, available, max_rows.unwrap_or(usize::MAX));
     let mut offset = 0;
     chunks
         .into_iter()
@@ -963,7 +915,19 @@ pub(crate) fn wrap_styled_spans(
     spans: &[RtSpan<'static>],
     max_cols: usize,
 ) -> Vec<Vec<RtSpan<'static>>> {
+    wrap_styled_spans_prefix(spans, max_cols, usize::MAX)
+}
+
+/// Wrap at most `max_rows` display rows, using the same grapheme and style boundaries as a full diff.
+pub(crate) fn wrap_styled_spans_prefix(
+    spans: &[RtSpan<'static>],
+    max_cols: usize,
+    max_rows: usize,
+) -> Vec<Vec<RtSpan<'static>>> {
     let mut result: Vec<Vec<RtSpan<'static>>> = Vec::new();
+    if max_rows == 0 {
+        return result;
+    }
     let mut current_line: Vec<RtSpan<'static>> = Vec::new();
     let mut col: usize = 0;
 
@@ -1000,6 +964,9 @@ pub(crate) fn wrap_styled_spans(
                 // new line so we make progress.
                 if !current_line.is_empty() {
                     result.push(std::mem::take(&mut current_line));
+                    if result.len() == max_rows {
+                        return result;
+                    }
                 }
                 // Take at least one character to avoid an infinite loop.
                 let Some(grapheme) = remaining.graphemes(/*is_extended*/ true).next() else {
@@ -1031,6 +998,9 @@ pub(crate) fn wrap_styled_spans(
             // outer loop may still have content that must start on a fresh line.
             if col >= max_cols {
                 result.push(std::mem::take(&mut current_line));
+                if result.len() == max_rows {
+                    return result;
+                }
                 col = 0;
             }
         }
@@ -1310,6 +1280,7 @@ mod tests {
                         /*line_number_width*/ 1,
                         Some(&spans),
                         style,
+                        /*max_rows*/ None,
                     )
                 })
                 .map(|line| line.line)
@@ -1794,6 +1765,7 @@ mod tests {
             line_number_width(/*max_line_number*/ 1),
             Some(spans),
             current_diff_render_style_context(),
+            /*max_rows*/ None,
         );
 
         assert!(
@@ -2286,6 +2258,41 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[test]
+    fn limited_wrapping_matches_full_rows_and_logical_source() {
+        let spans = [
+            RtSpan::raw("x界"),
+            RtSpan::styled("\te\u{301}👩‍💻", Style::default().fg(Color::Green)),
+        ];
+        let text = "x界\te\u{301}👩‍💻";
+        let style = current_diff_render_style_context();
+        for width in [1, 4, 6, 9, 80] {
+            for syntax in [None, Some(spans.as_slice())] {
+                let render = |limit| {
+                    render_wrapped_diff_line(
+                        12,
+                        DiffLineType::Insert,
+                        text,
+                        width,
+                        2,
+                        syntax,
+                        style,
+                        limit,
+                    )
+                };
+                let full = render(None);
+                for limit in [0, 1, 3, full.len() + 1] {
+                    let prefix = render(Some(limit));
+                    assert_eq!(prefix.len(), limit.min(full.len()));
+                    for (actual, expected) in prefix.iter().zip(&full) {
+                        assert_eq!(actual.line, expected.line);
+                        assert_eq!(actual.source, expected.source);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

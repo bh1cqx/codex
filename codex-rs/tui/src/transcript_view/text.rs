@@ -1452,7 +1452,7 @@ fn hard_wrap_line(line: &Line<'static>, options: RtOptions<'static>) -> Vec<Wrap
         .width
         .saturating_sub(options.initial_indent.width())
         .max(/*other*/ 1);
-    let first = crate::diff_render::wrap_styled_spans(&line.spans, first_width)
+    let first = crate::diff_render::wrap_styled_spans_prefix(&line.spans, first_width, 1)
         .into_iter()
         .next()
         .unwrap_or_default();
