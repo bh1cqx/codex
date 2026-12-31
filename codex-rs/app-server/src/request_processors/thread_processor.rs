@@ -4800,45 +4800,60 @@ impl ThreadRequestProcessor {
         };
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        match self.stored_turns_history_mode(thread_uuid).await? {
-            Some(ThreadHistoryMode::Paginated) => {
-                let images = match items_view {
-                    TurnItemsView::Summary if experimental_api_enabled => Some(
-                        ImageHydration::for_display(defer_images && self.can_defer_images().await),
-                    ),
-                    TurnItemsView::Full
-                        if experimental_api_enabled
-                            && defer_images
-                            && self.can_defer_full_turn_images().await =>
-                    {
-                        Some(ImageHydration::DeferDisplay)
-                    }
-                    _ => None,
-                };
-                let page = self
-                    .paginated_thread_turns_page(
-                        thread_uuid,
-                        cursor,
-                        limit,
-                        sort_direction,
-                        items_view,
-                        TurnPageProjection {
-                            images,
-                            errors,
-                            started_at_range,
-                        },
-                    )
-                    .await?;
-                return Ok((
-                    page,
-                    images::ListProjection {
-                        defer_tool_output: experimental_api_enabled && defer_tool_output,
-                        defer_images: images == Some(ImageHydration::DeferDisplay),
-                        omit_audio_data: experimental_api_enabled && omit_audio_data,
+        // The local page reader validates the selected rollout's owner and history mode.
+        let saved_local = self.local_store().is_some()
+            && self.thread_manager.get_thread(thread_uuid).await.is_err();
+        if saved_local
+            || self.stored_turns_history_mode(thread_uuid).await?
+                == Some(ThreadHistoryMode::Paginated)
+        {
+            let images = match items_view {
+                TurnItemsView::Summary if experimental_api_enabled => Some(
+                    ImageHydration::for_display(defer_images && self.can_defer_images().await),
+                ),
+                TurnItemsView::Full
+                    if experimental_api_enabled
+                        && defer_images
+                        && self.can_defer_full_turn_images().await =>
+                {
+                    Some(ImageHydration::DeferDisplay)
+                }
+                _ => None,
+            };
+            let page = self
+                .paginated_thread_turns_page(
+                    thread_uuid,
+                    cursor.clone(),
+                    limit,
+                    sort_direction,
+                    items_view,
+                    TurnPageProjection {
+                        images,
+                        errors,
+                        started_at_range,
                     },
-                ));
+                )
+                .await;
+            match page {
+                Ok(page) => {
+                    return Ok((
+                        page,
+                        images::ListProjection {
+                            defer_tool_output: experimental_api_enabled && defer_tool_output,
+                            defer_images: images == Some(ImageHydration::DeferDisplay),
+                            omit_audio_data: experimental_api_enabled && omit_audio_data,
+                        },
+                    ));
+                }
+                Err(error)
+                    if !saved_local
+                        || self.stored_turns_history_mode(thread_uuid).await?
+                            == Some(ThreadHistoryMode::Paginated) =>
+                {
+                    return Err(error);
+                }
+                Err(_) => {}
             }
-            Some(ThreadHistoryMode::Legacy) | None => {}
         }
 
         let turns = self.legacy_turns_for_page(thread_uuid).await?;

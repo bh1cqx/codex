@@ -140,23 +140,34 @@ pub(super) async fn read_thread(
         };
     }
 
+    let visible = sqlite_metadata.as_ref().is_some_and(|metadata| {
+        include_archived
+            || (metadata.archived_at.is_none()
+                && !rollout_path_is_archived(
+                    store.config.codex_home.as_path(),
+                    &metadata.rollout_path,
+                ))
+    });
+    let history_meta = if visible
+        && include_history
+        && let Some(metadata) = &sqlite_metadata
+    {
+        read_session_meta_line(&metadata.rollout_path)
+            .await
+            .ok()
+            .map(|header| header.meta)
+            .filter(|meta| meta.id == thread_id)
+    } else {
+        None
+    };
     let mut thread = match sqlite_metadata {
-        Some(metadata)
-            if (include_archived
-                || (metadata.archived_at.is_none()
-                    && !rollout_path_is_archived(
-                        store.config.codex_home.as_path(),
-                        &metadata.rollout_path,
-                    )))
-                && (!include_history
-                    || sqlite_rollout_path_can_load_history_for_thread(
-                        &metadata.rollout_path,
-                        thread_id,
-                    )
-                    .await) =>
-        {
+        Some(metadata) if visible && (!include_history || history_meta.is_some()) => {
             let metadata_sandbox_policy = metadata.sandbox_policy.clone();
-            let thread = stored_thread_from_sqlite_metadata(store, metadata).await?;
+            let thread = if let Some(meta) = history_meta {
+                stored_thread_from_metadata(store, metadata, Some(meta)).await
+            } else {
+                stored_thread_from_sqlite_metadata(store, metadata).await?
+            };
             // Paginated history may contain only a suffix, so its display metadata lives in SQLite.
             // Legacy display metadata remains rollout-derived.
             if thread.history_mode == ThreadHistoryMode::Legacy
@@ -210,21 +221,6 @@ pub(super) async fn read_thread(
     };
     attach_history_if_requested(&mut thread, include_history).await?;
     Ok(thread)
-}
-
-async fn sqlite_rollout_path_can_load_history_for_thread(
-    path: &std::path::Path,
-    thread_id: codex_protocol::ThreadId,
-) -> bool {
-    if codex_rollout::existing_rollout_path(path).await.is_none() {
-        return false;
-    }
-    // SQLite metadata can outlive a moved/recreated rollout path. When history is
-    // requested, verify the path still resolves to the requested thread before
-    // trusting it as the source replay.
-    read_session_meta_line(path)
-        .await
-        .is_ok_and(|metadata| metadata.meta.id == thread_id)
 }
 
 pub(super) async fn read_thread_by_rollout_path(
