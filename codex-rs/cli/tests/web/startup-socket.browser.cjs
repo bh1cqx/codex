@@ -98,7 +98,8 @@ async function checkStartupPreloads(browser, styleFirst) {
       `<!doctype html><script src="/boot.js"></script><link rel="stylesheet" href="/style.css">
        ${styleFirst ? '<script src="/parser.js"></script>' : ''}
        <script type="module" id="browser-app" src="/entry.js"></script>
-       <template id="startup-modules"><link rel="modulepreload" href="/dependency.js"></template><body></body>` }));
+       <template id="startup-modules"><link rel="modulepreload" href="/dependency.js"></template>
+       <body><script src="/finish-body.js"></script></body>` }));
     await page.route("**/parser.js", async route => { await held; await route.fulfill({ contentType: "text/javascript", body: "" }); });
     await page.route("**/style.css", async route => {
       if (!styleFirst) await held;
@@ -107,6 +108,10 @@ async function checkStartupPreloads(browser, styleFirst) {
     await page.route("**/entry.js", async route => {
       await entry;
       await route.fulfill({ contentType: "text/javascript", body: 'import "./dependency.js"; window.entryReady = true;' });
+    });
+    await page.route("**/finish-body.js", async route => {
+      await entry;
+      await route.fulfill({ contentType: "text/javascript", body: "" });
     });
     await page.route("**/dependency.js", route => {
       requests++;
@@ -119,6 +124,7 @@ async function checkStartupPreloads(browser, styleFirst) {
     const dependency = page.waitForRequest(origin + "/dependency.js");
     release();
     await dependency;
+    assert.equal(await page.evaluate(() => document.readyState), "loading");
     releaseEntry();
     await page.waitForFunction(() => window.entryReady);
     assert.equal(requests, 1);

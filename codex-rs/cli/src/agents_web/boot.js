@@ -964,15 +964,20 @@ const ccxBoot = (() => {
   };
 })();
 
-// Start speculative module reads once the catalog stylesheet can paint.
-window.addEventListener("readystatechange", () => {
-  const hints = document.getElementById("startup-modules");
-  if (!hints) return;
-  const sheet = document.querySelector('head > link[rel="stylesheet"]');
-  const preload = () => hints.replaceWith(hints.content);
-  if (!sheet || sheet.sheet) preload();
-  else sheet.addEventListener("load", preload, { once: true });
-}, { capture: true, once: true });
+// Body insertion means the head's import map and hint template are complete.
+if (globalThis.MutationObserver) {
+  const headParsed = new MutationObserver(() => {
+    if (!document.body) return;
+    headParsed.disconnect();
+    const hints = document.getElementById("startup-modules");
+    if (!hints) return;
+    const sheet = document.querySelector('head > link[rel="stylesheet"]');
+    const preload = () => hints.replaceWith(hints.content);
+    if (!sheet || sheet.sheet) preload();
+    else sheet.addEventListener("load", preload, { once: true });
+  });
+  headParsed.observe(document.documentElement, { childList: true });
+}
 
 window.addEventListener("error", (event) => {
   if (event.target?.id !== "browser-app") return;
