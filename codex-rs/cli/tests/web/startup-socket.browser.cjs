@@ -131,7 +131,7 @@ async function checkStartupPreloads(browser, cacheRecord) {
       return route.fulfill({ contentType: "text/javascript", body: "" });
     });
     await page.goto(origin + "/", { waitUntil: "commit" });
-    if (styleFirst) await page.waitForFunction(() => window.styleReady);
+    if (styleFirst) await page.waitForFunction(() => window.styleReady, null, { polling: 20 });
     else await page.locator("#browser-app").waitFor({ state: "attached" });
     assert.equal(requests, 0);
     const dependency = page.waitForRequest(origin + "/dependency.js");
