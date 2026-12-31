@@ -407,6 +407,11 @@ let activeSearchSources = null;
 const visiblePreviewIds = new Set();
 const client = createAgentClient({
   onDrainProgress: showDrainProgress,
+  onDrainQueued() {
+    const side = sideSelected();
+    const title = ccxBoot.catalogLabel(side ? selectedSideTitle() : threadTitle(state.thread));
+    rowFeedback(`Queued in ${side ? "side chat" : "session"} “${title}”.`);
+  },
   async draftThreadIds(checkedAllPages) {
     const ids = checkedAllPages ? new Set([...drafts.keys(), ...attachmentDrafts.keys()]) : emptyDrafts;
     if (!ids.size || accountResetting || !(await draftScope.ready({ waitForCurrentCheck: true }))) return [];

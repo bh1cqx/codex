@@ -1706,6 +1706,7 @@ export function createAgentClient({
   onHostProcesses = () => {},
   onSideDraft = () => {},
   onQueueSnapshot = () => {},
+  onDrainQueued,
   onRequestResolved,
   visiblePreviewIds,
   observeCatalogMessage,
@@ -13898,9 +13899,11 @@ export function createAgentClient({
       const result = await request("thread/queue/add", params);
       if (drainingPeer === peer && peer === socket && account === catalogAccount && generation === selection) {
         const confirmed = result?.queuedSubmission;
-        const present = rows => confirmed?.id && confirmed.clientUserMessageId === key &&
+        const acknowledged = confirmed?.id && confirmed.clientUserMessageId === key;
+        const present = rows => acknowledged &&
           rows?.some(row => row.id === confirmed.id && row.clientUserMessageId === key);
         refreshQueueUnless(threadId, sessionVisit(threadId), present);
+        if (acknowledged) onDrainQueued?.();
       }
       return result;
     } catch (error) {

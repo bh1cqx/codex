@@ -764,6 +764,7 @@ async function queueDuringRestart(browser) {
     const thread = { id: first, name: "Project", source: "cli", cwd: "/project", ephemeral: false,
       updatedAt: 10, status: {type: "idle"}, historyMode: "paginated", canAcceptDirectInput: true };
     const rows = [], starts = [];
+    const firstList = Promise.withResolvers();
     let delivered = null;
     await fixture([first], ({peer, id, method, params}) => {
       const reply = result => peer.send(JSON.stringify({id, result}));
@@ -776,7 +777,11 @@ async function queueDuringRestart(browser) {
       } else if (method === "thread/read") reply({thread});
       else if (method === "thread/list" && params.includedThreadIds)
         reply({data: params.currentAccountOnly && !params.archived ? [thread] : [], nextCursor: null});
-      else if (method === "thread/queue/list") reply({data: rows, nextCursor: null});
+      else if (method === "thread/queue/list") {
+        const list = () => reply({data: rows, nextCursor: null});
+        if (rows.length) void firstList.promise.then(list);
+        else list();
+      }
       else if (method === "thread/queue/add") {
         if (params.input[0].text === "Keep this draft") reject({code: -32000, message: "Queue storage unavailable"});
         else if (params.input[0].text === "Delivered before reconnect") {
@@ -797,6 +802,9 @@ async function queueDuringRestart(browser) {
     await draft.fill("Continue after restart");
     await send.click();
     await send.filter({hasText: "Queue"}).waitFor();
+    await expect(page.locator("#row-feedback")).toHaveText("Queued in session “Project”.");
+    await expect(page.locator("#queued")).toBeHidden();
+    firstList.resolve();
     await page.locator("#queued-count").filter({hasText: "Queued (1)"}).waitFor();
     const restartHint = page.locator("#composer-status").getByText("Finishing active turns. You can queue prompts here.", { exact: true });
     await restartHint.waitFor();
@@ -808,6 +816,7 @@ async function queueDuringRestart(browser) {
     await draft.press("Control+Enter");
     await page.locator("#notice").filter({hasText: "Queue storage unavailable"}).waitFor();
     assert.equal(await draft.inputValue(), "Keep this draft");
+    await expect(page.locator("#row-feedback")).toBeHidden();
     const chooser = page.waitForEvent("filechooser");
     await page.locator("#attach-image").click();
     await (await chooser).setFiles({name: "note.png", mimeType: "image/png", buffer: Buffer.from(png.split(",")[1], "base64")});
