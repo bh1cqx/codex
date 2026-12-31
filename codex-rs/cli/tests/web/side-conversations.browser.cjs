@@ -643,11 +643,25 @@ async function recentSideHeader(browser, mobile) {
     await expect(page.locator("#conversation-title")).toHaveText(prompt);
     await expect(page).toHaveTitle(prompt + " · Codex");
     await input(page).fill("Release draft");
+    await expect(input(page)).toBeFocused();
+    await page.evaluate(() => {
+      const schedule = window.requestAnimationFrame.bind(window);
+      const frames = [];
+      window.requestAnimationFrame = callback => frames.push(callback);
+      window.resumeSidePaint = () => {
+        window.requestAnimationFrame = schedule;
+        frames.splice(0).forEach(schedule);
+      };
+    });
     await open(idle);
     await side(page, saved, "Saved side response");
     const parentName = page.locator("#side-main-name");
     const parentStatus = page.locator("#side-main-status");
-    await parentName.evaluate(node => getSelection().selectAllChildren(node));
+    await parentName.evaluate(node => {
+      getSelection().selectAllChildren(node);
+      window.resumeSidePaint();
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     api.status(main, { type: "active", activeFlags: [] });
     await expect(parentStatus).toHaveText("Working");
     await expect(goMain(page)).toHaveAccessibleDescription("Parent example Working");

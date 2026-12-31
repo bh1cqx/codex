@@ -2297,7 +2297,7 @@ async function enterSide(mode, value = "", images = [], deliveryId) {
         closeSideChooser();
         if (mode === "pick") renderOpenedThread(opened, visit);
         requestAnimationFrame(() => {
-          if (state.selectedId === opened)
+          if (state.selectedId === opened && window.getSelection()?.isCollapsed !== false)
             messageBox.focus({ preventScroll: true });
         });
       }
