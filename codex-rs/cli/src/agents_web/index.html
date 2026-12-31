@@ -1369,6 +1369,10 @@
               <summary id="queued-count">Queued messages</summary>
               <ul id="queued-list"></ul>
             </details>
+            <div id="queue-read-error" class="queued" hidden>
+              <span role="status">Couldn’t refresh queued messages.</span>
+              <button type="button" id="retry-queue" class="secondary">Retry queue</button>
+            </div>
           </div>
           <form id="composer" class="composer reading-width">
             <div

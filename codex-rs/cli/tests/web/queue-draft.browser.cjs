@@ -766,7 +766,7 @@ async function queueDuringRestart(browser) {
     const rows = [], starts = [];
     const firstList = Promise.withResolvers();
     const history = Promise.withResolvers();
-    let waitingForHistory = false, delivered = null;
+    let waitingForHistory = false, delivered = null, queueUnavailable = false;
     await fixture([first], ({peer, id, method, params}) => {
       const reply = result => peer.send(JSON.stringify({id, result}));
       const reject = error => peer.send(JSON.stringify({id, error}));
@@ -783,7 +783,9 @@ async function queueDuringRestart(browser) {
       else if (method === "thread/list" && params.includedThreadIds)
         reply({data: params.currentAccountOnly && !params.archived ? [thread] : [], nextCursor: null});
       else if (method === "thread/queue/list") {
-        const list = () => reply({data: rows, nextCursor: null});
+        const list = () => queueUnavailable
+          ? reject({code: -32000, message: "Queue unavailable"})
+          : reply({data: rows, nextCursor: null});
         if (rows.length) void firstList.promise.then(list);
         else list();
       }
@@ -815,10 +817,22 @@ async function queueDuringRestart(browser) {
     await restartHint.waitFor();
     assert.equal(starts.length, 1);
     assert.equal(starts[0].clientUserMessageId, rows[0].clientUserMessageId);
+    queueUnavailable = true;
     await page.reload();
     await send.filter({hasText: "Queue"}).waitFor();
     await expect.poll(() => waitingForHistory).toBe(true);
+    const retry = page.getByRole("button", {name: "Retry queue", exact: true});
+    await expect(retry).toBeVisible();
+    await expect(page.locator("#queued")).toBeHidden();
     await draft.fill("Queue before history");
+    await retry.click();
+    await expect(retry).toBeEnabled();
+    queueUnavailable = false;
+    await retry.click();
+    await expect(page.locator("#queued-count")).toHaveText("Queued (1)");
+    await expect(retry).toBeHidden();
+    await expect(draft).toHaveValue("Queue before history");
+    assert.equal(starts.length, 1);
     await send.click();
     await expect(page.locator("#queued-count")).toHaveText("Queued (2)");
     history.resolve();

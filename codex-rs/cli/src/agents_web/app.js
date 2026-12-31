@@ -24327,6 +24327,15 @@ function queuedMessageLabel(input) {
 $("queued").addEventListener("toggle", () => {
   if (state && !draftScope.pending && !accountResetting) renderQueue();
 });
+$("retry-queue").onclick = (event) => {
+  const threadId = state.selectedId;
+  const current = client.sessionVisit(threadId);
+  busy(event.currentTarget, () => {
+    if (current() && renderedQueueSummary?.owner === `${state.catalogAccount}/${threadId}` &&
+        state.queueReadFailed && !draftScope.pending && !accountResetting)
+      return client.refreshQueue(threadId, { invalidate: false });
+  });
+};
 function renderQueue() {
   const panel = $("queued");
   const threadId = state.selectedId;
@@ -24341,9 +24350,12 @@ function renderQueue() {
   const editable = writable && state.thread.canAcceptDirectInput === true && client.canEditQueued();
   const snapshot = state.queued;
   const list = $("queued-list");
-  if (renderedQueueSummary?.owner !== owner || renderedQueueSummary.snapshot !== snapshot) {
+  const failed = state.queueReadFailed && state.connection === "connected" && state.thread?.id === threadId;
+  if (renderedQueueSummary?.owner !== owner || renderedQueueSummary.snapshot !== snapshot ||
+      renderedQueueSummary.failed !== failed) {
     const queued = snapshot.filter((item) => !isStreamRetry(item));
-    renderedQueueSummary = { owner, snapshot, queued };
+    renderedQueueSummary = { owner, snapshot, queued, failed };
+    $("queue-read-error").hidden = !failed;
     panel.hidden = !queued.length;
     setText($("queued-count"), `Queued (${queued.length})`);
   }

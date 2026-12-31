@@ -1775,6 +1775,7 @@ export function createAgentClient({
     submittedQuestions: new Set(),
     unconfirmedQuestions: new Set(),
     queued: [],
+    queueReadFailed: false,
     queueStartingId: null,
     error: null,
   };
@@ -2705,10 +2706,10 @@ export function createAgentClient({
   let queuePreviewSupported = false;
   let queueRevisionEdits = false;
   let queueSupportsExpectedInput = false;
-  function refreshQueue(threadId) {
+  function refreshQueue(threadId, { invalidate = true } = {}) {
     if (threadId !== state.selectedId) return;
     if (queueRead?.current()) {
-      queueRead.invalidated = true;
+      if (invalidate) queueRead.invalidated = true;
       return queueRead.promise;
     }
     const read = { current: sessionVisit(threadId), invalidated: false };
@@ -2777,14 +2778,20 @@ export function createAgentClient({
         }
         if (rows.length !== state.queued.length || rows.some((row, i) => row !== state.queued[i]))
           state.queued = rows;
+        state.queueReadFailed = false;
         state.queueStartingId = startingId;
         queueSupportsExpectedInput = guarded;
         reportQueue(threadId, state.queued);
         changed();
         return state.queued;
       } while (read.current());
-    } catch {
-      if (read.current() && queueRead === read) reportQueue(threadId, null);
+    } catch (error) {
+      if (read.current() && queueRead === read) {
+        state.queueReadFailed = error.code !== -32601 &&
+          !(error.code === -32600 && /unknown (variant|method).*thread\/queue\/list/i.test(error.message));
+        reportQueue(threadId, null);
+        changed();
+      }
     } finally {
       if (queueRead === read) queueRead = null;
     }
@@ -9232,6 +9239,7 @@ export function createAgentClient({
       requests: [],
       observedQuestions: [],
       queued: [],
+      queueReadFailed: false,
       queueStartingId: null,
     });
   }
@@ -9765,6 +9773,7 @@ export function createAgentClient({
           queueRead = null;
           leaveDrainQueue();
           state.queued = [];
+          state.queueReadFailed = false;
           state.queueStartingId = null;
           onQueueSnapshot(id, null);
         }
@@ -12362,6 +12371,7 @@ export function createAgentClient({
       state.hasMoreThreads = false;
       state.catalogStatus = "loading";
       state.queued = [];
+      state.queueReadFailed = false;
       if (!filePreviewOnly && state.selectedId && !revisit)
         void refreshQueue(state.selectedId);
       modelCatalogs.clear();
