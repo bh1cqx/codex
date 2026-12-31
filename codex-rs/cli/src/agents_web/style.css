@@ -6361,7 +6361,7 @@ dialog h2 {
   font: var(--other-font-size, 12px) var(--mono);
 }
 .catalog-preview-path { position: relative; }
-#catalog-preview-directory {
+.catalog-preview-path > details + :is(bdi, button) {
   display: block;
   width: 100%;
   padding: 0;
@@ -6371,7 +6371,7 @@ dialog h2 {
   white-space: pre;
   overflow: hidden;
 }
-.catalog-preview-path > details:not([hidden]) + #catalog-preview-directory {
+.catalog-preview-path > details:not([hidden]) + :is(bdi, button) {
   position: absolute;
   inset-inline: 0;
   inset-block-start: 0;
