@@ -589,7 +589,10 @@ async function workingSideFilter(browser, mobile) {
       await header.click();
       const finder = page.locator("#navigator");
       await expect(finder.getByRole("option")).toHaveCount(1);
-      await expect(finder.getByRole("option")).toContainText("Creek profile");
+      const choice = finder.getByRole("option");
+      await expect(choice).toContainText("Creek profile");
+      await expect(choice.locator('.pill[data-status="working"]')).toHaveCSS("background-color",
+        await child(extra).locator(".pill").evaluate(el => getComputedStyle(el).backgroundColor));
       await finder.getByRole("combobox").press("Enter");
     }
     await side(page, extra);

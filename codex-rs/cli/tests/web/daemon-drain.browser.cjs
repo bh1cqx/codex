@@ -161,6 +161,8 @@ async function check(browser, popout) {
       const finder = page.locator("#navigator"), filter = finder.locator("#navigator-search");
       const directSide = finder.locator(`#navigator-session-${side.id}`);
       await expect(directSide).toHaveAccessibleName(/Side investigation.*Active side chat · Observations/);
+      const badge = directSide.locator('.pill[data-status="working"]');
+      await expect(badge).toHaveText("Active side chat");
       const parent = finder.locator(`#navigator-session-${id}`);
       assert(await parent.evaluate(el => el.nextElementSibling?.id.endsWith("86")));
       await filter.fill(side.name);
@@ -170,6 +172,7 @@ async function check(browser, popout) {
       socket.send(JSON.stringify({method:"thread/status/changed", params:{threadId:side.id,status:{type:"idle"}}}));
       await page.clock.runFor(80);
       await expect(directSide).toHaveAccessibleName(/Side investigation.*Recent side chat · Observations/);
+      await expect(badge).toHaveCount(0);
       await filter.fill(side.id);
       await expect(filter).toHaveAttribute("aria-activedescendant", `navigator-session-${side.id}`);
       await filter.fill(thread.name);
@@ -187,7 +190,7 @@ async function check(browser, popout) {
       for (const title of [working.name, approval.name, child.name, side.name])
         await expect(options.filter({hasText:title})).toHaveCount(1);
       await expect(options.filter({hasText:approval.name})).toContainText("Approval");
-      await expect(options.filter({hasText:side.name})).toContainText("Side chat · Observations");
+      await expect(options.filter({hasText:side.name})).toContainText("Active side chat · Observations");
       const running = options.filter({hasText:working.name});
       const turnId = "turn-with-tool";
       const item = {type:"commandExecution",id:"check",command:"cargo test",status:"inProgress"};

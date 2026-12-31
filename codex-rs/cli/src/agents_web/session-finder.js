@@ -102,6 +102,7 @@ export function installSessionFinder({
   isActiveSession,
   activeOperation,
   recentSideTitle,
+  activeSideBadge,
   statusText,
   failureReason,
   agentOutcomes,
@@ -1418,6 +1419,8 @@ export function installSessionFinder({
             "aria-label",
             [row.title, row.detail, branch?.title].filter(Boolean).join(", "),
           );
+        } else if (row.sideChat?.active && activeSideBadge) {
+          detail.append(activeSideBadge("Active side chat"), " · ", row.sideParentTitle);
         } else if (row.timeRange) {
           const { start, end } = row.timeRange;
           appendSavedExcerpt(detail, row.detail, matchAt(row.detail, start, end, false));
@@ -2357,11 +2360,12 @@ export function installSessionFinder({
   function sideChatRow(parent, chat, siblings, match, exactId) {
     if (!chat || (!chat.active && (scope || !match))) return;
     const title = recentSideTitle(chat, siblings);
-    const kind = scope === "active" ? "Side chat" : chat.active ? "Active side chat" : "Recent side chat";
-    const detail = `${kind} · ${threadTitle(parent)}`;
+    const kind = chat.active ? "Active side chat" : "Recent side chat";
+    const sideParentTitle = threadTitle(parent);
+    const detail = `${kind} · ${sideParentTitle}`;
     if (!match || match.test(title) || match.test(chat.id) || (chat.active && match.test(detail)))
       return { id: chat.id, title, titleMatch: catalogMatch(title, match), detail,
-        exact: chat.id === exactId, link: { main: parent.id, side: chat.id }, sideChat: chat };
+        exact: chat.id === exactId, link: { main: parent.id, side: chat.id }, sideChat: chat, sideParentTitle };
   }
 
   function localSessionMatches(query, match, exactId, confirmed, agentState = agentOutcomes(), threads = client.state.threads) {

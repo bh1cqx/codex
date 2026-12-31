@@ -2383,8 +2383,8 @@ function revealSelectedSide([entry], observer) {
   if (chip.right > strip.right) recentSideNav.scrollLeft += chip.right - strip.right;
   else if (chip.left < strip.left) recentSideNav.scrollLeft += chip.left - strip.left;
 }
-function activeSideBadge() {
-  const badge = el("span", "pill", "Active");
+function activeSideBadge(label = "Active") {
+  const badge = el("span", "pill", label);
   badge.dataset.status = "working";
   return badge;
 }
@@ -5789,6 +5789,7 @@ const {
   isActiveSession: thread => ["working", "approval", "input"].includes(status(thread)[0]),
   activeOperation: thread => catalogOperation(thread, status(thread)[0]),
   recentSideTitle,
+  activeSideBadge,
   statusText: catalogStatusText,
   failureReason: catalogFailureReason,
   agentOutcomes: catalogAgentOutcomes,
