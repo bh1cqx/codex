@@ -196,7 +196,7 @@ impl Temporary {
             .iter()
             .find(|(row, _)| row["id"] == read.id())
             .context(super::super::queue_preview::CHANGED)?;
-        read.row(row)
+        read.row(row.clone())
     }
 
     pub(super) async fn queue_request(

@@ -103,15 +103,16 @@ impl Read {
         Some((read, scope))
     }
 
-    pub fn row(&self, row: &Value) -> Result<Value> {
-        let input = &row["input"];
+    pub fn row(&self, mut row: Value) -> Result<Value> {
         ensure!(
             row["id"] == self.queued_submission_id
-                && input.is_array()
-                && revision(input)? == self.expected_revision,
+                && row["input"].is_array()
+                && revision(&row["input"])? == self.expected_revision,
             CHANGED
         );
-        Ok(json!({"input":input}))
+        let mut result = json!({});
+        result["input"] = row["input"].take();
+        Ok(result)
     }
 
     pub fn id(&self) -> &str {
@@ -120,7 +121,11 @@ impl Read {
 
     pub fn reply(id: &RequestId, result: Result<Value>) -> String {
         match result {
-            Ok(result) => json!({"id":id,"result":result}).to_string(),
+            Ok(result) => {
+                let mut reply = json!({"id":id});
+                reply["result"] = result;
+                reply.to_string()
+            }
             Err(err) => super::rpc_error(Some(id), -32000, &err.to_string()),
         }
     }
@@ -152,7 +157,9 @@ impl Read {
             )
             .await
         {
-            Ok(result) => return self.row(&result["queuedSubmission"]),
+            Ok(mut result) => {
+                return self.row(result.get_mut("queuedSubmission").context(CHANGED)?.take());
+            }
             Err(error) if super::method_unavailable(&error, method) => {}
             Err(error)
                 if error
@@ -173,18 +180,21 @@ impl Read {
         let mut cursor = None;
         let mut seen = HashSet::new();
         loop {
-            let page = peer
+            let mut page = peer
                 .call(
                     "thread/queue/list",
                     json!({"threadId": self.thread_id, "limit":50, "cursor":cursor}),
                 )
                 .await?;
-            let rows = page["data"].as_array().context("Invalid queue page.")?;
+            let rows = page
+                .get_mut("data")
+                .and_then(Value::as_array_mut)
+                .context("Invalid queue page.")?;
             if let Some(row) = rows
-                .iter()
+                .iter_mut()
                 .find(|row| row["id"] == self.queued_submission_id)
             {
-                return self.row(row);
+                return self.row(row.take());
             }
             let Some(next) = page["nextCursor"].as_str() else {
                 anyhow::bail!(CHANGED);
@@ -233,11 +243,15 @@ mod tests {
         let read: Read = serde_json::from_value(
             json!({"threadId":id,"queuedSubmissionId":"q","expectedRevision":compact["webInputRevision"]}),
         )?;
-        assert_eq!(read.row(&row)?, json!({"input":parts}));
+        let reply = Read::reply(&RequestId::Integer(3), read.row(row.clone()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply)?,
+            json!({"id":3,"result":{"input":parts}})
+        );
         for index in [0, 1, 2] {
             let mut edited = row.clone();
             edited["input"][index]["newField"] = true.into();
-            assert!(read.row(&edited).is_err());
+            assert!(read.row(edited).is_err());
         }
         Ok(())
     }
