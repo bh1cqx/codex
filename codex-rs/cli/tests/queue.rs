@@ -107,7 +107,9 @@ where
             .context("missing linked-session check")??;
         let check: Value = serde_json::from_str(check.to_text()?)?;
         assert_eq!(check["method"], "thread/savedMembership");
-        assert_eq!(check["params"], json!({"threadId":THREAD_ID}));
+        assert_eq!(check["params"]["threadId"], THREAD_ID);
+        assert!(check["params"]["includeSideWorkspace"].is_null());
+        assert!(check["params"]["includeLatestReply"].is_null());
         websocket
             .send(Message::text(
                 json!({"id":check["id"],"result":{"visible":true}}).to_string(),
