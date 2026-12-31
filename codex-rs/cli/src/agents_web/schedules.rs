@@ -73,6 +73,14 @@ struct Timer {
     next: Option<u64>,
 }
 
+impl Timer {
+    fn next_ms(&self) -> Option<u64> {
+        self.next
+            .filter(|us| *us > 0 && *us != u64::MAX)
+            .map(|us| us / 1000)
+    }
+}
+
 async fn read_timers(targets: &mut BTreeMap<String, Option<(String, bool)>>) -> Option<Schedule> {
     let bytes = output(
         "systemctl",
@@ -83,7 +91,9 @@ async fn read_timers(targets: &mut BTreeMap<String, Option<(String, bool)>>) -> 
     let missing: std::collections::BTreeSet<_> = timers
         .iter()
         .filter(|timer| {
-            timer.activates.ends_with(".service") && !targets.contains_key(&timer.activates)
+            timer.next_ms().is_some()
+                && timer.activates.ends_with(".service")
+                && !targets.contains_key(&timer.activates)
         })
         .map(|timer| timer.activates.clone())
         .collect();
@@ -101,11 +111,7 @@ async fn read_timers(targets: &mut BTreeMap<String, Option<(String, bool)>>) -> 
         let Some((thread, check)) = targets.get(&timer.activates).and_then(Option::as_ref) else {
             continue;
         };
-        let Some(at_ms) = timer
-            .next
-            .filter(|n| *n > 0 && *n != u64::MAX)
-            .map(|us| us / 1000)
-        else {
+        let Some(at_ms) = timer.next_ms() else {
             continue;
         };
         let wake = Wake {
