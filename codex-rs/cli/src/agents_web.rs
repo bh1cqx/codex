@@ -4648,11 +4648,17 @@ struct BrowserTab {
     receipt_query: Option<RequestId>,
     resume_selection: Option<String>,
     contended_writer: Option<ThreadId>,
+    saved_writer_retry: Option<SavedWriterRetry>,
     drain_queue_selection: Option<ThreadId>,
     home: Option<PathBuf>,
     thread: Option<ThreadDirectory>,
     search_token: Option<String>,
     temporary_owner: Option<(String, String)>,
+}
+
+struct SavedWriterRetry {
+    receipt: Option<ThreadReadState>,
+    commands: current_worktree::Commands,
 }
 
 #[derive(Default, Deserialize)]
@@ -5074,6 +5080,7 @@ impl BrowserTab {
         self.worktree_page = None;
         self.worktree_commands = Default::default();
         self.contended_writer = None;
+        self.saved_writer_retry = None;
         self.statusline_lifetime = None;
         self.selection_generation += 1;
         self.confirmed_agent_parent = None;
@@ -5260,7 +5267,17 @@ impl BrowserTab {
                 {
                     self.check_fork_boundary(params)?;
                 }
-                self.read_state = None;
+                let retrying = req.method == "thread/resume"
+                    && thread_id.is_some_and(|id| {
+                        self.contended_writer
+                            .is_some_and(|writer| writer.to_string() == id)
+                            && self.owns_readable_thread(id)
+                    });
+                let receipt = self.read_state.take();
+                let saved = retrying.then(|| SavedWriterRetry {
+                    receipt,
+                    commands: std::mem::take(&mut self.worktree_commands),
+                });
                 self.receipt_query = None;
                 let parent_visit = self.confirmed_agent_parent.filter(|r| {
                     req.method == "thread/resume"
@@ -5268,6 +5285,7 @@ impl BrowserTab {
                         && self.readable_thread(&r.thread_id.to_string()).is_some()
                 });
                 self.invalidate_selection();
+                self.saved_writer_retry = saved;
                 self.confirmed_agent_parent = parent_visit;
                 // An account change while this request is in flight invalidates its attachment.
                 self.account_attached = true;
@@ -5300,10 +5318,12 @@ impl BrowserTab {
             }
             "thread/read"
                 if self.opening.is_none()
-                    && thread_id.is_some()
-                    && self.resume_selection.as_deref() == thread_id =>
+                    && let Some(id) = thread_id
+                    && (self.resume_selection.as_deref() == Some(id)
+                        || (self.contended_writer.is_some()
+                            && self.readable_thread(id).is_some())) =>
             {
-                self.reading = self.resume_selection.clone().map(|id| (req.id.clone(), id));
+                self.reading = Some((req.id.clone(), id.to_owned()));
             }
             "thread/read" | "thread/readMetadata"
                 if self.interactive_attachment
@@ -5459,6 +5479,7 @@ impl BrowserTab {
             } else {
                 self.reading.take().map(|(_, id)| id)
             };
+            let retry = self.saved_writer_retry.take();
             // Read selection metadata and command directories from the attached turn page.
             if let Ok(ThreadViewReply { result }) = serde_json::from_str(text)
                 && expected_id.is_none_or(|id| id == result.thread.id)
@@ -5492,8 +5513,16 @@ impl BrowserTab {
                     && let Ok(reply) =
                         serde_json::from_str::<codex_app_server_protocol::JSONRPCError>(text)
                 {
-                    if reply.error.message == format!("thread {id} already has an active writer") {
+                    let busy =
+                        reply.error.message == format!("thread {id} already has an active writer");
+                    if busy || (retry.is_some() && reply.error.code == -32001) {
                         self.contended_writer = ThreadId::from_string(id).ok();
+                        if let Some(saved) = retry {
+                            self.read_state = saved.receipt;
+                            self.worktree_commands = saved.commands;
+                            self.account_attached = false;
+                            self.resume_selection = None;
+                        }
                     } else if reply.error.data.as_ref().is_some_and(|data| {
                         data["reason"] == "serverShuttingDown" && data["queueDuringDrain"] == true
                     }) {
@@ -5569,6 +5598,7 @@ impl BrowserTab {
                     false
                 };
             if environment_changed || cwd_changed {
+                self.saved_writer_retry = None;
                 self.worktree_page = None;
                 self.worktree_commands = Default::default();
                 self.selection_generation += 1;

@@ -756,6 +756,90 @@ fn writer_watches_require_the_current_native_conflict() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn writer_retries_keep_only_the_verified_saved_selection() -> anyhow::Result<()> {
+    let id = ThreadId::new().to_string();
+    let conflict =
+        json!({"code":-32600,"message":format!("thread {id} already has an active writer")});
+    let metadata = |revision: &str| {
+        json!({"id":3,"result":{
+            "thread":{"id":id,"cwd":"/fixture","path":"/fixture/saved"},
+            "readState":{"revision":revision,"firstUnread":{"type":"threadStart"}}
+        }})
+    };
+    let send = |tab: &mut BrowserTab, method: &str, params: Value| {
+        client_message(
+            &json!({"id":3,"method":method,"params":params}).to_string(),
+            tab,
+            "/fixture",
+        )
+        .map_err(anyhow::Error::msg)
+    };
+    for outcome in [
+        "conflict",
+        "overload",
+        "account",
+        "different",
+        "unavailable",
+        "draining",
+    ] {
+        let mut tab = BrowserTab::default();
+        let selected = json!({"threadId":id});
+        send(&mut tab, "thread/resume", selected.clone())?;
+        forward_daemon(&json!({"id":3,"error":conflict}).to_string(), &mut tab);
+        assert!(!tab.owns_readable_thread(&id));
+        send(&mut tab, "thread/read", selected.clone())?;
+        forward_daemon(&metadata("saved").to_string(), &mut tab);
+        assert!(tab.owns_readable_thread(&id));
+        current_worktree::observe_read_page(
+            &mut tab,
+            r#"{"result":{"data":[{"id":"turn","status":"completed","items":[{"id":"command","type":"commandExecution","cwd":"/tree"}]}],"nextCursor":null}}"#,
+        );
+
+        let next = if outcome == "different" {
+            ThreadId::new().to_string()
+        } else {
+            id.clone()
+        };
+        send(&mut tab, "thread/resume", json!({"threadId":next}))?;
+        assert!(!tab.owns_readable_thread(&id));
+        if outcome == "account" {
+            forward_daemon(r#"{"method":"account/updated","params":{}}"#, &mut tab);
+        }
+        let error = match outcome {
+            "overload" => json!({"code":-32001,"message":"Server overloaded"}),
+            "unavailable" => json!({"code":-32600,"message":"Session unavailable"}),
+            "draining" => {
+                json!({"code":-32600,"message":"Server is draining","data":{"reason":"serverShuttingDown","queueDuringDrain":true}})
+            }
+            _ => {
+                json!({"code":-32600,"message":format!("thread {next} already has an active writer")})
+            }
+        };
+        forward_daemon(&json!({"id":3,"error":error}).to_string(), &mut tab);
+        assert!(tab.permission_thread(&id).is_none());
+        if matches!(outcome, "conflict" | "overload") {
+            assert!(matches!(
+                send(&mut tab, "web/worktree/list", selected.clone())?,
+                Some(BrowserRequest::Worktree(_, _, _))
+            ));
+            assert!(tab.owns_readable_thread(&id));
+            assert!(!tab.account_attached);
+            assert!(!tab.worktree_commands.is_empty());
+            assert_eq!(tab.read_state.as_ref().unwrap().revision, "saved");
+            send(&mut tab, "thread/read", selected)?;
+            forward_daemon(&metadata("refreshed").to_string(), &mut tab);
+            assert_eq!(tab.read_state.unwrap().revision, "refreshed");
+        } else {
+            assert!(!tab.owns_readable_thread(&id));
+            assert!(!tab.owns_readable_thread(&next));
+            assert_eq!(tab.drain_queue_selection.is_some(), outcome == "draining");
+            assert!(tab.read_state.is_none());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Result<()> {
     let css = static_asset("/style.css".parse()?, HeaderMap::new()).await;
