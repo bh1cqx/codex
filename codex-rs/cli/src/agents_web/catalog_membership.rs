@@ -261,7 +261,10 @@ async fn saved_reply(peer: &mut DaemonRpc, thread: ThreadId) -> anyhow::Result<O
                 .filter(|item| item["type"] == "agentMessage")
                 .find_map(|item| item["text"].as_str().filter(|text| !text.is_empty()))
             {
-                return Ok(Some(ThreadLatestReplyResponse::excerpt(text.to_owned())));
+                return Ok(Some(
+                    ThreadLatestReplyResponse::truncated_excerpt(text)
+                        .unwrap_or_else(|| text.to_owned()),
+                ));
             }
         }
         let Some(next) = page["nextCursor"].as_str() else {

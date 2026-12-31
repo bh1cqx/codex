@@ -228,14 +228,15 @@ impl Projection {
         }
         if let Self::Items { turn_id, item_ids } = self {
             let turn = result
-                .get("data")?
-                .as_array()?
-                .iter()
+                .get_mut("data")?
+                .as_array_mut()?
+                .iter_mut()
                 .find(|turn| turn["id"].as_str() == Some(turn_id));
+            let matched = turn.is_some();
             let mut data = Vec::new();
             if let Some(items) = turn
-                .and_then(|turn| turn.get("items"))
-                .and_then(Value::as_array)
+                .and_then(|turn| turn.get_mut("items"))
+                .and_then(Value::as_array_mut)
             {
                 for item in items {
                     if matches!(
@@ -245,12 +246,15 @@ impl Projection {
                         .as_str()
                         .is_some_and(|id| item_ids.iter().any(|wanted| wanted == id))
                     {
-                        data.push(json!({"turnId":turn_id,"item":item}));
+                        let mut row = json!({"turnId":turn_id});
+                        row["item"] = item.take();
+                        data.push(row);
                     }
                 }
             }
-            *result = json!({"data":data,"matchedTurn":turn.is_some(),"nextCursor":result["nextCursor"],
+            *result = json!({"matchedTurn":matched,"nextCursor":result["nextCursor"],
                     "backwardsCursor":result["backwardsCursor"]});
+            result["data"] = Value::Array(data);
             return Some(reply.to_string());
         }
         let Self::Snapshot {
@@ -790,13 +794,20 @@ mod tests {
             .unwrap();
         let plan = Projection::take(&mut req, false).unwrap().unwrap();
         assert_eq!(req.params.unwrap(), json!({"cursor":"older"}));
-        let item = command("a", "completed", "original");
+        let item = command("a", "completed", &"original 🦀\n".repeat(8192));
         let raw = json!({"id":"read","result":{"data":[{"id":"other","items":[command("a","completed","other")]},{"id":"t","items":[item,command("b","completed","unrequested")]}],"nextCursor":"more","backwardsCursor":"start"}});
         let projected: Value =
             serde_json::from_str(&plan.response(&req.id, &raw.to_string()).unwrap()).unwrap();
         assert_eq!(
             projected,
             json!({"id":"read","result":{"matchedTurn":true,"data":[{"turnId":"t","item":item}],"nextCursor":"more","backwardsCursor":"start"}})
+        );
+        let unmatched = r#"{"id":"read","result":{"data":[{"id":"other","items":[]}],"nextCursor":"more"}}"#;
+        let empty: Value =
+            serde_json::from_str(&plan.response(&req.id, unmatched).unwrap()).unwrap();
+        assert_eq!(
+            empty["result"],
+            json!({"matchedTurn":false,"data":[],"nextCursor":"more","backwardsCursor":null})
         );
         assert!(
             plan.response(
