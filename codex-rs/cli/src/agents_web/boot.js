@@ -814,9 +814,10 @@ const ccxBoot = (() => {
           const thread = msg.result?.thread, page = msg.result?.initialTurnsPage;
           if (!sameVisit()) return discard();
           if (thread?.id === direct && !thread.ephemeral && !thread.archived && !thread.attachedToThreadId &&
-              Array.isArray(page?.data) && (thread.historyMode === "legacy" ||
-                (page.nextCursor && !page.data.some(row => row.id === linkedTurn)))) {
-            canReadTurn = thread.historyMode === "paginated";
+              Array.isArray(page?.data)) {
+            canReadTurn = ["paginated", "legacy"].includes(thread.historyMode) && page.nextCursor &&
+              !page.data.some(row => row.id === linkedTurn);
+            if (thread.historyMode !== "legacy" && !canReadTurn) return;
             locating = linkedTurn;
             pending.send(JSON.stringify({ id: handshake.locateId, method: "thread/turns/locate",
               params: { threadId: direct, turnId: linkedTurn } }));

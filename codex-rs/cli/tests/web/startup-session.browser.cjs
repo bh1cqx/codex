@@ -222,7 +222,7 @@ async function verify(browser, mode) {
   } finally { release(); await page.close(); }
 }
 
-async function linkedOpening(browser, mode) {
+async function linkedOpening(browser, mode, historyMode = "paginated") {
   const mixed = mode === "mixed";
   const page = await browser.newPage();
   const target = "turn 04/notes?tag=one&next#read+λ";
@@ -245,12 +245,14 @@ async function linkedOpening(browser, mode) {
           webSavedOpening:true, webSavedOpeningResume:true, webBootResume:true, webTurnLocation:true, webInitialOpening:id});
         peer.send(JSON.stringify({id:"web-boot-opening", result:{threadId:id, message:null}}));
         peer.send(JSON.stringify({id:"web-boot-resume", result:{
-          thread:{id, name:"Saved session", cwd:"/project", status:{type:"idle"}, historyMode:"paginated", canAcceptDirectInput:true},
+          thread:{id, name:"Saved session", cwd:"/project", status:{type:"idle"}, historyMode, canAcceptDirectInput:true},
           initialTurnsPage:{data:[{id:"newest",status:"completed",items:[]}],nextCursor:"previous"},
         }}));
         ready = true;
       } else if (method === "thread/turns/locate") {
-        assert.deepEqual(params,{threadId:id,turnId:target});locates++;send({turnCursor:"target"});
+        assert.deepEqual(params,{threadId:id,turnId:target});locates++;
+        if (mode === "repeated") peer.send(JSON.stringify({id:requestId,error:{code:-32600,message:"This turn ID belongs to multiple attempts. Choose another turn."}}));
+        else send({turnCursor:"target"});
       } else if (method === "thread/turns/list") {
         if (params.cursor === "previous" && params.itemsView === "full") recentPages++;
         const first = params.cursor === "target" && ++targetReads === 1;
@@ -262,7 +264,7 @@ async function linkedOpening(browser, mode) {
         const data = params.cursor === "target" ? [{id:target,status:"completed",items:[
           {id:"message",type:"agentMessage",text:stale ? "Obsolete answer" : "Earlier linked answer"},
         ]}] : [];
-        send({data,nextCursor:null,backwardsCursor:params.cursor,
+        send({data,nextCursor:null,backwardsCursor:mode === "wrong cursor" ? "another attempt" : params.cursor,
           ...(mode === "oversized" && first ? {metadata:"x".repeat(1024*1024)} : {})});
         if (stale) peer.send(JSON.stringify({method:"item/completed",params:{threadId:id,turnId:target,
           item:{id:"message",type:"agentMessage",text:"Earlier linked answer"}}}));
@@ -274,14 +276,24 @@ async function linkedOpening(browser, mode) {
     await expect.poll(()=>ready).toBe(true);
     if (!mixed) {
       await expect.poll(()=>locates).toBe(1);
-      await expect.poll(()=>targetReads).toBe(1);
+      if (mode !== "repeated") await expect.poll(()=>targetReads).toBe(1);
     } else {
       assert.equal(locates,0);
       assert.equal(targetReads,0);
     }
     await expect(page.getByText("Earlier linked answer",{exact:true})).toHaveCount(0);
     releaseModule();
-    await expect(page.locator('[data-turn-start="'+target+'"]')).toBeFocused();
+    if (mode === "repeated" || mode === "wrong cursor") {
+      await expect(page.getByText(mode === "repeated" ? /multiple attempts/ : /turn is no longer available/).first()).toBeVisible();
+      await expect(page.locator('[data-turn-start="'+target+'"]')).toHaveCount(0);
+      assert.equal(targetReads, mode === "repeated" ? 0 : 1);
+      return;
+    }
+    const anchor = page.locator(".history-turn-anchor[data-linked-turn]");
+    await expect(anchor).toBeFocused();
+    const focused = await anchor.getAttribute("data-turn-start");
+    assert(focused === target || (historyMode === "legacy" && mode === "updated" &&
+      focused === "\u001f" + JSON.stringify([target, "target"])));
     await expect(page.getByText("Earlier linked answer",{exact:true}).first()).toBeVisible();
     await expect(page.locator("#message")).toBeEditable();
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done, 0))));
@@ -297,6 +309,8 @@ async function linkedOpening(browser, mode) {
   try {
     for (const mode of ["early", "mixed", "failed page", "oversized", "updated"])
       await linkedOpening(browser, mode);
+    for (const mode of ["early", "updated", "repeated", "wrong cursor"])
+      try { await linkedOpening(browser, mode, "legacy"); } catch (error) { throw new Error("legacy " + mode, {cause:error}); }
     for (const mode of ["valid", "session window", "combined", "pushed", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }

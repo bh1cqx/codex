@@ -11742,20 +11742,20 @@ export function createAgentClient({
     const userItem = userSearchEditsSupported && turnCursor && role !== "assistant" ? itemId : undefined;
     if (savedLegacy) {
       if (!supportsSavedMessageSearch()) return false;
-      return locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current, userItem);
+    } else {
+      const recentTurn = state.turns.find((turn) => turnViewId(turn) === turnId);
+      if (userItem && (recentTurn || earlier)) {
+        const turn = recentTurn ?? state.historyTurn;
+        if (!hasSearchMessage(turn, userItem, role) ||
+            !await loadIndexedUserEdits(threadId, turn, userItem, current) || !current()) return false;
+      }
+      if (recentTurn) {
+        if (prepared?.turnId === turnId && linkedLocation === prepared) linkedLocation = null;
+        clearHistoryTurn();
+        return true;
+      }
+      if (earlier) return true;
     }
-    const recentTurn = state.turns.find((turn) => turnViewId(turn) === turnId);
-    if (userItem && (recentTurn || earlier)) {
-      const turn = recentTurn ?? state.historyTurn;
-      if (!hasSearchMessage(turn, userItem, role) ||
-          !await loadIndexedUserEdits(threadId, turn, userItem, current) || !current()) return false;
-    }
-    if (recentTurn) {
-      if (prepared?.turnId === turnId && linkedLocation === prepared) linkedLocation = null;
-      clearHistoryTurn();
-      return true;
-    }
-    if (earlier) return true;
     if (activeSideStorage === "temporary") return false;
     if (!turnCursor && olderCursor && turnLocationSupported && state.thread.historyMode === "paginated") {
       const method = "thread/turns/locate";
@@ -11816,7 +11816,8 @@ export function createAgentClient({
       ...conversationPage({ itemsView: "full" }, activeSideStorage),
       sortDirection: "desc",
     });
-    if (!current() || page.data[0]?.id !== turnId) return false;
+    if (!current() || page.data?.[0]?.id !== turnId) return false;
+    if (savedLegacy) return locateLegacySearchTurn(threadId, turnCursor, page, itemId, role, current, userItem);
     rememberSavedPage(page, turnCursor);
     const loaded = state.turns.find(turn => turn.id === turnId);
     if (userItem) {
@@ -11845,15 +11846,9 @@ export function createAgentClient({
       (type === "agentMessage" && (role == null || role === "assistant"));
   }
 
-  async function locateLegacySearchTurn(threadId, turnId, turnCursor, itemId, role, current, userItem) {
-    const page = await request("thread/turns/list", {
-      threadId, cursor: turnCursor, limit: 1, sortDirection: "desc",
-      ...(userItem && { webUserSearchItem: userItem }),
-      ...conversationPage({ itemsView: "full" }, activeSideStorage),
-    });
-    if (!current()) return false;
-    const target = page.data?.[0];
-    if (page.backwardsCursor !== turnCursor || page.data?.length !== 1 || target?.id !== turnId ||
+  async function locateLegacySearchTurn(threadId, turnCursor, page, itemId, role, current, userItem) {
+    const target = page.data[0];
+    if (page.backwardsCursor !== turnCursor || page.data.length !== 1 ||
         !Array.isArray(target.items) || (target.itemsView && target.itemsView !== "full") ||
         !hasSearchMessage(target, itemId, role)) return false;
     const loaded = await findSavedAttempt(threadId, state.turns, target, turnCursor, current);
@@ -11869,7 +11864,7 @@ export function createAgentClient({
     if (userItem) rememberUserEdits(target.items.find(row => row.id === userItem));
     rememberSavedPage(page, turnCursor);
     const saved = safeTurnWithQuestions(target, null);
-    state.historyTurn = legacySearchAnchors.get(turnId) === null || state.turns.some(turn => turn.id === turnId)
+    state.historyTurn = legacySearchAnchors.get(target.id) === null || state.turns.some(turn => turn.id === target.id)
       ? { ...saved, [legacyAttempt]: turnCursor } : saved;
     changed();
     return turnViewId(state.historyTurn);
