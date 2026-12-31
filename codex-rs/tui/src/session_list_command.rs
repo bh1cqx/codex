@@ -687,7 +687,7 @@ async fn read_session_pages(
         output.restart_for_retry();
     }
     let interactive = kinds.contains(&ThreadSourceKind::Interactive);
-    let mut source = SourcePages::new(kinds, scope, table);
+    let mut source = SourcePages::new(kinds, scope, table, /*try_title_matches*/ true);
     let result = visit_sources(
         server,
         scope,
@@ -704,12 +704,22 @@ async fn read_session_pages(
         && (seen.is_empty() || output.restart_for_retry())
     {
         // An empty source list requests the legacy server's interactive group.
-        let mut sources = vec![SourcePages::new(Vec::new(), scope, source.table)];
+        let mut sources = vec![SourcePages::new(
+            Vec::new(),
+            scope,
+            source.table,
+            source.try_title_matches,
+        )];
         source
             .kinds
             .retain(|kind| matches!(kind, ThreadSourceKind::Exec | ThreadSourceKind::AppServer));
         if !source.kinds.is_empty() {
-            sources.push(SourcePages::new(source.kinds, scope, source.table));
+            sources.push(SourcePages::new(
+                source.kinds,
+                scope,
+                source.table,
+                source.try_title_matches,
+            ));
         }
         seen.clear();
         return visit_sources(
@@ -1033,10 +1043,15 @@ struct SourcePages {
 }
 
 impl SourcePages {
-    fn new(kinds: Vec<ThreadSourceKind>, scope: &SavedSessionScope<'_>, table: bool) -> Self {
+    fn new(
+        kinds: Vec<ThreadSourceKind>,
+        scope: &SavedSessionScope<'_>,
+        table: bool,
+        try_title_matches: bool,
+    ) -> Self {
         Self {
             table,
-            try_title_matches: true,
+            try_title_matches,
             kinds,
             cursor: None,
             rows: VecDeque::new(),
