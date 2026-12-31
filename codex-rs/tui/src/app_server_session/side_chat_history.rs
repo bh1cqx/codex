@@ -279,13 +279,33 @@ impl AppServerSession {
 
     pub(crate) async fn list_attached_threads(
         &mut self,
+        query: ThreadListParams,
+        table: bool,
+    ) -> Result<Vec<Thread>> {
+        self.collect_attached_threads(query, table, None, async |_, children, _| Ok(children))
+            .await
+    }
+
+    pub(crate) async fn collect_attached_threads<T>(
+        &mut self,
         mut query: ThreadListParams,
         mut table: bool,
-    ) -> Result<Vec<Thread>> {
+        limit: Option<usize>,
+        mut select: impl AsyncFnMut(&Self, Vec<Thread>, usize) -> Result<Vec<T>>,
+    ) -> Result<Vec<T>> {
         let mut threads = Vec::new();
+        let mut skipped = 0;
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();
         loop {
+            let remaining = limit.unwrap_or(usize::MAX) - threads.len();
+            if remaining == 0 {
+                return Ok(threads);
+            }
+            if limit.is_some() {
+                // Grow pages after misses so a sparse filter can scan older chats in batches.
+                query.limit = Some(remaining.saturating_add(skipped).min(100) as u32);
+            }
             let response = if table {
                 crate::session_list_command::table_list_page(self, query.clone(), &mut table).await
             } else {
@@ -295,11 +315,12 @@ impl AppServerSession {
                 Err(err) if is_attached_thread_store_unsupported(&err) => return Ok(Vec::new()),
                 result => result?,
             };
-            threads.extend(
-                page.data
-                    .into_iter()
-                    .filter(|thread| seen.insert(thread.id.clone())),
-            );
+            let mut children = page.data;
+            let count = children.len();
+            children.retain(|child| seen.insert(child.id.clone()));
+            let matches = select(self, children, remaining).await?;
+            skipped += count - matches.len();
+            threads.extend(matches);
             let Some(cursor) = page.next_cursor else {
                 return Ok(threads);
             };

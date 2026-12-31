@@ -2,6 +2,7 @@
 
 mod side_chats;
 pub use side_chats::list_filtered_saved_side_chats;
+pub use side_chats::list_limited_saved_side_chats;
 pub use side_chats::list_saved_side_chats;
 pub use side_chats::list_saved_side_chats_with_parent;
 

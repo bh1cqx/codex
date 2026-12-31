@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::io::IsTerminal;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
@@ -67,6 +68,10 @@ pub(crate) struct SideChatsCommand {
     #[arg(long)]
     pub(crate) working: bool,
 
+    /// Show at most N matching side chats, most recently updated first.
+    #[arg(long, value_name = "N")]
+    pub(crate) limit: Option<NonZeroUsize>,
+
     /// Print a Command Center link for each matching side chat using this web page address.
     #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address)]
     pub(crate) links: Option<Url>,
@@ -79,13 +84,19 @@ pub(crate) struct SideChatsCommand {
 pub(crate) async fn side_chats(
     parent: &str,
     working: bool,
+    limit: Option<NonZeroUsize>,
     json: bool,
     links: Option<Url>,
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
-    let (parent, rows) = codex_tui::list_saved_side_chats_with_parent(parent, working, options)
-        .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    let (parent, rows) = codex_tui::list_limited_saved_side_chats(
+        parent,
+        working,
+        limit.map(NonZeroUsize::get),
+        options,
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     if let Some(page) = links {
         return Ok(finish_output(write_side_chat_links(
             std::io::stdout().lock(),

@@ -45,12 +45,22 @@ pub async fn list_saved_side_chats_with_parent(
     working_only: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
+    list_limited_saved_side_chats(parent, working_only, None, options).await
+}
+
+/// Resolve the parent and list at most the requested number of matching side chats.
+pub async fn list_limited_saved_side_chats(
+    parent: &str,
+    working_only: bool,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
     let parent = side_chat_parent(&mut server, home.as_path(), parent).await?;
-    let rows = side_chat_rows(&mut server, parent, working_only).await?;
+    let rows = side_chat_rows(&mut server, parent, working_only, limit).await?;
     Ok((parent, rows))
 }
 
@@ -58,6 +68,7 @@ async fn side_chat_rows(
     server: &mut AppServerSession,
     parent: ThreadId,
     working_only: bool,
+    limit: Option<usize>,
 ) -> Result<Vec<SavedSessionRow>> {
     check_active_link_target(server, parent, None).await?;
     let mut query = server
@@ -68,18 +79,30 @@ async fn side_chat_rows(
     query.sort_direction = Some(SortDirection::Desc);
     let parent = parent.to_string();
     let table = crate::session_export_command::same_history_build(server);
-    let children = server.list_attached_threads(query, table).await?;
+    server
+        .collect_attached_threads(query, table, limit, async |server, children, remaining| {
+            verified_side_chat_rows(server, children, &parent, working_only, remaining).await
+        })
+        .await
+}
+
+async fn verified_side_chat_rows(
+    server: &AppServerSession,
+    children: Vec<Thread>,
+    parent: &str,
+    working_only: bool,
+    remaining: usize,
+) -> Result<Vec<SavedSessionRow>> {
     let matches_status =
         |thread: &Thread| !working_only || matches!(thread.status, ThreadStatus::Active { .. });
-    let rows = futures::stream::iter(children.into_iter().filter(|row| {
+    futures::stream::iter(children.into_iter().filter(|row| {
         matches_status(row)
             && !row.ephemeral
-            && row.attached_to_thread_id.as_deref() == Some(parent.as_str())
+            && row.attached_to_thread_id.as_deref() == Some(parent)
     }))
     .map(|mut child| {
         // Older catalogs omit the source that distinguishes side chats from other attachments.
         let fallback = child.thread_source.is_none().then(|| server.request_view());
-        let parent = &parent;
         async move {
             if let Some(mut peer) = fallback {
                 let id = ThreadId::from_string(&child.id)?;
@@ -95,10 +118,11 @@ async fn side_chat_rows(
             Ok::<_, color_eyre::Report>(Some(SavedSessionRow::from(child)))
         }
     })
-    .buffered(4)
-    .try_collect::<Vec<_>>()
-    .await?;
-    Ok(rows.into_iter().flatten().collect())
+    .buffered(4.min(remaining))
+    .try_filter_map(futures::future::ok)
+    .take(remaining)
+    .try_collect()
+    .await
 }
 
 #[cfg(test)]
@@ -126,48 +150,72 @@ mod tests {
                 "modelProvider":"test", "cliVersion":"test", "source":"cli", "status":status, "turns":[]
             })
         };
-        let (client, mut requests, _events) = CloudClient::channel(1);
-        let mut session = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Remote,
-        );
-        let peer = tokio::spawn(async move {
-            let mut reads = Vec::new();
-            while let Some(request) = requests.recv().await {
-                let CloudOperation::Request(rpc) = request.operation else {
-                    panic!("expected request")
-                };
-                let response = match *rpc {
-                    ClientRequest::ThreadSavedMembership { .. } => Ok(json!({"visible":true})),
-                    ClientRequest::ThreadList { params, .. } if params.parent_thread_id.is_some() => {
-                        Err(JSONRPCErrorError {
-                            code: -32600,
-                            message: "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId".into(),
-                            data: None,
-                        })
-                    }
-                    ClientRequest::ThreadList { .. } => Ok(json!({"data":[
-                        row(ThreadId::new(), idle.clone(), None),
-                        row(waiting, active.clone(), Some("tui_side_chat")),
-                        row(finished, active.clone(), None)
-                    ], "nextCursor":null})),
-                    ClientRequest::ThreadRead { params, .. } => {
-                        assert!(!params.include_turns);
-                        reads.push(params.thread_id);
-                        Ok(json!({"thread":row(finished, idle.clone(), Some("tui_side_chat"))}))
-                    }
-                    _ => panic!("unexpected side-chat request"),
-                };
-                request.response.send(Ok(response)).unwrap();
+        let older = ThreadId::new();
+        for limit in [None, Some(1)] {
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut session = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let (active, idle) = (active.clone(), idle.clone());
+            let peer = tokio::spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    let CloudOperation::Request(rpc) = request.operation else {
+                        panic!("expected request")
+                    };
+                    let response = match *rpc {
+                        ClientRequest::ThreadSavedMembership { .. } => Ok(json!({"visible":true})),
+                        ClientRequest::ThreadList { params, .. } if params.parent_thread_id.is_some() => {
+                            Err(JSONRPCErrorError {
+                                code: -32600,
+                                message: "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId".into(),
+                                data: None,
+                            })
+                        }
+                        ClientRequest::ThreadList { params, .. } => {
+                            assert_eq!(params.sort_direction, Some(SortDirection::Desc));
+                            assert_eq!(params.sort_key, Some(ThreadSortKey::UpdatedAt));
+                            assert!(params.current_account_only);
+                            match params.cursor.as_deref() {
+                                None => {
+                                    assert_eq!(params.limit, limit.map(|_| 1));
+                                    Ok(json!({"data":[row(ThreadId::new(), idle.clone(), None)],"nextCursor":"1"}))
+                                }
+                                Some("1") => {
+                                    assert_eq!(params.limit, limit.map(|_| 2));
+                                    Ok(json!({"data":[
+                                        row(finished, active.clone(), None),
+                                        row(waiting, active.clone(), Some("tui_side_chat"))
+                                    ],"nextCursor":"2"}))
+                                }
+                                Some("2") if limit.is_none() => Ok(json!({"data":[
+                                    row(waiting, active.clone(), Some("tui_side_chat")),
+                                    row(older, active.clone(), Some("tui_side_chat"))
+                                ],"nextCursor":null})),
+                                cursor => panic!("unexpected page {cursor:?}"),
+                            }
+                        }
+                        ClientRequest::ThreadRead { params, .. } => {
+                            assert_eq!(params.thread_id, finished.to_string());
+                            assert!(!params.include_turns);
+                            Ok(json!({"thread":row(finished, idle.clone(), Some("tui_side_chat"))}))
+                        }
+                        _ => panic!("unexpected side-chat request"),
+                    };
+                    request.response.send(Ok(response)).unwrap();
+                }
+            });
+            let rows = side_chat_rows(&mut session, parent, true, limit).await?;
+            let ids: Vec<_> = rows.into_iter().map(|row| row.id).collect();
+            let mut expected = vec![waiting.to_string()];
+            if limit.is_none() {
+                expected.push(older.to_string());
             }
-            reads
-        });
-        let rows = side_chat_rows(&mut session, parent, true).await?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, waiting.to_string());
-        drop(session);
-        assert_eq!(peer.await?, [finished.to_string()]);
+            assert_eq!(ids, expected);
+            drop(session);
+            peer.await?;
+        }
         Ok(())
     }
 
@@ -250,7 +298,7 @@ mod tests {
                         .unwrap();
                 }
             });
-            let error = side_chat_rows(&mut session, parent, true)
+            let error = side_chat_rows(&mut session, parent, true, Some(1))
                 .await
                 .unwrap_err();
             let expected = if visible {

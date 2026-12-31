@@ -1848,6 +1848,7 @@ async fn dispatch_cli(
             sessions_cmd::side_chats(
                 &cmd.session.target,
                 cmd.working,
+                cmd.limit,
                 cmd.json,
                 cmd.links,
                 options,
