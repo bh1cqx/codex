@@ -10802,7 +10802,8 @@ function assistantMarkdown(text, live = false, fileEnvironment, body) {
     tail,
     fileEnvironment,
   );
-  if (!live && source?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
+  // A paragraph already on screen may contain the reader's selection or focused link.
+  if (!live && !body && source?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
   if (body) updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
   else body = fresh;
   if (tail) {

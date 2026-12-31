@@ -73,7 +73,11 @@ async function verify(browser, phone) {
           params: { threadId, turnId, itemId: "reply", ...params },
         }),
       );
-    const append = (delta) => notify("item/agentMessage/delta", { delta });
+    let streamed = message;
+    const append = (delta) => {
+      streamed += delta;
+      notify("item/agentMessage/delta", { delta });
+    };
     await page.goto(`${origin}/?thread=${threadId}&view=session#token=test`);
     await page.locator(rich).getByText("bold", { exact: true }).waitFor();
     const wrapped = page.locator(rich + " p").filter({hasText:"A finished paragraph."}).first();
@@ -285,6 +289,21 @@ async function verify(browser, phone) {
     assert.equal(await table.getByRole("row").count(), 5);
     assert.equal(await page.evaluate(() => getSelection().toString()), "Selected cell");
     assert(await guide.evaluate(link => link === document.activeElement));
+    append("\n\n[Survey guide](https://example.org/field) **Selected station**\n" +
+      Array.from({ length: 620 }, (_, i) => `Channel ${i}: ${"depth ".repeat(12)}`).join("\n"));
+    const completedGuide = page.locator(rich).getByRole("link", { name: "Survey guide" });
+    await completedGuide.focus();
+    await page.locator(rich + " strong").filter({ hasText: "Selected station" }).evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstChild);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    notify("item/completed", { item: { id: "reply", type: "agentMessage", text: streamed + " *Finalized.*" } });
+    await page.locator(rich + " em").getByText("Finalized.", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "Selected station");
+    assert(await completedGuide.evaluate(link => link === document.activeElement));
     notify("item/completed", {
       item: { id: "reply", type: "agentMessage", text: "Final replacement." },
     });
