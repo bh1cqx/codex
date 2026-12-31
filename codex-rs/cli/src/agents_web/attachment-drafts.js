@@ -139,7 +139,7 @@ function restoredPart({ id, name }, part) {
 
 function reference(file) {
   const part = file.part ?? file.missingInput ?? { type: "image" };
-  if (file.storedPart) return { id: file.id, name: file.name, part: file.storedPart, body: "indexed" };
+  if (file.storedPart) return { id: file.id, name: file.name, part: file.storedPart, body: file.body ?? "indexed" };
   if (file.part?.blob) {
     const { blob, ...metadata } = part;
     return { id: file.id, name: file.name, part: metadata, body: "indexed" };
@@ -171,6 +171,11 @@ export class TabAttachmentDrafts {
   isSaving(file) {
     return this.#saving.has(file);
   }
+  deliveryReference(file) {
+    const { id, name, part, body } = reference(file);
+    if (!body || (body === true && !file.storedPart && this.isVolatile(file))) return file;
+    return { id, name, storedPart: part, body, size: 0 };
+  }
   async #file(key, action, data) {
     const owner = await tabFiles();
     if (owner.shared && action !== "read") return;
@@ -199,7 +204,8 @@ export class TabAttachmentDrafts {
     const pending = files.filter(file => file.storedPart && !file.part);
     if (!pending.length) return;
     const fallbacks = pending.map(file => this.#evicted.get(bodyKey(thread, file.id))?.url);
-    const read = this.#file([thread], "read", pending).catch(() => undefined);
+    const indexed = pending.filter(file => file.body !== true);
+    const read = indexed.length ? this.#file([thread], "read", indexed).catch(() => undefined) : Promise.resolve();
     for (const file of pending) this.#restoring.set(file, read);
     const bodies = await read;
     for (const [index, file] of pending.entries()) {
@@ -236,7 +242,8 @@ export class TabAttachmentDrafts {
     this.#saved.delete(file.id);
     this.#evicted.delete(bodyKey(thread, file.id));
     try { sessionStorage.removeItem(this.scope + bodyKey(thread, file.id)); } catch {}
-    void this.#file([thread, file.id], "remove").catch(() => {});
+    if (file.part?.blob || (file.storedPart && file.body !== true))
+      void this.#file([thread, file.id], "remove").catch(() => {});
   }
   #draft(thread) {
     const draft = this.#threads.get(thread);
@@ -373,7 +380,7 @@ export class TabAttachmentDrafts {
     try {
       for (const file of old) {
         if (keep.has(file.id)) continue;
-        if (file.part?.blob || file.storedPart) this.releaseFile(thread, file);
+        if (file.part?.type === "file" || file.storedPart) this.releaseFile(thread, file);
         else {
           this.#evicted.delete(bodyKey(thread, file.id));
           this.#saved.delete(file.id);

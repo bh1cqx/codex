@@ -1236,7 +1236,7 @@ function recordDraftDelivery(change) {
     });
   if (previous?.target && (change.status === "settled" || change.images !== undefined)) {
     for (const file of previous.images)
-      if (file.part?.blob || file.storedPart) attachmentDrafts.releaseFile(previous.sideId, file);
+      if (file.part?.type === "file" || file.storedPart) attachmentDrafts.releaseFile(previous.sideId, file);
   }
   try {
     if (draftDeliveries.size) {
@@ -1246,9 +1246,7 @@ function recordDraftDelivery(change) {
         if (!files.length) return { ...draft, images: [] };
         return {
           ...draft,
-          images: files.map(file => file.part?.blob
-            ? { id: file.id, name: file.name, storedPart: { type: "file", name: file.name }, size: 0 }
-            : file),
+          images: files.map(file => attachmentDrafts.deliveryReference(file)),
           attachmentNames: [
             ...files.map(file => file.name),
             ...draft.images.filter(file => file.part?.type !== "file" && !file.storedPart).map(file => file.name),

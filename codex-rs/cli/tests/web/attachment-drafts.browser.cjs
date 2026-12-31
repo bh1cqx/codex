@@ -556,7 +556,7 @@ async function largeDraftFiles(browser) {
     const opened = ctx.waitForEvent("page");
     await page.evaluate(url => { window.open(url, "_blank"); }, address);
     const copy = await opened;
-    await copy.waitForFunction(() => !document.getElementById("send").disabled);
+    await copy.locator("#send:enabled").waitFor();
     assert.notEqual(await page.evaluate(() => sessionStorage.getItem("ccx-draft-tab")),
       await copy.evaluate(() => sessionStorage.getItem("ccx-draft-tab")));
     await count(2);
@@ -624,6 +624,62 @@ async function largeDraftFiles(browser) {
     await page.reload();
     await list.getByRole("button", { name: "Reattach " + name }).waitFor();
     assert(await send.isDisabled());
+  } finally { await ctx.close(); }
+}
+async function recoverSubmittedDocuments(browser) {
+  const ctx = await browser.newContext(), page = await ctx.newPage(), thread = ids[0];
+  const names = Array.from({ length: 12 }, (_, i) => i === 0 ? "Roadmap.docx" : i === 1 ? "LICENSE" : `Notes ${i}.dat`);
+  const files = names.map((name, i) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.alloc(i === 1 ? 0 : 192 * 1024, i + 1) }));
+  let hold = true, submitted = 0;
+  let started;
+  const uploading = new Promise(resolve => { started = resolve; });
+  try {
+    await fixture([thread], ({ peer, id, method, params }) => {
+      if (method === "web/promptAttachment/upload") {
+        assert.equal(params.threadId, thread);
+        const file = files.find(file => file.name === params.name);
+        assert(file && file.buffer.equals(Buffer.from(params.dataBase64, "base64")));
+        started();
+        if (!hold) peer.send(JSON.stringify({ id, result: { path: "/files/" + file.name } }));
+      } else if (method === "turn/start") {
+        assert.deepEqual(params.input.map(part => part.text), ["Read the files.", ...names.map(name => "Attached file " + JSON.stringify("/files/" + name))]);
+        submitted++;
+        peer.send(JSON.stringify({ id, result: {} }));
+      } else return false;
+      return true;
+    })(ctx);
+    await page.addInitScript(() => Object.defineProperty(window, "indexedDB", { configurable: true, value: undefined }));
+    await page.goto(origin + "/?thread=" + thread + "#token=test");
+    const editor = page.locator("#message"), list = page.locator("#attachments"), send = page.locator("#send");
+    await page.locator("#attach-image:enabled").waitFor();
+    await editor.fill("Read the files.");
+    await page.locator("#image-files").setInputFiles(files);
+    await page.locator("#send:enabled").waitFor();
+    await send.click();
+    await uploading;
+    const saved = await page.evaluate(() => ({
+      receipt: sessionStorage.getItem("codex-pending-side-drafts"),
+      files: Object.keys(sessionStorage).filter(key => key.startsWith("codex-attachment-body:")).length,
+    }));
+    assert.equal(saved.files, files.length);
+    assert.deepEqual(JSON.parse(saved.receipt)[0].images.map(file => file.storedPart?.name), names);
+    assert(!saved.receipt.includes("base64,"));
+    await page.reload();
+    const recovery = page.locator("#side-draft-recovery");
+    await page.waitForFunction(() => !document.getElementById("side-draft-recovery").hidden ||
+      (!document.getElementById("send").disabled && document.querySelector("#attachments li")));
+    if (await recovery.isVisible()) {
+      await recovery.locator("summary").click();
+      await recovery.getByRole("button", { name: "Add to draft" }).click();
+    }
+    await page.locator("#send:enabled").waitFor();
+    assert.deepEqual(await list.locator(".attachment-name").allTextContents(), names);
+    assert.equal(await editor.inputValue(), "Read the files.");
+    hold = false;
+    await send.click();
+    await page.waitForFunction(() => !sessionStorage.getItem("codex-pending-side-drafts"));
+    assert.equal(submitted, 1);
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("codex-attachment-body:")).length), 0);
   } finally { await ctx.close(); }
 }
 async function draftFileRetention(browser) {
@@ -853,6 +909,7 @@ async function saveTextUnderQuota(browser) {
     await pendingBatch(browser);
     await draftFileRetention(browser);
     await largeDraftFiles(browser);
+    await recoverSubmittedDocuments(browser);
     await verifyFileUploads(browser);
     await readAttachmentReferences(browser);
     await saveTextUnderQuota(browser);
