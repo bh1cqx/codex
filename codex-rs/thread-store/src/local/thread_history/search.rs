@@ -985,15 +985,11 @@ impl LiteralMatcher {
         if !self.whole_word {
             return true;
         }
-        let word = icu_properties::CodePointSetData::new::<icu_properties::props::IdContinue>();
         !text[..range.start]
             .chars()
             .next_back()
-            .is_some_and(|c| word.contains(c))
-            && !text[range.end..]
-                .chars()
-                .next()
-                .is_some_and(|c| word.contains(c))
+            .is_some_and(is_word_char)
+            && !text[range.end..].chars().next().is_some_and(is_word_char)
     }
 
     fn visit_window(
@@ -1003,34 +999,57 @@ impl LiteralMatcher {
         mut visit: impl FnMut(Range<usize>) -> bool,
     ) {
         let piece = &text[window.clone()];
-        let mut ordinary_literal = |haystack: &str, needle: &str| {
-            for (start, hit) in haystack.match_indices(needle) {
-                if !visit((window.start + start)..(window.start + start + hit.len())) {
-                    break;
-                }
-            }
-        };
         if let Some(needle) = &self.exact_needle {
             if !self.whole_word {
-                ordinary_literal(piece, needle);
+                for (start, hit) in piece.match_indices(needle) {
+                    if !visit((window.start + start)..(window.start + start + hit.len())) {
+                        break;
+                    }
+                }
                 return;
             }
             self.visit_mapped(text, window, std::iter::once, visit);
             return;
         }
-        if piece.is_ascii() {
-            let Some(needle) = &self.ascii_needle else {
-                return;
-            };
-            if needle.len() > piece.len() {
-                return;
+        // A rejected whole word may overlap another candidate when the needle has a proper border.
+        if let Some(needle) = &self.ascii_needle
+            && (!self.whole_word || self.prefix.last() == Some(&0))
+        {
+            // Overlap the search windows so a match across a block edge is considered once.
+            let stride = (32 * 1024).max(needle.len());
+            let mut folded = String::new();
+            let mut cursor = window.start;
+            while cursor < window.end {
+                let next = cursor.saturating_add(stride).min(window.end);
+                let end = next.saturating_add(needle.len() - 1).min(window.end);
+                if !text.as_bytes()[cursor..end].is_ascii() {
+                    self.visit_mapped(text, cursor..window.end, fold_char, visit);
+                    return;
+                }
+                folded.clear();
+                folded.push_str(&text[cursor..end]);
+                folded.make_ascii_lowercase();
+                let start = cursor;
+                cursor = next;
+                for (at, _) in folded.match_indices(needle) {
+                    let hit = start + at;
+                    if hit >= next {
+                        break;
+                    }
+                    let range = hit..hit + needle.len();
+                    if self.accepts(text, &range) {
+                        cursor = cursor.max(range.end);
+                        if !visit(range) {
+                            return;
+                        }
+                    }
+                }
             }
-            if !self.whole_word {
-                ordinary_literal(&piece.to_ascii_lowercase(), needle);
-                return;
-            }
+            return;
         }
-        self.visit_mapped(text, window, fold_char, visit);
+        if self.ascii_needle.is_some() || !piece.is_ascii() {
+            self.visit_mapped(text, window, fold_char, visit);
+        }
     }
 
     fn visit_mapped<I: Iterator<Item = char>>(
@@ -1120,6 +1139,14 @@ impl LiteralMatcher {
             .into_iter()
             .map(|(_, r)| occurrence_in_item(turn_id, item_id, role, text, r, turn_cursor))
             .collect()
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        icu_properties::CodePointSetData::new::<icu_properties::props::IdContinue>().contains(c)
     }
 }
 
@@ -1435,6 +1462,28 @@ mod tests {
         let matcher = LiteralMatcher::new("海");
         assert!(matcher.find_ranges("Sea", 0, 1).is_empty());
         assert_eq!(matcher.find_ranges("A海", 0, 1), [1..4]);
+    }
+
+    #[test]
+    fn folded_blocks_preserve_ranges_across_edges_and_unicode() {
+        let text = format!(
+            "{}sHiP shiPyard !!! {}Kß SHIP _ship {}\u{301}SHIP",
+            ".".repeat(32 * 1024 - 2),
+            ".".repeat(32 * 1024),
+            "x".repeat(32 * 1024 + 2),
+        );
+        let long = "x".repeat(32 * 1024 + 1);
+        for query in ["ship", "!!", "kss", "ss", "海", &long] {
+            for whole_word in [false, true] {
+                let matcher = LiteralMatcher::with_options(query, false, whole_word);
+                let mut expected = Vec::new();
+                matcher.visit_mapped(&text, 0..text.len(), super::fold_char, |range| {
+                    expected.push(range);
+                    true
+                });
+                assert_eq!(matcher.find_ranges(&text, 0, usize::MAX), expected);
+            }
+        }
     }
 
     #[test]
