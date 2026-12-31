@@ -1643,6 +1643,21 @@ async fn thread_read_can_return_archived_threads_by_id() -> Result<()> {
     let path = thread.path.expect("thread path");
     assert_eq!(path.canonicalize()?, archived_rollout_path.canonicalize()?);
 
+    let worktree_id = mcp
+        .send_raw_request(
+            "thread/worktree/read",
+            Some(json!({
+                "threadId": conversation_id, "currentAccountOnly": true
+            })),
+        )
+        .await?;
+    let refused = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_error_message(RequestId::Integer(worktree_id)),
+    )
+    .await??;
+    assert_eq!(refused.error.message, "The saved session is unavailable.");
+
     Ok(())
 }
 

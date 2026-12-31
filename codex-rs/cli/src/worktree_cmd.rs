@@ -4,7 +4,6 @@ use std::io::Write;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
-use crate::agents_web::resolve_current_worktree;
 use crate::history_output::finish_output;
 use crate::session_link::SessionLinkTarget;
 use crate::sessions_cmd::single_line;
@@ -33,18 +32,27 @@ pub(super) async fn run(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let (target, _) = target.resolve()?;
-    let (cwd, command) = codex_tui::session_worktree_directories(target, options)
+    let lookup = codex_tui::session_worktree(target, options)
         .await
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let result = resolve_current_worktree(&cwd, command).await?;
-    let worktree = &result["worktree"];
+    let worktree = match lookup {
+        codex_tui::SessionWorktreeLookup::Verified(worktree) => worktree,
+        codex_tui::SessionWorktreeLookup::Local { cwd, command } => {
+            codex_app_server::worktree::resolve(&cwd, command)
+                .await?
+                .worktree
+        }
+    };
     let stdout = std::io::stdout();
     let output = if json {
-        write_json_line(stdout.lock(), worktree)
+        write_json_line(stdout.lock(), &worktree)
     } else {
-        let path = worktree["path"].as_str().ok_or_else(|| {
-            anyhow::anyhow!("Could not identify a local Git worktree for this session.")
-        })?;
+        let path = worktree
+            .as_ref()
+            .map(|worktree| worktree.path.as_str())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Could not identify a local Git worktree for this session.")
+            })?;
         if stdout.is_terminal() {
             writeln!(stdout.lock(), "{}", single_line(path))
         } else {

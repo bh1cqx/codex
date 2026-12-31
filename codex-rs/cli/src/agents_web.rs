@@ -203,7 +203,6 @@ mod current_worktree;
 
 #[path = "agents_web/worktree_diff.rs"]
 mod worktree_diff;
-pub(crate) use worktree_diff::current as resolve_current_worktree;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "agents_web/tmux.rs"]

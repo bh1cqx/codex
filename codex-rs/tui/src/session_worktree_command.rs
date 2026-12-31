@@ -7,15 +7,21 @@ use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::app_server_session::is_method_not_found;
+use crate::session_archive_commands::SessionCommand;
+use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
-use crate::session_turn_command::open_saved_turns;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::SessionWorktree;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadLatestCommandCwdParams;
 use codex_app_server_protocol::ThreadLatestCommandCwdResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
+use codex_app_server_protocol::ThreadWorktreeReadParams;
+use codex_app_server_protocol::ThreadWorktreeReadResponse;
 use codex_app_server_protocol::TurnItemsView;
+use codex_protocol::ThreadId;
+use codex_utils_home_dir::find_codex_home;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
@@ -50,19 +56,72 @@ impl Page {
     }
 }
 
-/// Returns the local execution directory and the last command cwd in the newest eight turns.
-pub async fn session_worktree_directories<'a>(
+/// The daemon's verified result or the directories supplied by an older local peer.
+pub enum SessionWorktreeLookup {
+    Verified(Option<SessionWorktree>),
+    Local {
+        cwd: PathBuf,
+        command: Option<PathBuf>,
+    },
+}
+
+pub async fn session_worktree<'a>(
     target: impl Into<SavedSessionTarget<'a>>,
     options: SessionArchiveCommandOptions,
-) -> Result<(PathBuf, Option<PathBuf>)> {
-    ensure!(
-        !matches!(
-            options.explicit_remote_endpoint,
-            Some(RemoteAppServerEndpoint::WebSocket { .. })
-        ),
-        "Worktree paths can only be verified on the app server's host. Run this command there."
+) -> Result<SessionWorktreeLookup> {
+    let remote = matches!(
+        options.explicit_remote_endpoint,
+        Some(RemoteAppServerEndpoint::WebSocket { .. })
     );
-    let (mut server, thread) = open_saved_turns(target, options).await?;
+    let target = target.into();
+    let home = find_codex_home().wrap_err("failed to find Codex home")?;
+    let mut server =
+        start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
+            .await?;
+    let mut metadata = None;
+    let id = if let SavedSessionTarget::NameOrId(name) = target
+        && let Ok(id) = ThreadId::from_string(name)
+    {
+        id.to_string()
+    } else {
+        let thread = target.read(&mut server, home.as_path()).await?;
+        let id = thread.id.clone();
+        metadata = Some(thread);
+        id
+    };
+    let request = ClientRequest::ThreadWorktreeRead {
+        request_id: server.next_request_id(),
+        params: ThreadWorktreeReadParams {
+            thread_id: id,
+            current_account_only: None,
+        },
+    };
+    match server
+        .request_handle()
+        .request_typed::<ThreadWorktreeReadResponse>(request)
+        .await
+    {
+        Ok(result) => {
+            if let Some(worktree) = &result.worktree {
+                ensure!(
+                    worktree.path.to_inferred_path_uri().is_some(),
+                    "The daemon returned an invalid worktree path."
+                );
+            }
+            return Ok(SessionWorktreeLookup::Verified(result.worktree));
+        }
+        Err(err) if is_method_not_found(&err) => {
+            ensure!(
+                !remote,
+                "This daemon cannot verify remote Git worktrees. Update the daemon or run ccx worktree on its host."
+            );
+        }
+        Err(err) => return Err(err).wrap_err("Could not read the session worktree."),
+    }
+    let thread = match metadata {
+        Some(thread) => thread,
+        None => target.read(&mut server, home.as_path()).await?,
+    };
     let cwd = match thread.environments.as_deref() {
         None | Some([]) => thread.cwd.as_path(),
         Some([environment])
@@ -89,7 +148,10 @@ pub async fn session_worktree_directories<'a>(
         }
         Err(error) => return Err(error).wrap_err("Could not read recent command directories."),
     };
-    Ok((cwd.to_owned(), command))
+    Ok(SessionWorktreeLookup::Local {
+        cwd: cwd.to_owned(),
+        command,
+    })
 }
 
 async fn read_command_cwd(

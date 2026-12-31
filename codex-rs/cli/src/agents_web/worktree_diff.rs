@@ -7,7 +7,6 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
-use codex_git_utils::registered_worktree_root;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -80,18 +79,7 @@ struct Git {
 }
 impl Git {
     fn new() -> Result<Self> {
-        // Only system-installed Git is used. Neither the current directory nor a
-        // session-provided PATH participates in executable or helper discovery.
-        let program = [
-            "/usr/bin/git",
-            "/bin/git",
-            "/usr/local/bin/git",
-            "/opt/homebrew/bin/git",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .context("A local Git installation is required for worktree review.")?;
+        let program = codex_app_server::worktree::git_program()?;
         Ok(Self {
             program,
             until: Instant::now() + TIME_LIMIT,
@@ -105,56 +93,11 @@ impl Git {
             .context("Worktree review timed out.")
     }
     fn command(&self, root: &Path) -> Command {
-        let mut command = Command::new(&self.program);
-        command
-            .current_dir(root)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("LANG", "C")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args([
-                "--no-pager",
-                "--no-replace-objects",
-                "--no-optional-locks",
-                "--literal-pathspecs",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.untrackedCache=false",
-                "-c",
-                "submodule.recurse=false",
-                "-c",
-                "core.alternateRefsCommand=",
-                "-c",
-                "core.useReplaceRefs=false",
-                "-c",
-                "protocol.allow=never",
-                "-c",
-                "maintenance.auto=false",
-                "-c",
-                "gc.auto=0",
-            ]);
-        let mut excludes_arg = std::ffi::OsString::from("core.excludesFile=");
-        excludes_arg.push(
-            self.excludes
-                .as_ref()
-                .map(|file| file.path())
-                .unwrap_or_else(|| Path::new("/dev/null")),
-        );
-        command.arg("-c").arg(excludes_arg);
-        command
-            .arg("--work-tree")
-            .arg(root)
-            .arg("--git-dir")
-            .arg(root.join(".git"));
-        command
+        codex_app_server::worktree::git_command(
+            &self.program,
+            root,
+            self.excludes.as_ref().map(|file| file.path()),
+        )
     }
 
     async fn run(
@@ -170,34 +113,10 @@ impl Git {
 
     async fn output(
         &self,
-        mut command: Command,
+        command: Command,
         cap: usize,
     ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
-        let remaining = self.remaining()?;
-        let mut child = command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Could not start Git to read the checkout.")?;
-        tokio::time::timeout(remaining, async {
-            let mut bytes = Vec::new();
-            child
-                .stdout
-                .take()
-                .context("Missing Git output.")?
-                .take((cap + 1) as u64)
-                .read_to_end(&mut bytes)
-                .await?;
-            ensure!(
-                bytes.len() <= cap,
-                "Checkout metadata exceeds the size limit for a browser review."
-            );
-            Ok((child.wait().await?, bytes))
-        })
-        .await
-        .context("Worktree review timed out.")?
+        codex_app_server::worktree::bounded_output(command, cap, self.remaining()?).await
     }
     async fn bytes(&self, root: &Path, args: &[&str], cap: usize) -> Result<Vec<u8>> {
         let (status, out) = self.run(root, args, cap).await?;
@@ -579,29 +498,9 @@ fn registered_branches(data: &[u8]) -> Result<BTreeMap<PathBuf, Option<String>>>
 }
 
 pub(crate) async fn current(cwd: &Path, command: Option<PathBuf>) -> Result<serde_json::Value> {
-    let cwd = cwd.to_owned();
-    let selected = tokio::task::spawn_blocking(move || {
-        if let Some(command) = command.as_deref().filter(|p| *p != cwd)
-            && let Some(path) = registered_worktree_root(command)
-        {
-            // Only the selected command checkout needs its administrative links verified.
-            let same = cwd.canonicalize().is_ok_and(|dir| {
-                dir.starts_with(&path)
-                    && dir.is_dir()
-                    && codex_git_utils::get_git_repo_root(&dir).as_ref() == Some(&path)
-            });
-            return Some((path, if same { "session" } else { "command" }));
-        }
-        registered_worktree_root(&cwd).map(|path| (path, "session"))
-    })
-    .await?;
-    let Some((path, source)) = selected else {
-        return Ok(serde_json::json!({"worktree":null}));
-    };
-    let Ok(branch) = Git::new()?.branch(&path).await else {
-        return Ok(serde_json::json!({"worktree":null}));
-    };
-    Ok(serde_json::json!({"worktree":{"path":path,"branch":branch,"source":source}}))
+    Ok(serde_json::to_value(
+        codex_app_server::worktree::resolve(cwd, command).await?,
+    )?)
 }
 
 pub(super) async fn list(cwd: &Path) -> Result<Vec<Worktree>> {

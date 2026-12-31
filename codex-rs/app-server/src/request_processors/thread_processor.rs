@@ -10,6 +10,9 @@ mod realtime_history;
 #[path = "directory_continuation.rs"]
 mod directory_continuation;
 
+#[path = "thread_worktree.rs"]
+mod thread_worktree;
+
 mod resume_permit;
 mod workspace_switching;
 use resume_permit::ResumePermit;
@@ -1447,16 +1450,7 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        let store = self
-            .local_store()
-            .ok_or_else(|| unsupported_thread_store_operation("thread/savedMembership"))?;
-        let db = store
-            .state_db()
-            .await
-            .ok_or_else(|| unsupported_thread_store_operation("thread/savedMembership"))?;
-        if db.sqlite() != self.config.sqlite_config() {
-            return Err(internal_error("Saved thread database location changed."));
-        }
+        let db = self.saved_membership_db("thread/savedMembership").await?;
         let mut visible = self.saved_thread_visible(&db, id).await?;
         let side_workspace_enabled = if visible && params.include_side_workspace == Some(true) {
             let config = if let Ok(thread) = self.thread_manager.get_thread(id).await {
@@ -1503,6 +1497,23 @@ impl ThreadRequestProcessor {
             }
             .into(),
         ))
+    }
+
+    async fn saved_membership_db(
+        &self,
+        operation: &'static str,
+    ) -> Result<codex_rollout::StateDbHandle, JSONRPCErrorError> {
+        let store = self
+            .local_store()
+            .ok_or_else(|| unsupported_thread_store_operation(operation))?;
+        let db = store
+            .state_db()
+            .await
+            .ok_or_else(|| unsupported_thread_store_operation(operation))?;
+        if db.sqlite() != self.config.sqlite_config() {
+            return Err(internal_error("Saved thread database location changed."));
+        }
+        Ok(db)
     }
 
     async fn saved_thread_visible(
@@ -1590,7 +1601,15 @@ impl ThreadRequestProcessor {
         &self,
         params: ThreadLatestCommandCwdParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let id = ThreadId::from_string(&params.thread_id)
+        let cwd = self.latest_command_cwd(params.thread_id).await?;
+        Ok(Some(ThreadLatestCommandCwdResponse { cwd }.into()))
+    }
+
+    async fn latest_command_cwd(
+        &self,
+        thread_id: String,
+    ) -> Result<Option<LegacyAppPathString>, JSONRPCErrorError> {
+        let id = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
         let limit = ThreadLatestCommandCwdParams::TURN_LIMIT;
         let cwd = if let Some(store) = self.local_store()
@@ -1605,7 +1624,7 @@ impl ThreadRequestProcessor {
             let (page, _) = self
                 .read_thread_turns_page(
                     ThreadTurnsListParams {
-                        thread_id: params.thread_id,
+                        thread_id,
                         cursor: None,
                         limit: Some(limit),
                         sort_direction: Some(SortDirection::Desc),
@@ -1636,7 +1655,7 @@ impl ThreadRequestProcessor {
                     })
             })
         };
-        Ok(Some(ThreadLatestCommandCwdResponse { cwd }.into()))
+        Ok(cwd)
     }
 
     pub(crate) async fn thread_latest_reply(

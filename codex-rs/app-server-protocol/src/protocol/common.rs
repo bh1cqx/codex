@@ -1160,6 +1160,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadLatestCommandCwdResponse,
     },
+    #[experimental("thread/worktree/read")]
+    ThreadWorktreeRead => "thread/worktree/read" {
+        params: v2::ThreadWorktreeReadParams,
+        serialization: None,
+        response: v2::ThreadWorktreeReadResponse,
+    },
     #[experimental("thread/firstPrompt")]
     ThreadFirstPrompt => "thread/firstPrompt" {
         params: v2::ThreadFirstPromptParams,

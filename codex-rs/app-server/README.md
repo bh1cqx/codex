@@ -367,6 +367,8 @@ Clients using a separate reply request recheck membership before releasing it. W
 `sideWorkspaceEnabled` using its current config or its saved working directory
 if the parent is unloaded. An invisible session does not return feature state.
 
+With `experimentalApi`, `thread/worktree/read` accepts a saved `threadId` and resolves its Git checkout on the daemon host. The response contains `worktree` with the canonical `path`, current `branch` (null for detached HEAD), and `source` (`session` or `command`). The worktree is null outside Git. Set `currentAccountOnly` to require a visible main session in the active catalog.
+
 With `experimentalApi`, `thread/latestCommandCwd` accepts a `threadId` and returns
 `{ cwd }`. It checks the newest eight visible turns for the most recent command
 with a recorded absolute working directory. A session with no such command returns

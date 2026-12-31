@@ -161,6 +161,7 @@ mod turn_metadata;
 mod user_verification;
 mod user_verification_response;
 mod voice_backend;
+pub mod worktree;
 pub use voice_backend::cli_voice_gateway;
 
 pub use crate::code_mode_host::AppServerCodeModeHostArgs;

@@ -2049,6 +2049,9 @@ impl MessageProcessor {
             ClientRequest::ThreadSavedMembership { params, .. } => {
                 self.thread_processor.thread_saved_membership(params).await
             }
+            ClientRequest::ThreadWorktreeRead { params, .. } => {
+                self.thread_processor.thread_worktree_read(params).await
+            }
             ClientRequest::ThreadLatestCommandCwd { params, .. } => {
                 self.thread_processor
                     .thread_latest_command_cwd(params)

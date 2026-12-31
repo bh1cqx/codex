@@ -228,7 +228,7 @@ enum Subcommand {
     /// List a parent session’s saved side chats by UUID and name, newest first.
     SideChats(sessions_cmd::SideChatsCommand),
 
-    /// Print the Git checkout used by a saved local session.
+    /// Print the Git checkout used by a saved session on its host.
     Worktree(worktree_cmd::WorktreeCommand),
 
     /// List a saved session's turns, newest first, or export one by number.
