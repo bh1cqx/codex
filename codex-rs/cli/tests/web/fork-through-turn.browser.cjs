@@ -169,9 +169,12 @@ async function verify(
   const activate = (node) => (phone ? node.tap() : node.press("Enter"));
   try {
     await host.setup(page);
-    await page.goto(
-      `${origin}/?thread=${parent}${fixed ? "&view=session" : ""}#token=test`,
-    );
+    if (fixed) {
+      await page.goto(`${origin}/?thread=${parent}&view=session#token=test`);
+    } else {
+      await page.goto(origin + "/#token=test");
+      await activate(page.locator(`.session-row[data-thread-id="${parent}"]`));
+    }
     await page.locator('[data-item-id="answer-1"]').first().waitFor();
     const action = button(page, host.turns[index]);
     if (!available) {
