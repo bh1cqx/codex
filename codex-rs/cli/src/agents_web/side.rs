@@ -989,12 +989,25 @@ pub(super) async fn linked_side(
         }
         Some(listed)
     } else {
-        let mut read = peer
-            .call(
+        let named = peer.matching_build && listed_name(&listed).is_some();
+        let mut read = if named {
+            peer.read_thread_metadata(parent).await?
+        } else {
+            peer.call(
                 "thread/read",
                 json!({"threadId":parent,"includeTurns":false}),
             )
-            .await?;
+            .await?
+        };
+        if named && listed_name(&read["thread"]).is_none() {
+            // A concurrent rename can remove the name and make the first prompt the display title.
+            read = peer
+                .call(
+                    "thread/read",
+                    json!({"threadId":parent,"includeTurns":false}),
+                )
+                .await?;
+        }
         let meta = &read["thread"];
         if meta["id"] != parent.to_string()
             || !meta["attachedToThreadId"].is_null()

@@ -287,11 +287,15 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
             (false, true, true, false, None),
             (true, true, true, false, ours.as_deref()),
             (true, true, false, false, ours.as_deref()),
+            (true, true, true, true, ours.as_deref()),
+            (true, true, false, true, ours.as_deref()),
         ] {
             let saved_parent = stamp.is_some() && !loaded;
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_async(stream).await?;
             let mut child_reads = 0;
+            let mut metadata_reads = 0;
+            let mut full_reads = 0;
             while let Some(frame) = peer.next().await {
                 let Ok(frame) = frame else { break };
                 if frame.is_close() {
@@ -303,8 +307,14 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                     Some("initialize") => json!({"userAgent":"codex/0.174.0","buildCommit":stamp}),
                     Some("initialized") => continue,
                     Some("thread/read") if for_open && !saved_parent => {
+                        full_reads += 1;
                         assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
                         json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
+                    }
+                    Some("thread/readMetadata") if for_open && loaded && stamp.is_some() => {
+                        metadata_reads += 1;
+                        assert_eq!(params, &json!({"threadId":parent}));
+                        json!({"thread":{"id":parent,"ephemeral":false,"historyMode":"paginated","name":enabled.then_some("Notebook")}})
                     }
                     Some("experimentalFeature/list") if for_open && !loaded && !saved_parent => {
                         peer.send(DaemonMessage::text(
@@ -331,15 +341,18 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                         peer.send(DaemonMessage::text(json!({"id":q["id"],"error":{"code":-32600,"message":INVALID_RELATION}}).to_string())).await?;
                         continue;
                     }
-                    Some(method @ ("thread/list" | "thread/list/metadata")) => {
+                    Some(
+                        method @ ("thread/list" | "thread/list/metadata" | "thread/list/table"),
+                    ) => {
                         assert_eq!(params["currentAccountOnly"], true);
                         assert_eq!(params["archived"], false);
                         assert_eq!(params["useStateDbOnly"], true);
                         assert_eq!(params["limit"], 1);
                         let rows = if params["attachedToThreadId"].is_null() {
+                            assert_eq!(method == "thread/list/table", for_open && stamp.is_some());
                             assert_eq!(params["includedThreadIds"], json!([parent]));
                             if visible {
-                                json!([{ "id":parent,"ephemeral":false,"attachedToThreadId":null,"status":{"type":if loaded {"idle"} else {"notLoaded"}},"historyMode":"paginated" }])
+                                json!([{ "id":parent,"ephemeral":false,"name":"Notebook","attachedToThreadId":null,"status":{"type":if loaded {"idle"} else {"notLoaded"}},"historyMode":"paginated" }])
                             } else {
                                 json!([])
                             }
@@ -361,6 +374,14 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 .await?;
             }
             assert_eq!(child_reads, usize::from(visible && (!for_open || enabled)));
+            assert_eq!(
+                metadata_reads,
+                usize::from(visible && for_open && loaded && stamp.is_some())
+            );
+            assert_eq!(
+                full_reads,
+                usize::from(visible && for_open && !saved_parent && (stamp.is_none() || !enabled))
+            );
         }
         anyhow::Ok(())
     });
@@ -380,7 +401,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
         linked_side(&socket, root.path(), parent, child, true).await?,
         Value::Null
     );
-    for allowed in [true, false, false, true, false] {
+    for allowed in [true, false, false, true, false, true, false] {
         let result = linked_side(&socket, root.path(), parent, child, true).await?;
         assert_eq!(result["id"] == child.to_string(), allowed);
     }

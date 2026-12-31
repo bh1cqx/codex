@@ -547,7 +547,10 @@ pub(super) async fn main_row(
         "Indexed lookup is unavailable"
     );
     for sources in [NAMED_SOURCES, &[]] {
-        let mut page = if preview {
+        let mut page = if preview && peer.matching_build {
+            peer.call("thread/list/table", indexed_params(&[id], sources, true))
+                .await?
+        } else if preview {
             indexed_page(peer, &[id], sources, true).await?
         } else {
             peer.list_thread_metadata(indexed_params(&[id], sources, true))
