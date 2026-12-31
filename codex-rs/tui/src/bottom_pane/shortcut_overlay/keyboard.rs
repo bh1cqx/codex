@@ -382,10 +382,11 @@ pub(super) fn lines(
         }
         lines.extend(lanes);
         if index == 0 {
+            spacers.push(lines.len());
             lines.push(Line::from(format!("├{rail}┤").set_style(frame)));
         }
     }
-    // Reuse otherwise empty key-row spacing when callouts need extra lanes.
+    // Reuse empty key-row spacing, then the function-row divider, for extra callouts.
     for index in spacers.into_iter().rev().take(extra_lanes) {
         lines.remove(index);
     }

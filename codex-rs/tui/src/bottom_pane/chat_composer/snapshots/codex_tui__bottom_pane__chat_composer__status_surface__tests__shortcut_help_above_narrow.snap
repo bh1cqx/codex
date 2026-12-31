@@ -15,6 +15,7 @@ expression: text
   Compose
   /        Commands
   @        Mention files
+  f6       Attach a file
   !        Shell command
   ⌃j       New line
   ⌃v       Paste image
