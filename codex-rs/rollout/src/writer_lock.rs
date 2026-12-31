@@ -163,6 +163,20 @@ impl WriterLockCoordinator {
         Ok(self.try_acquire_for_publication(thread_id)?.is_some())
     }
 
+    /// Report a confirmed writer without waiting for coordination with other threads.
+    pub fn writer_is_busy(&self, thread_id: ThreadId) -> io::Result<bool> {
+        let path = self.lock_path(thread_id);
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let coordination = self.open_coordination()?;
+        match coordination.try_lock() {
+            Ok(()) => Self::is_locked(&path),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(err)) => Err(err),
+        }
+    }
+
     /// Checks whether the newest unfinished turn in a saved snapshot could belong to its writer.
     pub fn writer_may_own_turn(&self, thread_id: ThreadId, turn_id: &str) -> io::Result<bool> {
         let path = self.lock_path(thread_id);

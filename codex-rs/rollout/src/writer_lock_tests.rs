@@ -74,6 +74,26 @@ fn writer_locks_reject_competing_owners_and_release_their_files() {
 }
 
 #[test]
+fn resume_probe_skips_busy_coordination_and_unlocked_files() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let locks = Arc::new(WriterLockCoordinator::new(home.path()));
+    let id = ThreadId::new();
+    assert!(!locks.writer_is_busy(id)?);
+    assert!(!locks.directory.exists());
+
+    let owner = locks.acquire(id)?;
+    assert!(locks.writer_is_busy(id)?);
+    let coordination = locks.open_coordination()?;
+    coordination.lock_shared()?;
+    assert!(!locks.writer_is_busy(id)?);
+    drop(owner);
+    drop(coordination);
+    assert!(locks.lock_path(id).exists());
+    assert!(!locks.writer_is_busy(id)?);
+    Ok(())
+}
+
+#[test]
 fn unfinished_turn_requires_a_writer_that_started_a_turn() -> std::io::Result<()> {
     let home = TempDir::new()?;
     let writer = Arc::new(WriterLockCoordinator::new(home.path()));

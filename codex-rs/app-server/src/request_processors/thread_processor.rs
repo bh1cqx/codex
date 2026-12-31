@@ -5655,6 +5655,18 @@ impl ThreadRequestProcessor {
                 &self.auth_manager,
                 &stored_thread,
             )?;
+            let id = stored_thread.thread_id;
+            // Skip replay for a contended root. Successful resumes still acquire the writer.
+            if matches!(target, ThreadResumeTarget::Client(_))
+                && Self::is_observation_resume(params)
+                && resume_permit::source_can_share(&stored_thread)
+                && let Some(store) = self.local_store()
+                && store.writer_is_busy(id).await.unwrap_or(false)
+            {
+                return Err(invalid_request(format!(
+                    "thread {id} already has an active writer"
+                )));
+            }
             let (thread_history, stored_thread) = self
                 .load_resume_initial_history_from_stored_thread(
                     stored_thread,
