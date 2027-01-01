@@ -71,7 +71,7 @@ import {
   validTextPageCursor,
   wrapReadingPlace,
 } from "./file-content.js";
-import { fileDataUrl, inlineImage, installDraftScope, TabAttachmentDrafts } from "./attachment-drafts.js";
+import { fileDataUrl, inlineImage, installDraftScope, readFilePart, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
   inlineMarkdownTokens,
@@ -18655,19 +18655,6 @@ function appendToDraft(id, text, attachments, maxBytes = Infinity, plugins = [])
     messageBox.setSelectionRange(next.length, next.length);
   }
 }
-const waitingFileReads = [];
-let activeFileReads = 0;
-async function readFilePart(read) {
-  if (activeFileReads === 4) await new Promise(resolve => waitingFileReads.push(resolve));
-  else activeFileReads++;
-  try {
-    return await read();
-  } finally {
-    const next = waitingFileReads.shift();
-    if (next) next();
-    else activeFileReads--;
-  }
-}
 function encodedImageSize(file, mime = "image/jpeg") {
   return Math.ceil(file.size / 3) * 4 + `data:${mime};base64,`.length;
 }
@@ -18691,16 +18678,17 @@ async function readAttachment(file, replacement, threadId, entry, checkRoom) {
   const header = new Uint8Array(await readFilePart(() => file.slice(0, 12).arrayBuffer()));
   const mime = rasterMime(String.fromCharCode(...header));
   if (!mime) {
-    if (!promptUploadFits(threadId, file, client.binaryPromptFiles))
+    const binary = client.binaryPromptFiles;
+    if (!promptUploadFits(threadId, file, binary))
       throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB upload message.`);
     const blob = file.slice(0, file.size, "application/octet-stream");
-    // Small files fit the tab-local path even when IndexedDB is unavailable.
-    const body = file.size <= 256 * 1024 ? { url: await readFilePart(() => fileDataUrl(blob)) } : { blob };
+    const body = !binary && file.size <= 256 * 1024
+      ? { url: await fileDataUrl(blob) } : { blob };
     return { part: { type: "file", name: file.name, ...body }, size: 0 };
   }
   if (checkRoom && !await waitForImageRoom(threadId, entry, encodedImageSize(file, mime)))
     throw new Error(`Skipped “${file.name}”. The selected images exceed the 16 MiB encoded message limit.`);
-  const url = await readFilePart(() => fileDataUrl(file.slice(0, file.size, mime)));
+  const url = await fileDataUrl(file.slice(0, file.size, mime));
   const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
   return { part, url, size: url.length };
 }

@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
+const { expect } = require("playwright/test");
 
 const large = 7 * 1024 * 1024;
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4MzMNAAQAAcw+Mn8tAAAAAElFTkSuQmCC", "base64");
@@ -81,8 +82,62 @@ async function verify(browser) {
   }
 }
 
+async function ordinaryFiles(browser, binary) {
+  const { fixture, origin } = require("./row-actions.browser.cjs");
+  const page = await browser.newPage(), thread = "00000000-0000-4000-8000-000000000001";
+  const names = ["Meeting notes.docx", "LICENSE", "boundary.bin"];
+  const bytes = [Buffer.from([80, 75, 3, 4, 0, 255]), Buffer.alloc(0), Buffer.alloc(256 * 1024, 0xa5)];
+  let sendBinary = binary;
+  const uploads = [], turns = [];
+  try {
+    await page.addInitScript(() => {
+      const read = FileReader.prototype.readAsDataURL;
+      window.documentReads = [];
+      FileReader.prototype.readAsDataURL = function (blob) {
+        if (blob.type === "application/octet-stream") documentReads.push(blob.size);
+        return read.call(this, blob);
+      };
+    });
+    await fixture([thread], ({ peer, id, method, params }) => {
+      if (method === "initialize") peer.send(JSON.stringify({ id, result: { webSavedOpening: true, webBinaryPromptFiles: sendBinary } }));
+      else if (method === "web/promptAttachment/upload") {
+        uploads.push({ name: params.name, bytes: Buffer.from(params.dataBase64, "base64") });
+        peer.send(JSON.stringify({ id, result: { path: "/files/" + params.name } }));
+      } else if (method === "turn/start") {
+        turns.push(params.input);
+        peer.send(JSON.stringify({ id, result: {} }));
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?thread=" + thread + "#token=test");
+    await page.locator("#attach-image:enabled").waitFor();
+    await page.locator("#image-files").setInputFiles(names.map((name, i) => ({
+      name, mimeType: "application/octet-stream", buffer: bytes[i],
+    })));
+    const ready = () => page.waitForFunction(() => !document.getElementById("send").disabled &&
+      !document.querySelector("#attachments .attachment-temporary"));
+    await ready();
+    assert.deepEqual(await page.locator("#attachments .attachment-name").allTextContents(), names);
+    assert.deepEqual(await page.evaluate(() => documentReads.sort((a, b) => a - b)), binary ? [] : [0, 6, 256 * 1024]);
+    assert.equal(uploads.length, 0);
+    sendBinary = false;
+    await page.reload();
+    await ready();
+    await page.locator("#send").click();
+    await expect.poll(() => turns.map(input => input.map(part => part.text))).toEqual([
+      names.map(name => "Attached file " + JSON.stringify("/files/" + name)),
+    ]);
+    assert.deepEqual(names.map(name => uploads.find(file => file.name === name)?.bytes), bytes);
+    assert.equal(uploads.length, names.length);
+    assert.deepEqual(await page.evaluate(() => documentReads.sort((a, b) => a - b)), binary ? [0, 6, 256 * 1024] : []);
+  } finally { await page.close(); }
+}
+
 module.exports = { measureSelection };
 if (require.main === module) (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
-  try { await verify(browser); } finally { await browser.close(); }
+  try {
+    await verify(browser);
+    for (const binary of [false, true]) await ordinaryFiles(browser, binary);
+  } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

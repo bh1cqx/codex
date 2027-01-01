@@ -5,13 +5,27 @@ const bodyPrefix = "codex-attachment-body:";
 const bodyKey = (thread, id) => `${bodyPrefix}${thread}:${id}`;
 const empty = [];
 
+const waitingFileReads = [];
+let activeFileReads = 0;
+export async function readFilePart(read) {
+  if (activeFileReads === 4) await new Promise(resolve => waitingFileReads.push(resolve));
+  else activeFileReads++;
+  try {
+    return await read();
+  } finally {
+    const next = waitingFileReads.shift();
+    if (next) next();
+    else activeFileReads--;
+  }
+}
+
 export function fileDataUrl(blob) {
-  return new Promise((resolve, reject) => {
+  return readFilePart(() => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
-  });
+  }));
 }
 
 // Abandoned tabs cannot report a final removal.
@@ -415,7 +429,7 @@ export class TabAttachmentDrafts {
                 storeBlobs = false;
               }
             }
-            const bytes = await file.part.blob.arrayBuffer();
+            const bytes = await readFilePart(() => file.part.blob.arrayBuffer());
             if (current()) return this.#file([thread, file.id], "write", bytes);
           };
           void write().catch(() => false).then(async saved => {
