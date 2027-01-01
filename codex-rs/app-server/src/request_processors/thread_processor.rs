@@ -1620,7 +1620,9 @@ impl ThreadRequestProcessor {
     ) -> Result<Option<LegacyAppPathString>, JSONRPCErrorError> {
         let id = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        if let Ok(thread) = self.thread_manager.get_thread(id).await
+        let loaded = self.thread_manager.get_thread(id).await.ok();
+        let unloaded = loaded.is_none();
+        if let Some(thread) = loaded
             && let Some(turn_id) = thread.current_turn_id().await
             && !thread.config().await.ephemeral
         {
@@ -1634,6 +1636,17 @@ impl ThreadRequestProcessor {
             }
         }
         let limit = ThreadLatestCommandCwdParams::TURN_LIMIT;
+        // A paginated read verifies the current rollout and its inherited command history.
+        if unloaded
+            && let Some(store) = self.local_store()
+            && matches!(
+                store.live_history_mode(id).await,
+                Err(ThreadStoreError::ThreadNotFound { .. })
+            )
+            && let Ok(cwd) = store.latest_command_cwd(id, limit).await
+        {
+            return Ok(cwd.map(LegacyAppPathString::from_string));
+        }
         let cwd = if let Some(store) = self.local_store()
             && self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated)
         {

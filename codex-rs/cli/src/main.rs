@@ -1853,7 +1853,7 @@ async fn dispatch_cli(
         }
         Some(Subcommand::Worktree(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
-            worktree_cmd::run(cmd.target, cmd.json, options).await?;
+            worktree_cmd::run(cmd.target, cmd.json, cmd.branch, options).await?;
         }
         Some(Subcommand::Turns(cmd)) => {
             let options = session_options(cmd.remote, cmd.config_overrides, interactive)?;
