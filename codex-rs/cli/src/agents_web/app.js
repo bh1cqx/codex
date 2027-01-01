@@ -6746,6 +6746,8 @@ function reconcile(container, entries, detachedRows) {
     }
     if (!sameVersion) {
       structureChanged = true;
+      if (record && toolState && !toolState.live && !toolChoices.has(key))
+        reserveActivitySpace(record.node);
       const node = build();
       if (record) {
         if (record.node.contains(document.activeElement))
@@ -12853,6 +12855,7 @@ function updatePinnedPrompt() {
   const excerpt = text.length > 512 ? text.slice(0, 512).toWellFormed() + "…" : text;
   pinnedPrompt.querySelector(".pinned-prompt-text").textContent = excerpt;
   pinnedPrompt.hidden = false;
+  fitActivitySpace();
 }
 
 function schedulePinnedPrompt() {
@@ -12929,6 +12932,50 @@ let lastFollowedTop = 0;
 let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
 let settleLatest = false;
+const historyBody = scroller.querySelector(".reading-width");
+let reservedHistoryTop = 0;
+
+function clearActivitySpace() {
+  if (!reservedHistoryTop) return;
+  reservedHistoryTop = 0;
+  historyResize.unobserve($("messages"));
+  historyBody.style.removeProperty("min-block-size");
+}
+
+// Hold the viewport's top as live activity folds. New output fills the space below it.
+function reserveActivitySpace(box) {
+  if (!box.open || !box.hasAttribute("data-live") || !box.offsetHeight) return;
+  const top = scroller.scrollTop, height = scroller.clientHeight;
+  if (top <= 0 || !height) return;
+  if (!reservedHistoryTop) historyResize.observe($("messages"));
+  reservedHistoryTop = top;
+  historyBody.style.minBlockSize = Math.ceil(top + height) + "px";
+}
+
+function fitActivitySpace() {
+  if (!reservedHistoryTop) return;
+  const height = scroller.clientHeight;
+  if (!height) return;
+  const bodyTop = historyBody.getBoundingClientRect().top;
+  if ($("requests").getBoundingClientRect().bottom - bodyTop >= reservedHistoryTop + height)
+    return clearActivitySpace();
+  let last = $("requests").lastElementChild ?? $("messages").lastElementChild;
+  while (last?.matches(".turn-actions, .history-turn-anchor")) last = last.previousElementSibling;
+  if (!last) return clearActivitySpace();
+  const rect = last.getBoundingClientRect();
+  let visibleTop = rect.top;
+  if (!last.matches("details:not([open])")) {
+    const style = getComputedStyle(last);
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+    visibleTop = Math.max(rect.top, rect.bottom - parseFloat(style.paddingBottom) - lineHeight);
+  }
+  const pinned = pinnedPrompt.hidden ? 0 : pinnedPrompt.offsetHeight;
+  const top = Math.min(reservedHistoryTop, Math.floor(visibleTop - bodyTop - pinned));
+  if (top <= 0) return clearActivitySpace();
+  reservedHistoryTop = top;
+  const minimum = Math.ceil(reservedHistoryTop + height) + "px";
+  if (historyBody.style.minBlockSize !== minimum) historyBody.style.minBlockSize = minimum;
+}
 
 let duoReadingPlace;
 function canAnchorBeforeReflow() {
@@ -13006,6 +13053,7 @@ function historyIsEmpty() {
 }
 
 function alignHistoryBottom() {
+  fitActivitySpace();
   if (!followingLatest && historyIsEmpty()) {
     followingLatest = true;
     $("jump").hidden = true;
@@ -13036,7 +13084,7 @@ const historyResize = new ResizeObserver((entries) => {
   checkViewedResult();
 });
 historyResize.observe(scroller);
-historyResize.observe(scroller.querySelector(".reading-width"));
+historyResize.observe(historyBody);
 window.addEventListener("resize", alignHistoryBottom);
 window.visualViewport?.addEventListener("resize", alignHistoryBottom);
 function clearHistoryInput() {
@@ -13527,6 +13575,7 @@ function setAnswersOnly(enabled) {
       if (row) anchor = { row, top: scroller.getBoundingClientRect().top };
     }
   }
+  clearActivitySpace();
   answersOnly = enabled;
   previousTurns = undefined;
   renderHistory(false);
@@ -13908,6 +13957,7 @@ $("jump").onclick = () => {
     .querySelector("[data-catchup-target]")
     ?.removeAttribute("data-catchup-target");
   followingLatest = true;
+  clearActivitySpace();
   clearHistoryInput();
   alignHistoryBottom();
 };
@@ -14065,6 +14115,7 @@ function applyToolDisclosure(node, key, { live, progress }) {
     node.outputPosition === undefined
   )
     rememberCommandOutput(node);
+  if (node.open && !open && !live && !toolChoices.has(key)) reserveActivitySpace(node);
   node.toggleAttribute("data-live", live);
   if (node.open !== open) {
     node.open = open;
@@ -14234,8 +14285,10 @@ function addActivityRun(entries, rows, mode) {
         groupChoices.get(key) ??
         (mode === "expanded" || (mode === "live" && live));
       if (box.open !== open) {
-        if (!open)
+        if (!open) {
+          if (mode === "live" && !live && !groupChoices.has(key)) reserveActivitySpace(box);
           box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
+        }
         box.open = open;
       }
       const before = box.activityRows;
@@ -15517,6 +15570,7 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
     state.thread?.canAcceptDirectInput !== false
       ? state.activeTurnId
       : null;
+  if (changedThread || disclosureThread !== state.selectedId) clearActivitySpace();
   if (disclosureThread !== state.selectedId) {
     disclosureThread = state.selectedId;
     reconcile($("messages"), []);
@@ -16005,8 +16059,11 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
 }
 function finishHistoryScroll(anchor, oldHeight) {
   if (followingLatest) alignHistoryBottom();
-  else if (!restoreHistoryReadingAnchor(anchor) && oldHeight !== undefined)
-    scroller.scrollTop += scroller.scrollHeight - oldHeight;
+  else {
+    fitActivitySpace();
+    if (!restoreHistoryReadingAnchor(anchor) && oldHeight !== undefined)
+      scroller.scrollTop += scroller.scrollHeight - oldHeight;
+  }
   updateNewMessageNotice();
 }
 function hasDraft(id) {
