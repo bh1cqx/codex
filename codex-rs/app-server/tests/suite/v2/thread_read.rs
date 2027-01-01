@@ -2004,6 +2004,74 @@ async fn thread_read_loaded_thread_returns_precomputed_path_before_materializati
 }
 
 #[tokio::test]
+async fn worktree_and_command_reads_recover_after_paginated_index_promotion() -> Result<()> {
+    let home = TempDir::new()?;
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "--quiet", "-b", "restored"])
+            .arg(home.path())
+            .status()?
+            .success()
+    );
+    let id = codex_protocol::ThreadId::new();
+    let store = create_paginated_thread(home.path(), id).await?;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: id,
+            items: vec![
+                paginated_turn_started("turn"),
+                paginated_turn_completed("turn"),
+            ],
+        })
+        .await?;
+    store.shutdown_thread(id).await?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().abs());
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    // Migration publishes the new rollout before promoting its state database row.
+    for mode in ["legacy", "paginated"] {
+        let update = sqlx::query("UPDATE threads SET history_mode = ? WHERE id = ?")
+            .bind(mode)
+            .bind(id.to_string())
+            .execute(&pool)
+            .await?;
+        assert_eq!(update.rows_affected(), 1);
+        for (method, expected) in [
+            ("thread/latestCommandCwd", json!({"cwd": null})),
+            (
+                "thread/worktree/read",
+                json!({"worktree":{"path":home.path().abs().canonicalize()?,"branch":"restored","source":"session"}}),
+            ),
+        ] {
+            let request = server
+                .send_raw_request(method, Some(json!({"threadId": id})))
+                .await?;
+            if mode == "legacy" {
+                let error = timeout(
+                    DEFAULT_READ_TIMEOUT,
+                    server.read_stream_until_error_message(RequestId::Integer(request)),
+                )
+                .await??;
+                assert_eq!(error.error.code, -32600);
+                assert_eq!(
+                    error.error.message,
+                    "Paginated command history is unavailable for this session. Retry the lookup."
+                );
+            } else {
+                let response: Value =
+                    timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+                assert_eq!(response, expected);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_read_uses_the_local_environment_before_the_first_prompt() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let home = TempDir::new()?;

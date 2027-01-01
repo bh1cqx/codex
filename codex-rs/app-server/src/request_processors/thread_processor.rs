@@ -1636,16 +1636,32 @@ impl ThreadRequestProcessor {
             }
         }
         let limit = ThreadLatestCommandCwdParams::TURN_LIMIT;
-        // A paginated read verifies the current rollout and its inherited command history.
+        let legacy_limit = limit as usize;
         if unloaded
             && let Some(store) = self.local_store()
             && matches!(
                 store.live_history_mode(id).await,
                 Err(ThreadStoreError::ThreadNotFound { .. })
             )
-            && let Ok(cwd) = store.latest_command_cwd(id, limit).await
         {
-            return Ok(cwd.map(LegacyAppPathString::from_string));
+            match store.latest_command_cwd(id, limit).await {
+                Ok(cwd) => return Ok(cwd.map(LegacyAppPathString::from_string)),
+                Err(ThreadStoreError::Unsupported { .. }) => {
+                    // Legacy replay verifies the file's owner and history mode before yielding turns.
+                    if let Some(turns) = self
+                        .indexed_legacy_command_turns(id, legacy_limit, true)
+                        .await
+                        && self.thread_manager.get_thread(id).await.is_err()
+                        && matches!(
+                            store.live_history_mode(id).await,
+                            Err(ThreadStoreError::ThreadNotFound { .. })
+                        )
+                    {
+                        return Ok(legacy_command_cwd::latest(turns, legacy_limit));
+                    }
+                }
+                Err(_) => {}
+            }
         }
         let cwd = if let Some(store) = self.local_store()
             && self.stored_turns_history_mode(id).await? == Some(ThreadHistoryMode::Paginated)
@@ -1653,10 +1669,15 @@ impl ThreadRequestProcessor {
             store
                 .latest_command_cwd(id, limit)
                 .await
-                .map_err(paginated_history_list_error)?
+                .map_err(|error| match error {
+                    ThreadStoreError::Unsupported { .. } => invalid_request(
+                        "Paginated command history is unavailable for this session. Retry the lookup.",
+                    ),
+                    other => paginated_history_list_error(other),
+                })?
                 .map(LegacyAppPathString::from_string)
         } else {
-            self.legacy_command_cwd(id, limit as usize).await?
+            self.legacy_command_cwd(id, legacy_limit).await?
         };
         Ok(cwd)
     }
@@ -4986,20 +5007,27 @@ impl ThreadRequestProcessor {
         ))
     }
 
+    async fn indexed_legacy_command_turns(
+        &self,
+        id: ThreadId,
+        limit: usize,
+        cold: bool,
+    ) -> Option<Vec<Turn>> {
+        let db = self.local_store()?.state_db().await?;
+        let path = db.find_rollout_path_by_id(id, None).await.ok()??;
+        legacy_command_cwd::read(path, id, limit, cold).await
+    }
+
     async fn legacy_command_cwd(
         &self,
         id: ThreadId,
         limit: usize,
     ) -> Result<Option<LegacyAppPathString>, JSONRPCErrorError> {
         let loaded = self.thread_manager.get_thread(id).await.ok();
-        let mut saved = None;
-        if let Some(store) = self.local_store()
-            && let Some(db) = store.state_db().await
-            && let Ok(Some(path)) = db.find_rollout_path_by_id(id, None).await
+        let mut turns = match self
+            .indexed_legacy_command_turns(id, limit, loaded.is_none())
+            .await
         {
-            saved = legacy_command_cwd::read(path, id, limit, loaded.is_none()).await;
-        }
-        let mut turns = match saved {
             Some(turns) => turns,
             None => {
                 let items = self

@@ -242,6 +242,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_replay_refuses_a_paginated_replacement() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("rollout.jsonl");
+        let id = ThreadId::new();
+        for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+            let header = SessionMeta {
+                session_id: id.into(),
+                id,
+                history_mode: mode,
+                ..Default::default()
+            };
+            let line = json!({"timestamp":"t","type":"session_meta","payload":header});
+            writeln!(std::fs::File::create(&path)?, "{line}")?;
+            let turns = read(path.clone(), id, 8, true).await;
+            match mode {
+                ThreadHistoryMode::Legacy => assert!(turns.is_some_and(|turns| turns.is_empty())),
+                ThreadHistoryMode::Paginated => assert!(turns.is_none()),
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn directory_replay_keeps_execution_order_and_rollback_boundaries() -> std::io::Result<()>
     {
         let temp = tempfile::tempdir()?;
