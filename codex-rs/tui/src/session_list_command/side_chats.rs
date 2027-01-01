@@ -142,20 +142,39 @@ pub async fn saved_side_chat_ids<'a>(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<Vec<ThreadId>> {
+    let mut ids = Vec::new();
+    visit_saved_side_chat_ids(parent, activity, limit, options, |id| {
+        ids.push(id);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .await?;
+    Ok(ids)
+}
+
+/// Visit verified IDs as catalog pages arrive. Breaking stops further requests.
+pub async fn visit_saved_side_chat_ids<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(ThreadId) -> std::io::Result<std::ops::ControlFlow<()>>,
+) -> Result<()> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
     let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let maximum = limit.unwrap_or(usize::MAX);
+    if maximum == 0 {
+        return Ok(());
+    }
     if crate::session_export_command::same_history_build(&server) {
         use codex_app_server_protocol::ThreadSavedIdsResponse;
         let mut native = query.clone();
-        let mut ids = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursors = std::collections::HashSet::new();
         let mut skipped = 0;
-        while ids.len() < maximum {
-            let size = (maximum - ids.len()).saturating_add(skipped).min(100);
+        while seen.len() < maximum {
+            let size = (maximum - seen.len()).saturating_add(skipped).min(100);
             native.limit = Some(size as u32);
             let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatIds {
                 request_id: server.next_request_id(),
@@ -174,43 +193,59 @@ pub async fn saved_side_chat_ids<'a>(
                 page.ids.len() <= size,
                 "The server exceeded the side chat ID page size."
             );
-            let before = ids.len();
-            for id in page.ids {
-                let id = ThreadId::from_string(&id)
-                    .wrap_err("The server returned an invalid side chat ID.")?;
+            if let Some(cursor) = &page.next_cursor {
+                color_eyre::eyre::ensure!(
+                    !cursor.is_empty() && cursors.insert(cursor.clone()),
+                    "The server returned an empty or repeated side chat ID cursor."
+                );
+            }
+            let page_ids = page
+                .ids
+                .into_iter()
+                .map(|id| ThreadId::from_string(&id))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .wrap_err("The server returned an invalid side chat ID.")?;
+            let before = seen.len();
+            for id in page_ids {
                 if seen.insert(id) {
-                    ids.push(id);
-                    if ids.len() == maximum {
-                        return Ok(ids);
+                    if visit(id)?.is_break() || seen.len() == maximum {
+                        return Ok(());
                     }
                 }
             }
-            skipped = if before == ids.len() { size } else { 0 };
+            skipped = if before == seen.len() { size } else { 0 };
             let Some(cursor) = page.next_cursor else {
-                return Ok(ids);
+                return Ok(());
             };
-            color_eyre::eyre::ensure!(
-                !cursor.is_empty() && cursors.insert(cursor.clone()),
-                "The server returned an empty or repeated side chat ID cursor."
-            );
             native.cursor = Some(cursor);
-        }
-        if maximum == 0 {
-            return Ok(ids);
         }
     }
     let parent = parent.to_string();
-    let ids = server
-        .collect_attached_threads(query, false, limit, async |server, children, remaining| {
-            verified_side_chat_rows(server, children, &parent, activity, remaining, |row| row.id)
-                .await
-        })
-        .await?;
-    ids.into_iter()
-        .map(|id| {
-            ThreadId::from_string(&id).wrap_err("The server returned an invalid side chat ID.")
-        })
-        .collect()
+    server
+        .visit_attached_threads(
+            query,
+            false,
+            limit,
+            async |server, children, remaining| {
+                let ids = verified_side_chat_rows(
+                    server,
+                    children,
+                    &parent,
+                    activity,
+                    remaining,
+                    |row| row.id,
+                )
+                .await?;
+                ids.into_iter()
+                    .map(|id| {
+                        ThreadId::from_string(&id)
+                            .wrap_err("The server returned an invalid side chat ID.")
+                    })
+                    .collect()
+            },
+            |id| Ok(visit(id)?),
+        )
+        .await
 }
 
 async fn side_chat_server<'a>(

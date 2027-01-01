@@ -288,19 +288,43 @@ impl AppServerSession {
 
     pub(crate) async fn collect_attached_threads<T>(
         &mut self,
+        query: ThreadListParams,
+        table: bool,
+        limit: Option<usize>,
+        select: impl AsyncFnMut(&Self, Vec<Thread>, usize) -> Result<Vec<T>>,
+    ) -> Result<Vec<T>> {
+        let mut threads = Vec::new();
+        match self
+            .visit_attached_threads(query, table, limit, select, |row| {
+                threads.push(row);
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .await
+        {
+            Err(err) if is_attached_thread_store_unsupported(&err) => Ok(Vec::new()),
+            result => {
+                result?;
+                Ok(threads)
+            }
+        }
+    }
+
+    pub(crate) async fn visit_attached_threads<T>(
+        &mut self,
         mut query: ThreadListParams,
         mut table: bool,
         limit: Option<usize>,
         mut select: impl AsyncFnMut(&Self, Vec<Thread>, usize) -> Result<Vec<T>>,
-    ) -> Result<Vec<T>> {
-        let mut threads = Vec::new();
+        mut visit: impl FnMut(T) -> Result<std::ops::ControlFlow<()>>,
+    ) -> Result<()> {
+        let mut emitted = 0;
         let mut skipped = 0;
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();
         loop {
-            let remaining = limit.unwrap_or(usize::MAX) - threads.len();
+            let remaining = limit.unwrap_or(usize::MAX) - emitted;
             if remaining == 0 {
-                return Ok(threads);
+                return Ok(());
             }
             // Grow pages after misses so a sparse filter can scan older chats in batches.
             query.limit = Some(remaining.saturating_add(skipped).min(100) as u32);
@@ -310,22 +334,31 @@ impl AppServerSession {
                 self.thread_list_metadata(query.clone()).await
             };
             let page = match response {
-                Err(err) if is_attached_thread_store_unsupported(&err) => return Ok(Vec::new()),
+                Err(err) if emitted == 0 && is_attached_thread_store_unsupported(&err) => {
+                    return Ok(());
+                }
                 result => result?,
             };
+            if let Some(cursor) = &page.next_cursor {
+                color_eyre::eyre::ensure!(
+                    !cursor.is_empty() && cursors.insert(cursor.clone()),
+                    "Repeated or empty side chat list cursor"
+                );
+            }
             let mut children = page.data;
             let count = children.len();
             children.retain(|child| seen.insert(child.id.clone()));
             let matches = select(self, children, remaining).await?;
             skipped += count - matches.len();
-            threads.extend(matches);
+            emitted += matches.len();
+            for item in matches {
+                if visit(item)?.is_break() {
+                    return Ok(());
+                }
+            }
             let Some(cursor) = page.next_cursor else {
-                return Ok(threads);
+                return Ok(());
             };
-            color_eyre::eyre::ensure!(
-                cursors.insert(cursor.clone()),
-                "Repeated side chat list cursor"
-            );
             query.cursor = Some(cursor);
         }
     }
@@ -421,6 +454,49 @@ mod tests {
     use codex_app_server_protocol::ThreadItemsListCursor;
     use pretty_assertions::assert_eq;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn side_id_visitor_stops_before_requesting_the_next_page() -> Result<()> {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut session = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let child = ThreadId::new().to_string();
+        let expected = child.clone();
+        let peer = tokio::spawn(async move {
+            let request = requests.recv().await.expect("attached thread page");
+            let CloudOperation::Request(call) = request.operation else {
+                panic!("expected request")
+            };
+            assert!(matches!(*call, ClientRequest::ThreadList { .. }));
+            let thread = json!({"id":child,"sessionId":child,"preview":"","updatedAt":2,"createdAt":1,"cwd":"/work","ephemeral":false,"modelProvider":"test","cliVersion":"test","source":"cli","status":{"type":"idle"},"turns":[]});
+            request
+                .response
+                .send(Ok(Ok(json!({"data":[thread],"nextCursor":"more"}))))
+                .unwrap();
+            assert!(requests.recv().await.is_none());
+        });
+        let query = serde_json::from_value(json!({}))?;
+        let mut visited = Vec::new();
+        session
+            .visit_attached_threads(
+                query,
+                false,
+                None,
+                async |_, threads, _| Ok(threads),
+                |thread| {
+                    visited.push(thread.id);
+                    Ok(std::ops::ControlFlow::Break(()))
+                },
+            )
+            .await?;
+        assert_eq!(visited, [expected]);
+        drop(session);
+        peer.await?;
+        Ok(())
+    }
 
     #[test]
     fn side_chat_prompt_shows_the_first_uploaded_filename() {

@@ -153,25 +153,38 @@ pub(crate) async fn side_chats(
             .limit
             .map(NonZeroUsize::get)
             .or_else(|| (!list.all).then_some(25));
-        let ids = codex_tui::saved_side_chat_ids(parent, list.activity.filter(), limit, options)
+        let stdout = std::io::stdout();
+        if list.json {
+            let mut array = JsonRows::default();
+            codex_tui::visit_saved_side_chat_ids(
+                parent,
+                list.activity.filter(),
+                limit,
+                options,
+                |id| {
+                    array.push(&id, serde_json::ser::CompactFormatter)?;
+                    Ok(ControlFlow::Continue(()))
+                },
+            )
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-        let write = || -> std::io::Result<()> {
-            if list.json {
-                return write_json_line(&mut out, &ids);
-            }
-            for id in ids {
-                if list.jsonl {
-                    serde_json::to_writer(&mut out, &id)?;
-                    writeln!(out)?;
+            return Ok(finish_output(array.finish(stdout.lock()))?);
+        }
+        return codex_tui::visit_saved_side_chat_ids(
+            parent,
+            list.activity.filter(),
+            limit,
+            options,
+            |id| {
+                stream_result(if list.jsonl {
+                    write_json_line(stdout.lock(), &id)
                 } else {
-                    writeln!(out, "{id}")?;
-                }
-            }
-            out.flush()
-        };
-        return Ok(finish_output(write())?);
+                    writeln!(stdout.lock(), "{id}")
+                })
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"));
     }
     if list.count {
         let count = codex_tui::count_saved_side_chats(
