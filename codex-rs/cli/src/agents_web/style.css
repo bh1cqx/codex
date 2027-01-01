@@ -3058,15 +3058,21 @@ kbd {
   text-overflow: ellipsis;
   direction: rtl;
 }
-.worktree-path:is(:hover, :focus-visible) {
+:is(.worktree-path, .worktree-branch > button):is(:hover, :focus-visible) {
   text-decoration: underline;
 }
-.worktree-path:focus-visible {
+:is(.worktree-path, .worktree-branch > button):focus-visible {
   outline-offset: -2px;
 }
 .worktree-branch {
   max-width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
+}
+.worktree-branch > button {
+  max-width: 100%;
+  padding: 0;
+  text-align: start;
   overflow-wrap: anywhere;
 }
 #session-runtime {

@@ -3344,16 +3344,26 @@ function worktreeDialogOpen() {
 function showWorktree(node, tree, currentTree, label = tree.source === "command" ? "Command worktree" : "Worktree") {
   const text = `${label} · ${tree.path} · ${tree.branch ?? "detached HEAD"}`;
   if (node.title !== text) {
-    const path = button("", "worktree-path", () => {
-      const value = tree.path;
-      const current = () => path.isConnected && currentTree()?.path === value;
-      if (current()) void copyText(value, "Worktree path copied", "Copy this worktree path", false, current);
-    });
-    path.title = tree.path;
-    path.setAttribute("aria-label", `Copy worktree path ${tree.path}`);
-    path.append(el("bdi", "", tree.path));
+    function copyField(key, name, confirmation) {
+      const value = tree[key];
+      const action = button("", "", () => {
+        const current = () => {
+          const latest = currentTree();
+          return action.isConnected && latest?.path === tree.path && latest[key] === value;
+        };
+        if (current()) void copyText(value, confirmation, `Copy this ${name}`, false, current);
+      });
+      action.title = value;
+      action.setAttribute("aria-label", `Copy ${name} ${value}`);
+      action.append(el("bdi", "", value));
+      return action;
+    }
+    const path = copyField("path", "worktree path", "Worktree path copied");
+    path.className = "worktree-path";
     const branch = el("span", "worktree-branch");
-    branch.append(" · ", el("bdi", "", tree.branch ?? "detached HEAD"));
+    branch.append(" · ", tree.branch
+      ? copyField("branch", "Git branch", "Git branch copied")
+      : el("bdi", "", "detached HEAD"));
     node.replaceChildren(label + " · ", path, branch);
     setTitle(node, text);
   }

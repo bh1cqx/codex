@@ -106,8 +106,12 @@ async function verify(browser, phone) {
     assert.equal(reads.length, 7);
     notice("turn/completed", ids[0], settled);
     await waits(8);
-    reads[7].reply({path, branch: "after-turn", source: "command"});
-    await expect(tree).toContainText("after-turn");
+    const currentBranch = "survey/" + "north-ridge/".repeat(10) + "field";
+    reads[7].reply({path, branch: currentBranch, source: "command"});
+    await tree.getByRole("button", {name: "Copy Git branch " + currentBranch, exact: true}).click();
+    assert.equal(await page.evaluate(() => window.copiedDirectory), currentBranch);
+    assert(await preview.locator(".catalog-preview-body").evaluate(body => body.scrollWidth <= body.clientWidth + 1));
+    await expect(preview.locator("#catalog-preview-branch")).toHaveText("Recorded branch · survey");
     const settings = {threadSettings: {cwd: "/survey", environments: [{environmentId:"local", cwd: "/lake"}]}};
     notice("thread/settings/updated", ids[0], settings);
     await waits(9);

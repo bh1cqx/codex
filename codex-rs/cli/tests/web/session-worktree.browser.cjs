@@ -79,6 +79,7 @@ async function check(browser, phone) {
     await expect.poll(() => Boolean(held)).toBe(true);
     sendItem("item/started", cmd("go", linked));
     await expect(status).toHaveText("Command worktree · " + linked + " · detached HEAD");
+    await expect(status.getByRole("button", {name: /Copy Git branch/})).toHaveCount(0);
     if (!phone) {
       const visible = await status.evaluate(node => {
         const bounds = node.getBoundingClientRect();
@@ -135,11 +136,23 @@ async function check(browser, phone) {
     await expect(pathButton).toHaveAttribute("title", linked);
     await pathButton.press("Enter");
     assert.equal(await page.evaluate(() => window.worktreeCopy), linked);
+    const branchButton = status.getByRole("button", { name: "Copy Git branch new-topic", exact: true });
+    await branchButton.press("Enter");
+    assert.equal(await page.evaluate(() => window.worktreeCopy), "new-topic");
     assert.equal(reads.length, beforeCopy);
     await expect(message).toHaveValue("Keep my draft");
     await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("Unavailable"); }; });
-    await pathButton.click();
     const fallback = page.getByRole("dialog", { name: "Clipboard unavailable" });
+    await branchButton.click();
+    await expect(fallback.getByRole("textbox")).toHaveValue("new-topic");
+    branch = "renamed";
+    await focus();
+    await expect(status.getByRole("button", { name: "Copy Git branch renamed" })).toBeVisible();
+    await expect(fallback).toBeHidden();
+    branch = "new-topic";
+    await focus();
+    await expect(branchButton).toBeVisible();
+    await pathButton.click();
     await expect(fallback.getByRole("textbox")).toHaveValue(linked);
     sendItem("item/started", cmd("switch-in-flight", twin));
     await expect.poll(() => Boolean(race)).toBe(true);
