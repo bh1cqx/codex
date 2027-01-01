@@ -770,6 +770,66 @@ async function draftFileRetention(browser) {
     assert.deepEqual(retained, { legacy: [0, 255], missingAfterUndo: false, otherAccount: true, otherSession: true, filled: true, size: 64 });
   } finally { await page.close(); }
 }
+async function batchedDraftWrites(browser) {
+  const page = await browser.newPage();
+  try {
+    await fixture([])(page);
+    await page.route(origin + "/draft-test", route => route.fulfill({ contentType: "text/html", body: "" }));
+    await page.goto(origin + "/draft-test");
+    const result = await page.evaluate(async () => {
+      const { TabAttachmentDrafts } = await import("/attachment-drafts.js");
+      const files = [1, 2, 3].map(i => ({ id: String(i), name: "Note " + i,
+        part: { type: "file", name: "Note " + i, blob: new Blob([Uint8Array.of(i)]) }, size: 0 }));
+      const commits = new Set(), store = IDBObjectStore.prototype, put = store.put;
+      store.put = function (...args) {
+        const tx = this.transaction;
+        tx.addEventListener("complete", () => commits.add(tx), { once: true });
+        return put.apply(this, args);
+      };
+      let changed;
+      const drafts = new TabAttachmentDrafts(() => changed());
+      const settle = async entries => {
+        const saved = new Promise(resolve => {
+          changed = () => { if (entries.every(file => !drafts.isSaving(file))) resolve(); };
+        });
+        drafts.set("thread", entries);
+        await saved;
+      };
+      try {
+        await settle(files);
+        const open = indexedDB.open("ccx-draft-files");
+        const db = await new Promise(resolve => { open.onsuccess = () => resolve(open.result); });
+        const first = commits.size;
+        const tx = db.transaction("files", "readwrite");
+        for (let i = 0; i < 60; i++) tx.objectStore("files").put({ bytes: new ArrayBuffer(0),
+          expires: Date.now() + 60000 }, ["other-tab", i]);
+        await new Promise(resolve => { tx.oncomplete = resolve; });
+        commits.clear();
+        // One free slot, two new files and an overwrite in the same transaction.
+        const extra = [4, 5, 6].map((i, n) => ({ ...files[0], id: n === 1 ? "1" : String(i),
+          part: { ...files[0].part, blob: new Blob([Uint8Array.of(i)]) } }));
+        const entries = [...files.slice(1), ...extra];
+        await settle(entries);
+        store.put = put;
+        const count = db.transaction("files").objectStore("files").count();
+        const size = await new Promise(resolve => { count.onsuccess = () => resolve(count.result); });
+        const second = commits.size;
+        db.close();
+        let ready;
+        const restored = new TabAttachmentDrafts(() => ready());
+        const loaded = new Promise(resolve => { ready = resolve; });
+        const rows = restored.get("thread");
+        await loaded;
+        const values = await Promise.all(rows.map(async file => {
+          if (file.part.blob) return new Uint8Array(await file.part.blob.arrayBuffer())[0];
+          return atob(file.part.url.split(",")[1]).charCodeAt(0);
+        }));
+        return { first, second, size, values, fallback: Boolean(rows.at(-1).part.url) };
+      } finally { store.put = put; }
+    });
+    assert.deepEqual(result, { first: 1, second: 1, size: 64, values: [2, 3, 4, 5, 6], fallback: true });
+  } finally { await page.close(); }
+}
 async function readAttachmentReferences(browser) {
   const page = await browser.newPage();
   try {
@@ -924,6 +984,7 @@ async function saveTextUnderQuota(browser) {
   try {
     await pendingBatch(browser);
     await draftFileRetention(browser);
+    await batchedDraftWrites(browser);
     await largeDraftFiles(browser);
     await recoverSubmittedDocuments(browser);
     await recoverSubmittedDocuments(browser, true);

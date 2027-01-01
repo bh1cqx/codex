@@ -32,6 +32,7 @@ export function fileDataUrl(blob) {
 const fileDatabase = "ccx-draft-files";
 export const SMALL_DRAFT_FILE_BYTES = 256 * 1024;
 const maxStoredFiles = 64;
+const maxBatchBytes = 4 * 1024 * 1024;
 const fileLifetime = 7 * 24 * 60 * 60 * 1000;
 let database, tabOwner, storeBlobs = true;
 function tabFiles() {
@@ -81,7 +82,7 @@ function openFileDatabase() {
   }).catch(error => { database = undefined; throw error; });
 }
 
-async function draftFile(key, action, data) {
+async function draftFile(key, action, data, current) {
   const db = await openFileDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction("files", "readwrite"), store = tx.objectStore("files");
@@ -120,6 +121,8 @@ async function draftFile(key, action, data) {
         };
       }
     } else {
+      const rows = data.filter(([file]) => current(file));
+      if (!rows.length) return;
       const now = Date.now(), expired = store.index("expires").openKeyCursor(IDBKeyRange.upperBound(now));
       expired.onsuccess = () => {
         const row = expired.result;
@@ -128,17 +131,34 @@ async function draftFile(key, action, data) {
           row.continue();
           return;
         }
-        const count = store.count(), existing = store.getKey(key);
-        existing.onsuccess = () => {
-          if (count.result < maxStoredFiles || existing.result !== undefined) {
+        const count = store.count();
+        count.onsuccess = () => {
+          const room = Math.max(0, maxStoredFiles - count.result);
+          function put(existing) {
+            value = new Set();
+            let free = room;
             try {
-              store.put({ bytes: data, expires: now + fileLifetime }, key);
-              value = true;
+              for (const [file, bytes] of rows) {
+                if (existing && !existing.has(file.id)) {
+                  if (!free) continue;
+                  free--;
+                }
+                const request = store.put({ bytes, expires: now + fileLifetime }, [...key, file.id]);
+                request.onsuccess = () => value.add(file);
+                request.onerror = event => {
+                  if (request.error?.name !== "UnknownError" && request.error?.name !== "DataCloneError")
+                    event.preventDefault();
+                };
+              }
             } catch (error) {
               reject(error);
               tx.abort();
             }
           }
+          if (rows.length <= room) return put();
+          // Existing keys can be replaced even when other tabs fill the store.
+          const keys = store.getAllKeys(IDBKeyRange.bound(key, [...key, []]));
+          keys.onsuccess = () => put(new Set(keys.result.map(key => key.at(-1))));
         };
       };
     }
@@ -187,7 +207,8 @@ export class TabAttachmentDrafts {
   #threads = new Map();
   #saved = new Set();
   #evicted = new Map();
-  #saving = new WeakSet();
+  #saving = new WeakMap();
+  #writes = Promise.resolve();
   #restoring = new WeakMap();
   isSaving(file) {
     return this.#saving.has(file);
@@ -197,10 +218,71 @@ export class TabAttachmentDrafts {
     if (!body || (body === true && !file.storedPart && this.isVolatile(file))) return file;
     return { id, name, storedPart: part, body, size: 0 };
   }
-  async #file(key, action, data) {
+  async #file(key, action, data, current) {
     const owner = await tabFiles();
     if (owner.shared && action !== "read") return;
-    return draftFile([owner.tab, this.scope, ...key], action, data);
+    return draftFile([owner.tab, this.scope, ...key], action, data, current);
+  }
+  async #saveFiles(thread, batch) {
+    const current = file => this.#saving.get(file) === batch &&
+      (this.get(thread).includes(file) || this.retained(thread, file.id));
+    const files = batch.filter(current);
+    const save = rows => rows.length ? this.#file([thread], "write", rows, current) : undefined;
+    let stored;
+    try {
+      if (storeBlobs) {
+        try {
+          stored = await save(files.map(file => [file, file.part.blob]));
+        } catch (error) {
+          if (error?.name !== "DataCloneError" && error?.name !== "UnknownError") throw error;
+          storeBlobs = false;
+        }
+      }
+      if (!storeBlobs && !stored) {
+        const buffers = await Promise.all(files.map(async file => {
+          try {
+            return [file, await readFilePart(() => file.part.blob.arrayBuffer())];
+          } catch {
+            return null;
+          }
+        }));
+        stored = await save(buffers.filter(row => row && current(row[0])));
+      }
+    } catch {
+      // Files outside IndexedDB can still fit in tab storage.
+    }
+    await Promise.all(batch.map(async file => {
+      try {
+        if (!current(file)) return;
+        if (!stored?.has(file)) {
+          const url = await fileDataUrl(file.part.blob);
+          if (!current(file)) return;
+          sessionStorage.setItem(this.scope + bodyKey(thread, file.id), url);
+        }
+        this.#saved.add(file.id);
+      } catch {
+        // Keep the body sendable in this tab if both stores refuse it.
+      } finally {
+        if (this.#saving.get(file) === batch) {
+          this.#saving.delete(file);
+          this.onEvict();
+        }
+      }
+    }));
+  }
+  #saveBatches(thread, files) {
+    for (let start = 0; start < files.length;) {
+      let end = start + 1, bytes = files[start].part.blob.size;
+      while (end < files.length && end - start < maxStoredFiles && bytes + files[end].part.blob.size <= maxBatchBytes) {
+        bytes += files[end].part.blob.size;
+        end++;
+      }
+      // Finish the current ArrayBuffer copies before reading the next batch.
+      const batch = files.slice(start, end);
+      for (const file of batch) this.#saving.set(file, batch);
+      this.#writes = this.#writes.then(() => this.#saveFiles(thread, batch));
+      start = end;
+    }
   }
   constructor(onEvict, scope = "", retained = () => false) {
     this.onEvict = onEvict;
@@ -422,35 +504,10 @@ export class TabAttachmentDrafts {
         return;
       }
       const previous = new Map(old.map((file) => [file.id, file]));
+      const blobs = [];
       for (const file of files) {
         if (file.part?.blob) {
-          if (previous.get(file.id) === file) continue;
-          const current = () => this.get(thread).includes(file) || this.retained(thread, file.id);
-          this.#saving.add(file);
-          const write = async () => {
-            if (storeBlobs) {
-              try { return await this.#file([thread, file.id], "write", file.part.blob); }
-              catch (error) {
-                if (error?.name !== "DataCloneError" && error?.name !== "UnknownError") throw error;
-                // Some private browser profiles accept ArrayBuffers but reject Blobs.
-                storeBlobs = false;
-              }
-            }
-            const bytes = await readFilePart(() => file.part.blob.arrayBuffer());
-            if (current()) return this.#file([thread, file.id], "write", bytes);
-          };
-          void write().catch(() => false).then(async saved => {
-            if (!current()) return;
-            if (!saved) {
-              const url = await fileDataUrl(file.part.blob);
-              if (!current()) return;
-              sessionStorage.setItem(this.scope + bodyKey(thread, file.id), url);
-            }
-            this.#saved.add(file.id);
-          }).catch(() => {}).finally(() => {
-            this.#saving.delete(file);
-            this.onEvict();
-          });
+          if (previous.get(file.id) !== file) blobs.push(file);
           continue;
         }
         const body = bodyOf(file);
@@ -467,6 +524,7 @@ export class TabAttachmentDrafts {
           sessionStorage.removeItem(this.scope + bodyKey(thread, file.id));
         }
       }
+      this.#saveBatches(thread, blobs);
     } catch {
       for (const file of files) this.#saved.delete(file.id);
     }
