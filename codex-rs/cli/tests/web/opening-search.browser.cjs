@@ -2,22 +2,24 @@ const assert = require("node:assert/strict");
 const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
-const [thread, other, child] = [1, 2, 3].map(n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0"));
+const [thread, other, child, mediumId] = [1, 2, 3, 4].map(n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0"));
 const root = { id: thread, name: "Notes ".repeat(55) + "Orchid [42]", cwd: "/studio/palettes",
   preview: "Earlier ".repeat(75) + "Cobalt sample", updatedAt: 4, source: "cli", status: { type: "idle" } };
 const next = { ...root, id: other, name: "Mosaic satchel", cwd: "/studio/layout", preview: "", updatedAt: 3 };
 
-async function check(browser) {
-  const page = await browser.newPage();
+const medium = { ...root, id: mediumId, name: "Palette review\n" + "Palette review ".repeat(8) + "Amber ink" };
+
+async function check(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 820 } });
   const reads = [], opens = [];
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   try {
-    await fixture([thread, other], ({ id, method, params, peer }) => {
+    await fixture([thread, other, mediumId], ({ id, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true });
       else if (method === "thread/list" && !params.archived && !params.includedThreadIds && !params.ancestorThreadId)
-        send({ data: params.sectionId ? [] : [root, next], readStates: {}, nextCursor: null });
+        send({ data: params.sectionId ? [] : [root, next, medium], readStates: {}, nextCursor: null });
       else if (method === "web/sideConversation/recent") {
         reads.push(params.threadIds);
         send({ chats: [{ id: child, parentId: thread, name: "Color 🎨 notes", active: true, idle: false,
@@ -32,9 +34,35 @@ async function check(browser) {
     await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
     const list = page.locator("#session-list"), row = list.locator('.session-row[data-thread-id="' + thread + '"]');
     const search = page.locator("#query"), title = row.locator(".row-title > bdi"), preview = row.locator(".snippet");
+    async function checkMedium() {
+      await search.fill("Amber ink");
+      const name = list.locator(".row-title bdi");
+      const mark = name.locator("mark");
+      await expect(name).toHaveText(medium.name);
+      await expect(mark).toHaveText("Amber ink");
+      const selected = await name.evaluate(node => {
+        const selection = getSelection();
+        selection.selectAllChildren(node);
+        const text = selection.toString();
+        selection.removeAllRanges();
+        return text;
+      });
+      assert.equal(selected, medium.name.replace("\n", " "));
+      assert(await mark.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        for (let node = element.parentElement; node && !node.matches(".session-row"); node = node.parentElement) {
+          if (getComputedStyle(node).display === "contents") continue;
+          const clip = node.getBoundingClientRect();
+          if (rect.left < clip.left - 1 || rect.right > clip.right + 1 ||
+              rect.top < clip.top - 1 || rect.bottom > clip.bottom + 1) return false;
+        }
+        return rect.width > 0 && rect.height > 0;
+      }));
+    }
     await expect(title).toBeVisible();
     const original = await title.textContent();
     assert(original.endsWith("…") && !original.includes("Orchid"));
+    await checkMedium();
     await search.fill("satchel");
     await expect(list.locator(".row-title bdi")).toHaveText("Mosaic satchel");
     await expect(list.locator(".row-title mark")).toHaveText("satchel");
@@ -60,7 +88,8 @@ async function check(browser) {
     await expect(preview.locator("mark").first()).toBeVisible();
     await expect(preview.locator("mark").first()).toHaveText("Cobalt");
     await expect(search).toBeFocused();
-    assert.deepEqual(reads.flat().sort(), [thread, other]);
+    await checkMedium();
+    assert.deepEqual(reads.flat().sort(), [thread, other, mediumId]);
     assert.deepEqual(opens, []);
   } finally { release(); await page.close(); }
 }
@@ -68,5 +97,7 @@ async function check(browser) {
 (async () => {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {});
-  try { await check(browser); } finally { await browser.close(); }
+  try {
+    for (const width of [1220, 360]) await check(browser, width);
+  } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

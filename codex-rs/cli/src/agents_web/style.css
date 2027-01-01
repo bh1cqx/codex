@@ -1188,6 +1188,23 @@ h1 {
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
+/* Keep the match inside the title column when the surrounding text overflows. */
+#session-list .row-title:has(> bdi > mark) {
+  display: flex;
+  align-items: baseline;
+}
+#session-list :is(.row-title, .catalog-side-chat) > bdi:has(> mark) {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+#session-list :is(.row-title, .catalog-side-chat) > bdi > mark {
+  position: sticky;
+  inset-inline: 0;
+}
 .row-project:has(mark) {
   direction: ltr;
 }
