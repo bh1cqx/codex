@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const { readFile } = require("node:fs/promises");
+const path = require("node:path");
 const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 const { mockPreferences } = require("./preferences.browser.cjs");
@@ -13,6 +15,12 @@ async function check(browser, mode) {
   try {
     await fixture([], host.handle)(page);
     await page.route("**/app.js", async route => { await app; await route.fallback(); });
+    if (mode === "header") {
+      const html = await readFile(path.join(__dirname, "../../src/agents_web/index.html"), "utf8");
+      await page.route(origin + "/", route => route.fulfill({
+        contentType: "text/html", body: html.slice(0, html.indexOf('<div id="daemon-drain"')),
+      }));
+    }
     await page.route("**/preferences.js*", async route => {
       reads++;
       if (mode === "retry" && reads <= 2) return route.abort();
@@ -33,6 +41,12 @@ async function check(browser, mode) {
     await button.press("Enter");
     await expect(editor.getByRole("status")).toHaveText("Loading preferences…");
     await expect.poll(() => reads).toBe(1);
+    if (mode === "header") {
+      await page.keyboard.press("Escape");
+      await expect(editor).toBeHidden();
+      await expect(button).toBeFocused();
+      return;
+    }
     if (mode === "cancel") await page.keyboard.press("Escape");
     releaseApp();
     if (mode === "cancel") {
@@ -67,6 +81,6 @@ async function check(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {});
   try {
-    for (const mode of ["unused", "open", "cancel", "retry"]) await check(browser, mode);
+    for (const mode of ["unused", "header", "open", "cancel", "retry"]) await check(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

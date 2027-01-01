@@ -24,6 +24,13 @@
       <p id="boot-error-message" role="status">Reload this page to try again.</p>
       <button id="boot-reload" type="button">Reload page</button>
     </dialog>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form id="dialog-form">
+        <h2 id="dialog-title"></h2>
+        <div id="dialog-body"></div>
+        <div id="dialog-actions" class="actions"></div>
+      </form>
+    </dialog>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="terminal" viewBox="0 0 24 24">
         <path d="m5 6 6 6-6 6m8 0h6" />
@@ -2211,13 +2218,6 @@
         <button id="host-directory-cancel" type="button" class="secondary">Cancel</button>
         <button id="host-directory-use" type="button" class="primary" disabled>Use this directory</button>
       </div>
-    </dialog>
-    <dialog id="dialog" aria-labelledby="dialog-title">
-      <form id="dialog-form">
-        <h2 id="dialog-title"></h2>
-        <div id="dialog-body"></div>
-        <div id="dialog-actions" class="actions"></div>
-      </form>
     </dialog>
     <dialog id="host-directory-go-dialog" aria-labelledby="host-directory-go-title">
       <h2 id="host-directory-go-title">Go to folder</h2>
