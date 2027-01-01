@@ -15,7 +15,7 @@ const items = [
 async function check(browser, width, touch, olderGateway) {
   const p = await browser.newPage({viewport:{width,height:760},isMobile:touch,hasTouch:touch});
   const calls = [], errors = [];
-  const rows = ["Notes", "Saved review", "Interactive review", "Another session", "Working review"].map((name,i) => ({
+  const rows = ["Revised totals notes", "Saved review", "Interactive review", "Another session", "Working review"].map((name,i) => ({
     id:id(i+1),name,cwd:"/workspace",updatedAt:20-i,historyMode:"legacy",
     status:i===4 ? {type:"active",activeFlags:[]} : {type:"idle"},
     source:[1,2,4].includes(i) ? {subAgent:{thread_spawn:{parent_thread_id:id(1),agent_path:"/root/review_"+i}}} : "cli",
@@ -62,6 +62,17 @@ async function check(browser, width, touch, olderGateway) {
       assert(!called("web/catalog/latestTurnPreview",n));
     }
     const query=p.locator("#query"),row=list.locator('.session-row[data-thread-id="'+id(2)+'"]');
+    await query.fill("revised totals");
+    const parent = list.locator("#session-entry-" + id(1));
+    await expect(parent).toHaveClass(/\bno-preview\b/);
+    await expect(parent.locator(":scope > .session-face .snippet")).toBeHidden();
+    await expect(row.locator(".snippet mark").first()).toBeVisible();
+    if (width > 760) {
+      const aligned = await row.evaluate(button =>
+        button.querySelector(".identity").getBoundingClientRect().right <=
+          button.querySelector(".snippet").getBoundingClientRect().left);
+      assert(aligned, "The child title and its matching preview occupy separate columns");
+    }
     await query.fill(revised);await expect(row).toBeVisible();
     await query.fill(answer);await expect(row).toBeVisible();await query.fill("");
     await expect(toggle).toHaveAttribute("aria-expanded","false");

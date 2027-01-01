@@ -1373,10 +1373,10 @@ kbd {
   #session-list .session-entry + .session-entry {
     margin-block-start: 4px;
   }
-  #workspace:not(.reading) .no-preview .identity {
+  #workspace:not(.reading) .no-preview > :where(.session-face) .identity {
     grid-column: span 2;
   }
-  #workspace:not(.reading) .no-preview .snippet {
+  #workspace:not(.reading) .no-preview > :where(.session-face) .snippet {
     display: none;
   }
 }

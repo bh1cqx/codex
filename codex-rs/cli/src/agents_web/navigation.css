@@ -846,7 +846,7 @@
 .opening-excerpt .user b::before { content: "You"; }
 .opening-excerpt .agent b::before { content: "Codex"; }
 .opening-excerpt .user bdi::before { content: attr(data-excerpt); }
-#session-list[data-boot-rows] .no-preview .snippet {
+#session-list[data-boot-rows] .no-preview > :where(.session-face) .snippet {
   display: none;
 }
 /* Reserve the pin, menu and terminal hit areas during startup. */
