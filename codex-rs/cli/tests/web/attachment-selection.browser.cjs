@@ -98,6 +98,19 @@ async function ordinaryFiles(browser, binary) {
         return read.call(this, blob);
       };
     });
+    if (binary) await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        const request = put.apply(this, args);
+        if (this.name === "files" && !window.releaseDraftWrites) {
+          let held = true;
+          window.releaseDraftWrites = () => { held = false; };
+          const keepOpen = () => { if (held) this.count().onsuccess = keepOpen; };
+          keepOpen();
+        }
+        return request;
+      };
+    });
     await fixture([thread], ({ peer, id, method, params }) => {
       if (method === "initialize") peer.send(JSON.stringify({ id, result: { webSavedOpening: true, webBinaryPromptFiles: sendBinary } }));
       else if (method === "web/promptAttachment/upload") {
@@ -116,6 +129,14 @@ async function ordinaryFiles(browser, binary) {
     })));
     const ready = () => page.waitForFunction(() => !document.getElementById("send").disabled &&
       !document.querySelector("#attachments .attachment-temporary"));
+    if (binary) {
+      await page.waitForFunction(() => typeof window.releaseDraftWrites === "function");
+      await expect(page.locator("#attachments .attachment-temporary").first()).toHaveText("Saving draft…");
+      await page.locator("#message").fill("Still typing");
+      await expect(page.locator("#send")).toBeDisabled();
+      await page.locator("#message").fill("");
+      await page.evaluate(() => releaseDraftWrites());
+    }
     await ready();
     assert.deepEqual(await page.locator("#attachments .attachment-name").allTextContents(), names);
     assert.deepEqual(await page.evaluate(() => documentReads.sort((a, b) => a - b)), binary ? [] : [0, 6, 256 * 1024]);

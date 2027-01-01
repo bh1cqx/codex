@@ -71,7 +71,7 @@ import {
   validTextPageCursor,
   wrapReadingPlace,
 } from "./file-content.js";
-import { fileDataUrl, inlineImage, installDraftScope, readFilePart, TabAttachmentDrafts } from "./attachment-drafts.js";
+import { fileDataUrl, inlineImage, installDraftScope, readFilePart, SMALL_DRAFT_FILE_BYTES, TabAttachmentDrafts } from "./attachment-drafts.js";
 import {
   followupLabels,
   inlineMarkdownTokens,
@@ -18603,6 +18603,8 @@ function setAttachments(id, attachments, recordEdit = true) {
   if (state?.selectedId === id) composerState();
 }
 function attachmentInput(attachment) {
+  // A reload after Send becomes available can recover the small file.
+  if (attachment.part?.blob?.size <= SMALL_DRAFT_FILE_BYTES && attachmentDrafts.isSaving(attachment)) return;
   return attachment.part ?? attachment.url;
 }
 function restoredAttachment(part) {
@@ -18682,7 +18684,7 @@ async function readAttachment(file, replacement, threadId, entry, checkRoom) {
     if (!promptUploadFits(threadId, file, binary))
       throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB upload message.`);
     const blob = file.slice(0, file.size, "application/octet-stream");
-    const body = !binary && file.size <= 256 * 1024
+    const body = !binary && file.size <= SMALL_DRAFT_FILE_BYTES
       ? { url: await fileDataUrl(blob) } : { blob };
     return { part: { type: "file", name: file.name, ...body }, size: 0 };
   }
@@ -18791,14 +18793,14 @@ function renderAttachments(images) {
         } else {
           const label = image.missingInput
             ? `${image.name} · unavailable after reload`
-            : !attachmentInput(image)
+            : !image.part && !image.url
               ? `Reading ${image.name}…`
               : image.name;
           name = el("span", "attachment-name", label);
         }
         name.title = name.textContent;
         row.append(name);
-        if (attachmentInput(image) && attachmentDrafts.isVolatile(image)) {
+        if ((image.part || image.url) && attachmentDrafts.isVolatile(image)) {
           const notice = el(
             "small",
             "attachment-temporary",

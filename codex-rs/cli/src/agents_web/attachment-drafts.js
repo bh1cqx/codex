@@ -30,6 +30,7 @@ export function fileDataUrl(blob) {
 
 // Abandoned tabs cannot report a final removal.
 const fileDatabase = "ccx-draft-files";
+export const SMALL_DRAFT_FILE_BYTES = 256 * 1024;
 const maxStoredFiles = 64;
 const fileLifetime = 7 * 24 * 60 * 60 * 1000;
 let database, tabOwner, storeBlobs = true;
@@ -65,9 +66,15 @@ function openFileDatabase() {
   return database ??= new Promise((resolve, reject) => {
     const open = indexedDB.open(fileDatabase, 1);
     open.onupgradeneeded = () => open.result.createObjectStore("files").createIndex("expires", "expires");
+    let blocked = false;
+    open.onblocked = () => {
+      blocked = true;
+      reject(new Error("Draft file storage is busy."));
+    };
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
+      if (blocked) return db.close();
       db.onversionchange = () => { db.close(); database = undefined; };
       resolve(db);
     };
