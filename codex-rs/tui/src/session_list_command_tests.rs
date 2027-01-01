@@ -548,18 +548,29 @@ async fn unconfirmed_provider_pages_use_full_rows_before_applying_the_limit()
             } else {
                 SavedSessionQuery::Titles(None)
             };
-            let mut ids = super::CollectedSessionIds(Vec::new());
+            let collected = std::cell::RefCell::new(Vec::new());
+            let mut ids = super::BufferedIds {
+                visit: |id: uuid::Uuid| {
+                    collected.borrow_mut().push(id);
+                    Ok(ControlFlow::Continue(()))
+                },
+                restart: || collected.borrow_mut().clear(),
+            };
             let result = read_session_pages(&mut server, &scope, &query, Some(2), &mut ids).await;
             if rejects_empty_list {
                 assert_eq!(
                     result.unwrap_err().to_string(),
                     super::ALL_PROVIDERS_UNSUPPORTED
                 );
-                assert!(ids.0.is_empty());
+                assert!(collected.borrow().is_empty());
             } else {
                 result?;
                 assert_eq!(
-                    ids.0.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    collected
+                        .borrow()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
                     [thread_id(2), thread_id(3)]
                 );
             }
@@ -1674,9 +1685,16 @@ async fn compact_ids_validate_each_page_and_replay_only_an_identical_prefix()
         };
         let query = SavedSessionQuery::Content("needle".into());
         let result = if buffered {
-            let mut ids = super::CollectedSessionIds(Vec::new());
-            read_session_pages(&mut server, &scope, &query, Some(2), &mut ids).await?;
-            shown = ids.0.iter().map(ToString::to_string).collect();
+            let ids = std::cell::RefCell::new(Vec::new());
+            let mut output = super::BufferedIds {
+                visit: |id: uuid::Uuid| {
+                    ids.borrow_mut().push(id.to_string());
+                    Ok(ControlFlow::Continue(()))
+                },
+                restart: || ids.borrow_mut().clear(),
+            };
+            read_session_pages(&mut server, &scope, &query, Some(2), &mut output).await?;
+            shown = ids.into_inner();
             Ok(())
         } else {
             read_session_pages(&mut server, &scope, &query, Some(2), &mut output)

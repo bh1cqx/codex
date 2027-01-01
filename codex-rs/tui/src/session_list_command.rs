@@ -385,6 +385,19 @@ impl SavedSessionScope<'_> {
         output.finish()
     }
 
+    /// Visit distinct saved IDs. Reset buffered output before replaying an older daemon's filters.
+    pub async fn visit_buffered_ids(
+        self,
+        query: SavedSessionQuery,
+        limit: Option<usize>,
+        options: SessionArchiveCommandOptions,
+        visit: impl FnMut(Uuid) -> io::Result<ControlFlow<()>>,
+        restart: impl FnMut(),
+    ) -> Result<()> {
+        let mut output = BufferedIds { visit, restart };
+        read_saved_sessions(self, query, limit, options, &mut output, false).await
+    }
+
     /// Collect saved session UUIDs, restarting the buffer if the daemon needs older filters.
     pub async fn collect_ids(
         self,
@@ -392,9 +405,19 @@ impl SavedSessionScope<'_> {
         limit: Option<usize>,
         options: SessionArchiveCommandOptions,
     ) -> Result<Vec<Uuid>> {
-        let mut ids = CollectedSessionIds(Vec::new());
-        read_saved_sessions(self, query, limit, options, &mut ids, false).await?;
-        Ok(ids.0)
+        let ids = std::cell::RefCell::new(Vec::new());
+        self.visit_buffered_ids(
+            query,
+            limit,
+            options,
+            |id| {
+                ids.borrow_mut().push(id);
+                Ok(ControlFlow::Continue(()))
+            },
+            || ids.borrow_mut().clear(),
+        )
+        .await?;
+        Ok(ids.into_inner())
     }
 
     pub async fn count(
@@ -543,26 +566,28 @@ impl SessionIdOutput for usize {
     }
 }
 
-struct CollectedSessionIds(Vec<Uuid>);
+struct BufferedIds<F, R> {
+    visit: F,
+    restart: R,
+}
 
-impl SessionIdOutput for CollectedSessionIds {
+impl<F: FnMut(Uuid) -> io::Result<ControlFlow<()>>, R> SessionIdOutput for BufferedIds<F, R> {
     fn write_id(&mut self, id: Uuid) -> io::Result<ControlFlow<()>> {
-        self.0.push(id);
-        Ok(ControlFlow::Continue(()))
+        (self.visit)(id)
     }
 }
 
-impl SessionOutput for CollectedSessionIds {
+impl<F: FnMut(Uuid) -> io::Result<ControlFlow<()>>, R: FnMut()> SessionOutput
+    for BufferedIds<F, R>
+{
     fn write_row(&mut self, row: SavedSessionRow) -> io::Result<ControlFlow<()>> {
         self.write_id(Uuid::parse_str(&row.id).map_err(io::Error::other)?)
     }
-
     fn compact_id_writer(&mut self) -> Option<&mut dyn SessionIdOutput> {
         Some(self)
     }
-
     fn restart_for_retry(&mut self) -> bool {
-        self.0.clear();
+        (self.restart)();
         true
     }
 }

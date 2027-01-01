@@ -351,18 +351,26 @@ pub(crate) async fn run(
             None => id.to_string(),
         };
         if list.output.json {
-            let ids = scope
-                .collect_ids(query, limit, options)
+            let array = RefCell::new(JsonRows::default());
+            scope
+                .visit_buffered_ids(
+                    query,
+                    limit,
+                    options,
+                    |id| {
+                        let mut array = array.borrow_mut();
+                        if list.links.is_some() {
+                            array.push(&display(id), serde_json::ser::CompactFormatter)?;
+                        } else {
+                            array.push(&id, serde_json::ser::CompactFormatter)?;
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    },
+                    || *array.borrow_mut() = JsonRows::default(),
+                )
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-            if list.links.is_some() {
-                let mut array = JsonRows::default();
-                for id in ids {
-                    array.push(&display(id), serde_json::ser::CompactFormatter)?;
-                }
-                return Ok(finish_output(array.finish(stdout.lock()))?);
-            }
-            return Ok(finish_output(write_json_line(stdout.lock(), &ids))?);
+            return Ok(finish_output(array.into_inner().finish(stdout.lock()))?);
         }
         return scope
             .visit_ids(query, limit, options, |id| {
