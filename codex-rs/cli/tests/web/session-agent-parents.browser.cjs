@@ -28,6 +28,8 @@ async function check(browser, width, touch) {
     await fixture([], ({ id: seq, method, params, peer }) => {
       const send = result => peer.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize") { socket = peer; send({ webCatalogOccurrenceSearch: true, userAgent: "codex/0.177.4" }); }
+      else if (method === "web/preferences/get" && touch)
+        send({ palette: "github", colorScheme: "system", fontFamilies: { list: "verdana", title: "georgia" } });
       else if (method === "thread/list") {
         const kinds = params.sourceKinds || [];
         const included = params.includedThreadIds;
@@ -56,6 +58,9 @@ async function check(browser, width, touch) {
     const result = thread => finder.locator('.navigator-option[data-color-session="' + thread.id + '"]');
     const parent = thread => result(thread).locator(".option-agent-parent");
     await expect(parent(left)).toHaveText("Parent · " + first.name);
+    const titleFont = touch ? /Georgia/ : /Palatino/;
+    await expect(result(left).locator(".finder-session-title")).toHaveCSS("font-family", titleFont);
+    await expect(parent(left).locator(".option-parent-title")).toHaveCSS("font-family", titleFont);
     await expect(parent(legacy)).toHaveText("Parent · " + older.name);
     await expect(parent(first)).toHaveCount(0);
     await expect(parent(fork)).toHaveCount(0);

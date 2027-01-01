@@ -680,6 +680,8 @@ async function copyDirectory(browser, mobile) {
     await open(b);
     const caption = menu(p).locator(".menu-session-title");
     assert.equal(await caption.innerText(), title);
+    const rowFont = await row(p, b).locator(".row-title").evaluate(el => getComputedStyle(el).fontFamily);
+    assert.equal(await caption.evaluate(el => getComputedStyle(el).fontFamily), rowFont);
     assert.equal(
       await menu(p).getAttribute("aria-label"),
       `Actions for ${title}`,

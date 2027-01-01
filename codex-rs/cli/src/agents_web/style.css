@@ -92,12 +92,9 @@
 #recent-side-chats button > bdi, #child-agent-list a {
   font-family: var(--title-font-family, var(--session-font-family, inherit));
 }
-.agent-parent-context > bdi, .linked-result-labels > .finder-session-title,
+.agent-parent-context > bdi, .finder-session-title, .option-parent-title, .menu-session-title,
 #catalog-preview-title, #archive-preview-name, .catalog-side-chat > bdi, .inbox-session {
   font-family: var(--catalog-title-font);
-}
-.finder-session-title, .menu-session-title {
-  font-family: var(--title-font-family, inherit);
 }
 @media (max-width: 760px) {
   :root {
