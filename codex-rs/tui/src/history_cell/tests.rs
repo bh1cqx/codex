@@ -197,6 +197,26 @@ fn resource_link_block(
 }
 
 #[test]
+fn plain_history_raw_lines_preserve_text_across_styled_span_boundaries() {
+    let cell = PlainHistoryCell::new(vec![
+        Line::default(),
+        Line::from(Span::styled("one\r\ntwo", Style::default().bold())),
+        Line::from(vec![
+            Span::raw("three\r"),
+            Span::styled("\nfour\n\nfive", Style::default().italic()),
+        ]),
+    ]);
+    assert_eq!(
+        cell.raw_lines(),
+        vec![
+            Line::default(),
+            Line::raw("one\r\ntwo"),
+            Line::raw("three\r\nfour\n\nfive")
+        ]
+    );
+}
+
+#[test]
 fn raw_lines_from_source_preserves_explicit_blank_lines() {
     let lines = raw_lines_from_source("alpha\n\nbeta\n");
 

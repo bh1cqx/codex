@@ -164,18 +164,16 @@ pub(crate) enum HistoryRenderMode {
 }
 
 pub(crate) fn raw_lines_from_source(source: &str) -> Vec<Line<'static>> {
-    if source.is_empty() {
-        return Vec::new();
-    }
+    source
+        .split_terminator('\n')
+        .map(owned_plain_line)
+        .collect()
+}
 
-    let mut parts = source.split('\n').collect::<Vec<_>>();
-    if source.ends_with('\n') {
-        parts.pop();
-    }
-
-    parts
-        .into_iter()
-        .map(|line| Line::from(line.to_string()))
+// Match Line::raw's newline handling while copying directly from borrowed input.
+fn owned_plain_line(text: &str) -> Line<'static> {
+    text.lines()
+        .map(|line| Span::raw(line.to_owned()))
         .collect()
 }
 

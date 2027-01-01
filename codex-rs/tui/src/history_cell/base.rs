@@ -31,7 +31,18 @@ impl HistoryCell for PlainHistoryCell {
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
-        plain_lines(self.lines.clone())
+        self.lines
+            .iter()
+            .map(|line| match line.spans.as_slice() {
+                [span] => owned_plain_line(&span.content),
+                spans => Line::from(
+                    spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>(),
+                ),
+            })
+            .collect()
     }
 }
 
