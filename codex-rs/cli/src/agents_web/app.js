@@ -20636,13 +20636,15 @@ async function openPreferences(initial, pending) {
   if (saved) node.addEventListener("close", () => {
     if (pendingPreferences === saved) pendingPreferences = null;
   }, { once: true });
-  const current = () => node.open && progress.isConnected && visit === preferenceVisit() && account === client.state.catalogAccount;
+  const current = () => {
+    if (!node.open || !progress.isConnected) return false;
+    if (visit === preferenceVisit() && account === client.state.catalogAccount) return true;
+    node.close();
+    return false;
+  };
   try {
     const { showPreferences } = await ccxBoot.loadPreferencesEditor();
-    if (!current()) {
-      if (node.open && progress.isConnected) node.close();
-      return;
-    }
+    if (!current()) return;
     const editor = showPreferences(saved, {
       client, duoLayout, headerFields, el, button, dialog, reconcile, sameRowVersion,
       readDraftIdentity, preferenceVisit, preview: previewPreferences, reloadForUpdate,
@@ -20658,8 +20660,7 @@ async function openPreferences(initial, pending) {
     refreshDialog = editor.sync;
     if (pendingPreferences === saved) pendingPreferences = null;
   } catch {
-    if (!node.open || !progress.isConnected) return;
-    if (!current()) return node.close();
+    if (!current()) return;
     progress.textContent = "Could not load preferences.";
     $("dialog-actions").prepend(button("Retry", "secondary", () => {
       if (current()) void openPreferences(saved);

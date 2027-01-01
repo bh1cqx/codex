@@ -713,6 +713,9 @@ export function showPreferences(initial, {
   );
   sync();
   dialog("Preferences", body, [reload, retry, cancel, save]);
+  if (!node.contains(document.activeElement)) {
+    (body.querySelector("select:enabled") ?? cancel).focus({ preventScroll: true });
+  }
   client.syncHostResourcePolling();
   return editor;
 }

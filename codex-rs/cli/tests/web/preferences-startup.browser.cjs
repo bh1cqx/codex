@@ -50,6 +50,7 @@ async function check(browser, mode) {
     }
     await expect(title).toBeVisible();
     await expect(title).toHaveValue("georgia");
+    assert(await editor.evaluate(node => node.contains(document.activeElement)));
     assert.equal(reads, mode === "retry" ? 3 : 1);
     await editor.getByRole("button", { name: "Cancel" }).click();
     await expect(editor).toBeHidden();
