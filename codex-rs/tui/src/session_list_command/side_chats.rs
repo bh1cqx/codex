@@ -72,6 +72,45 @@ pub async fn list_saved_side_chats_by_activity<'a>(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
+    let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
+    let rows = side_chat_rows(
+        &mut server,
+        parent,
+        linked_side,
+        activity,
+        limit,
+        true,
+        SavedSessionRow::from,
+    )
+    .await?;
+    Ok((parent, rows))
+}
+
+/// Count verified active-catalog side chats without requesting display labels.
+pub async fn count_saved_side_chats<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<usize> {
+    let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
+    Ok(side_chat_rows(
+        &mut server,
+        parent,
+        linked_side,
+        activity,
+        limit,
+        false,
+        |_| (),
+    )
+    .await?
+    .len())
+}
+
+async fn side_chat_server<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    options: SessionArchiveCommandOptions,
+) -> Result<(AppServerSession, ThreadId, Option<ThreadId>)> {
     let home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut server =
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
@@ -83,17 +122,18 @@ pub async fn list_saved_side_chats_by_activity<'a>(
         ),
         SavedSessionTarget::Linked { main, side } => (main, side),
     };
-    let rows = side_chat_rows(&mut server, parent, linked_side, activity, limit).await?;
-    Ok((parent, rows))
+    Ok((server, parent, linked_side))
 }
 
-async fn side_chat_rows(
+async fn side_chat_rows<T>(
     server: &mut AppServerSession,
     parent: ThreadId,
     linked_side: Option<ThreadId>,
     activity: Option<SavedSessionActivity>,
     limit: Option<usize>,
-) -> Result<Vec<SavedSessionRow>> {
+    labels: bool,
+    project: impl Fn(Thread) -> T + Copy,
+) -> Result<Vec<T>> {
     check_active_link_target(server, parent, linked_side).await?;
     if let Some(side) = linked_side {
         let thread = server.read_target_metadata(side).await?;
@@ -119,21 +159,22 @@ async fn side_chat_rows(
         }
     }
     let parent = parent.to_string();
-    let table = crate::session_export_command::same_history_build(server);
+    let table = labels && crate::session_export_command::same_history_build(server);
     server
         .collect_attached_threads(query, table, limit, async |server, children, remaining| {
-            verified_side_chat_rows(server, children, &parent, activity, remaining).await
+            verified_side_chat_rows(server, children, &parent, activity, remaining, project).await
         })
         .await
 }
 
-async fn verified_side_chat_rows(
+async fn verified_side_chat_rows<T>(
     server: &AppServerSession,
     children: Vec<Thread>,
     parent: &str,
     activity: Option<SavedSessionActivity>,
     remaining: usize,
-) -> Result<Vec<SavedSessionRow>> {
+    project: impl Fn(Thread) -> T + Copy,
+) -> Result<Vec<T>> {
     let matches_status =
         |thread: &Thread| activity.is_none_or(|filter| filter.matches(&thread.status));
     futures::stream::iter(children.into_iter().filter(|row| {
@@ -157,7 +198,7 @@ async fn verified_side_chat_rows(
                 return Ok(None);
             }
             child.preview.clear();
-            Ok::<_, color_eyre::Report>(Some(SavedSessionRow::from(child)))
+            Ok::<_, color_eyre::Report>(Some(project(child)))
         }
     })
     .buffered(4.min(remaining))
@@ -259,6 +300,8 @@ mod tests {
                 None,
                 Some(SavedSessionActivity::Working),
                 limit,
+                true,
+                SavedSessionRow::from,
             )
             .await?;
             if limit.is_none() {
@@ -364,6 +407,8 @@ mod tests {
                 None,
                 Some(SavedSessionActivity::Working),
                 Some(1),
+                true,
+                SavedSessionRow::from,
             )
             .await
             .unwrap_err();

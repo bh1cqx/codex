@@ -113,6 +113,7 @@ pub use session_list_command::SavedSessionScope;
 pub use session_list_command::SavedSessionSort;
 pub use session_list_command::SavedSessionSource;
 pub use session_list_command::SessionUpdateRange;
+pub use session_list_command::count_saved_side_chats;
 pub use session_list_command::list_filtered_saved_side_chats;
 pub use session_list_command::list_limited_saved_side_chats;
 pub use session_list_command::list_saved_side_chats;

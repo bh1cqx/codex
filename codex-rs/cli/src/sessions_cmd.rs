@@ -112,6 +112,10 @@ pub(crate) struct SideChatListOptions {
     #[arg(long, conflicts_with_all = ["links", "json"])]
     show_status: bool,
 
+    /// Print the number of matching side chats as a single integer.
+    #[arg(long, conflicts_with_all = ["links", "show_status"])]
+    count: bool,
+
     /// Show at most N matching side chats, most recently updated first.
     #[arg(long, value_name = "N")]
     limit: Option<NonZeroUsize>,
@@ -120,9 +124,17 @@ pub(crate) struct SideChatListOptions {
     #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address)]
     links: Option<Url>,
 
-    /// Print the results as a JSON array.
-    #[arg(long)]
+    /// Print the results as a JSON array. With --count, print the integer.
+    #[arg(long, conflicts_with = "jsonl")]
     json: bool,
+
+    /// Write the count as a single JSON line.
+    #[arg(long, requires = "count")]
+    jsonl: bool,
+
+    /// Count all matches (the default with --count).
+    #[arg(long, requires = "count", conflicts_with = "limit")]
+    all: bool,
 }
 
 pub(crate) async fn side_chats(
@@ -131,6 +143,20 @@ pub(crate) async fn side_chats(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let (parent, _) = target.resolve()?;
+    if list.count {
+        let count = codex_tui::count_saved_side_chats(
+            parent,
+            list.activity.filter(),
+            list.limit.map(NonZeroUsize::get),
+            options,
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        return Ok(finish_output(write_json_line(
+            std::io::stdout().lock(),
+            &count,
+        ))?);
+    }
     let (parent, rows) = codex_tui::list_saved_side_chats_by_activity(
         parent,
         list.activity.filter(),
@@ -818,6 +844,26 @@ mod tests {
             panic!("expected side chats")
         };
         assert!(parse(&["--working", "--idle"]).is_err());
+        let Some(Subcommand::SideChats(count)) = parse(&[
+            "--from-link",
+            link,
+            "--count",
+            "--idle",
+            "--limit",
+            "2",
+            "--json",
+        ])
+        .unwrap()
+        .subcommand
+        else {
+            panic!("expected side-chat count")
+        };
+        assert!(count.list.count);
+        assert!(parse(&["--count", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["--count", "--limit", "2", "--all"]).is_err());
+        assert_eq!(count.list.limit.map(NonZeroUsize::get), Some(2));
+        assert!(parse(&["--count", "--show-status"]).is_err());
+        assert!(parse(&["--count", "--links", "https://ccx.example"]).is_err());
         let Some(Subcommand::SideChats(idle)) =
             parse(&["--idle", "--limit", "1"]).unwrap().subcommand
         else {
