@@ -139,15 +139,22 @@ pub(crate) async fn side_chats(
         };
         let stdout = std::io::stdout();
         let mut array = JsonRows::default();
+        let mut links = list
+            .links
+            .as_ref()
+            .map(session_link::SessionLinkWriter::new);
         codex_tui::visit_saved_side_chat_targets(
             parent,
             list.activity.filter(),
             limit,
             options,
             |parent, child| {
-                let value = side_chat_value(list.links.as_ref(), parent, child)?;
+                let value = match &mut links {
+                    Some(links) => links.side_link(parent, child)?,
+                    None => &child.to_string(),
+                };
                 if list.output.json {
-                    array.push(&value, serde_json::ser::CompactFormatter)?;
+                    array.push(value, serde_json::ser::CompactFormatter)?;
                     Ok(ControlFlow::Continue(()))
                 } else {
                     stream_result(if list.output.jsonl {
@@ -190,23 +197,6 @@ pub(crate) async fn side_chats(
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
     Ok(output.finish("No matching sessions.")?)
-}
-
-fn side_chat_value(
-    page: Option<&Url>,
-    parent: ThreadId,
-    child: ThreadId,
-) -> std::io::Result<String> {
-    if let Some(page) = page {
-        if parent == child {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Invalid side-chat ID.",
-            ));
-        }
-        return Ok(session_link::session_url(page, parent, Some(child)).into());
-    }
-    Ok(child.to_string())
 }
 
 #[derive(Debug, Args)]
@@ -915,15 +905,14 @@ mod tests {
         let first = ThreadId::new();
         let second = ThreadId::new();
         let page = session_link::page_address("https://ccx.example/desk/?view=file#token=sample")?;
-        let links =
-            [first, second].map(|child| side_chat_value(Some(&page), parent, child).unwrap());
-        assert_eq!(
-            links,
-            [first, second]
-                .map(|child| format!("https://ccx.example/desk/?thread={parent}&side={child}"))
-        );
-        assert!(side_chat_value(Some(&page), parent, parent).is_err());
-        assert_eq!(side_chat_value(None, parent, first)?, first.to_string());
+        let mut links = session_link::SessionLinkWriter::new(&page);
+        for child in [first, second] {
+            assert_eq!(
+                links.side_link(parent, child)?,
+                format!("https://ccx.example/desk/?thread={parent}&side={child}")
+            );
+        }
+        assert!(links.side_link(parent, parent).is_err());
         Ok(())
     }
 

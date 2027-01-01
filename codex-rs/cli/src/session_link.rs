@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use crate::sessions_cmd::current_session_id;
@@ -125,7 +126,7 @@ pub(super) fn page_address(text: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
-/// Reuse the fixed page portion while exporting root session URLs.
+/// Reuse the fixed page portion while exporting session URLs.
 pub(super) struct SessionLinkWriter {
     url: String,
     prefix_len: usize,
@@ -148,6 +149,18 @@ impl SessionLinkWriter {
                 .encode_lower(&mut uuid::Uuid::encode_buffer()),
         );
         &self.url
+    }
+
+    pub(super) fn side_link(&mut self, parent: ThreadId, child: ThreadId) -> std::io::Result<&str> {
+        if parent == child {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid side-chat ID.",
+            ));
+        }
+        self.url.truncate(self.prefix_len);
+        write!(self.url, "{parent}&side={child}").expect("writing UUIDs to a String");
+        Ok(&self.url)
     }
 }
 
