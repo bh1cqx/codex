@@ -216,8 +216,12 @@ pub async fn visit_saved_side_chat_targets<'a>(
         let mut seen = std::collections::HashSet::new();
         let mut cursors = std::collections::HashSet::new();
         let mut skipped = 0;
+        // Deliver the first IDs promptly before batching later catalog pages.
+        let mut page_limit = 100;
         while seen.len() < maximum {
-            let size = (maximum - seen.len()).saturating_add(skipped).min(100);
+            let size = (maximum - seen.len())
+                .saturating_add(skipped)
+                .min(page_limit);
             native.limit = Some(size as u32);
             let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatIds {
                 request_id: server.next_request_id(),
@@ -266,6 +270,7 @@ pub async fn visit_saved_side_chat_targets<'a>(
                 return Ok(());
             };
             native.cursor = Some(cursor);
+            page_limit = ThreadSavedIdsResponse::MAX_LIST_LIMIT as usize;
         }
     }
     let parent_text = parent.to_string();
