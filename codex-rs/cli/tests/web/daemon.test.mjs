@@ -9852,7 +9852,7 @@ for (const version of ["0.170.0", "0.174.0"]) {
   });
 }
 
-test("active saved side chats bring their verified off-page parents into the catalog", async t => {
+test("loaded side chats bring their verified off-page parents into the catalog", async t => {
   const build = "a".repeat(40);
   const recent = projectRow(40), owner = projectRow(1), foreign = projectRow(2),
     archived = projectRow(3, 1, { archived: true }), temporary = projectRow(4, 1, { ephemeral: true });
@@ -9861,7 +9861,7 @@ test("active saved side chats bring their verified off-page parents into the cat
       ephemeral: false, status: { type: "active" } }));
   delete sides[0].threadSource;
   const unlisted = projectRow(5);
-  for (const extra of [{ ephemeral: true }, { archived: true }, { status: { type: "idle" } },
+  for (const extra of [{ ephemeral: true }, { archived: true }, { status: { type: "notLoaded" } },
     { threadSource: "subagent" }]) {
     sides.push({ ...sides[0], ...extra, id: projectRow(20 + sides.length).id, attachedToThreadId: unlisted.id });
   }
@@ -9896,9 +9896,9 @@ test("active saved side chats bring their verified off-page parents into the cat
     } else if (method === "web/sideConversation/recent") {
       sideBatches.push(params.threadIds);
       const chats = [sides[0], later].filter(child => !switched && sides.includes(child) &&
-        params.threadIds?.includes(child.attachedToThreadId) && child.status.type === "active").map(child =>
+        params.threadIds?.includes(child.attachedToThreadId) && ["active","idle"].includes(child.status.type)).map(child =>
         ({ id: child.id, parentId: child.attachedToThreadId, name: "Saved side", storage: "attached",
-          active: true, preview: "", updatedAt: Math.floor(Date.now() / 1000) }));
+          active: child.status.type === "active", idle: child.status.type === "idle", preview: "", updatedAt: Math.floor(Date.now() / 1000) }));
       p.respond(q, { chats });
     } else if (method === "web/catalog/loadedMembership") p.respond(q, { excludedThreadIds: params.threadIds });
     else return;
@@ -9919,6 +9919,10 @@ test("active saved side chats bring their verified off-page parents into the cat
   await until(() => client.state.recentSideChats.get(recent.id)?.[0]?.id === later.id);
   assert.deepEqual(sideBatches[3], [recent.id]);
   sides[0].status = { type: "idle" };
+  await client.refresh(true);
+  await until(() => client.state.recentSideChats.get(owner.id)?.[0]?.idle);
+  assert(client.state.threads.some(row => row.id === owner.id));
+  sides[0].status = { type: "notLoaded" };
   await client.refresh(true);
   assert(!client.state.threads.some(row => row.id === owner.id));
   assert(!client.state.recentSideChats.has(owner.id));
@@ -15842,7 +15846,7 @@ test("refreshing active side chats keeps previews and live edits without rescann
   assert.equal(before.at(-1).preview, chats.at(-1).preview);
 });
 
-test("renaming a recent side chat retains sibling index entries and removes displaced idle chats", async t => {
+test("renaming a recent side chat retains sibling index entries until an idle chat unloads", async t => {
   const calls = [], fallback = sideResponses();
   const { client, peer } = await fixture(t, (p, q) => {
     if (q.method !== "web/sideConversation/recent") return fallback(p, q);
@@ -15875,6 +15879,11 @@ test("renaming a recent side chat retains sibling index entries and removes disp
 
   // Five active siblings fill all three recent slots when this chat stops.
   peer.notify("thread/status/changed", { threadId: target, status: { type: "idle" } });
+  const ready = () => Array.from(boot.catalogSides(recent(), "idle"), chat => chat.id);
+  assert.deepEqual(ready(), [target]);
+  assert.deepEqual(Array.from(boot.catalogSides(recent()), chat => chat.id), chats.slice(1).map(chat => chat.id));
+  peer.notify("thread/status/changed", { threadId: target, status: { type: "notLoaded" } });
+  assert.deepEqual(ready(), []);
   const remaining = recent();
   assert.deepEqual(remaining.map(chat => chat.id), chats.slice(1).map(chat => chat.id));
   peer.notify("thread/name/updated", { threadId: target, threadName: "No longer listed" });
@@ -16127,7 +16136,8 @@ test("all running side chats remain reachable until the last three recent links 
   assert.deepEqual(recent().map(chat => chat.id), chats.slice(1).map(chat => chat.id));
   for (const chat of chats.slice(1))
     peer.notify("thread/status/changed", { threadId: chat.id, status: { type: "idle" } });
-  assert.equal(recent().length, 3);
+  assert.equal(boot.catalogSides(recent()).length, 3);
+  assert.equal(boot.catalogSides(recent(), "idle").length, 5);
   assert(recent().every(chat => !chat.active));
 });
 

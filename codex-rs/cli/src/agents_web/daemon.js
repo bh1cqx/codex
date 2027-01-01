@@ -1991,7 +1991,7 @@ export function createAgentClient({
   const verifiedSideUntil = new WeakMap();
   const recentSideById = new Map();
   let openingSidePages = [];
-  let workingSideParents = new Set();
+  let loadedSideParents = new Set();
   let recentSideRequest, recentSidesUnsupported = false;
   const recentActiveHints = new Set();
   let recentHintsUnsupported = false;
@@ -6088,7 +6088,7 @@ export function createAgentClient({
           if (!stored.has(id)) add(indexedRows.get(id), next);
         }
         for (const id of storedChildren.get(row.id) || []) add(stored.get(id), next);
-        const parent = spawnedSessionParent(row) || sideParents.get(row.id);
+        const parent = spawnedSessionParent(row) || sideParents.get(row.id)?.attachedToThreadId;
         if (!parent || candidates.has(parent) || attempted.has(parent)) continue;
         const known = stored.get(parent) ?? indexedRows?.get(parent);
         if (known) add(known, next);
@@ -6128,10 +6128,10 @@ export function createAgentClient({
     for (const row of page.data) {
       const parent = row.attachedToThreadId;
       if (!parent) members.add(row.id);
-      else if (withSides && row.status?.type === "active" && row.ephemeral === false &&
+      else if (withSides && (row.status?.type === "active" || row.status?.type === "idle") && row.ephemeral === false &&
           row.archived !== true && (row.threadSource == null || row.threadSource === "tui_side_chat") &&
           parent !== row.id && parent === exactSessionId(parent)) {
-        sideParents.set(row.id, parent);
+        sideParents.set(row.id, row);
       }
     }
     if (!page.readStates) return [];
@@ -7996,9 +7996,11 @@ export function createAgentClient({
         onCatalogRefresh?.();
         changed();
         loadPreviews();
-        workingSideParents = new Set(sideParents.values());
-        for (const [child, parent] of sideParents) {
-          if (!recentSideById.get(child)?.active && !recentSideRequest?.ids.has(parent))
+        loadedSideParents = new Set();
+        for (const [child, row] of sideParents) {
+          const parent = row.attachedToThreadId, known = recentSideById.get(child);
+          loadedSideParents.add(parent);
+          if (!(row.status.type === "active" ? known?.active : known?.idle) && !recentSideRequest?.ids.has(parent))
             recentSideChecks.delete(parent);
         }
         refreshRecentSides();
@@ -8534,10 +8536,7 @@ export function createAgentClient({
   }
 
   function updateRecentSides(map, parent, chats, changedId) {
-    const cutoff = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
-    const next = chats.filter(chat => chat.active || chat.updatedAt >= cutoff)
-      .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
-      .filter((chat, index) => chat.active || index < 3);
+    const next = ccxBoot.rankedSides(chats);
     const previous = map.get(parent) ?? [];
     if (previous.length === next.length && previous.every((chat, i) =>
       ["id", "name", "preview", "active", "idle", "updatedAt", "storage"].every(field => chat[field] === next[i][field]))) return map;
@@ -8569,7 +8568,7 @@ export function createAgentClient({
     recentActiveHints.clear();
     openingSidePages = [];
     recentSideChecks.clear();
-    workingSideParents.clear();
+    loadedSideParents.clear();
     recentSideById.clear();
     state.recentSideChats = new Map();
   }
@@ -8606,7 +8605,7 @@ export function createAgentClient({
     const now = Date.now();
     // A page returns all its labels together. Keep unrelated owners off the first visible lookup.
     const ids = [];
-    const groups = opening ? [opening.params.threadIds] : hintPage ? [owners] : [[state.mainId], workingSideParents, visiblePreviewIds ?? [], owners];
+    const groups = opening ? [opening.params.threadIds] : hintPage ? [owners] : [[state.mainId], loadedSideParents, visiblePreviewIds ?? [], owners];
     for (const group of groups) {
       for (const id of group) {
         if (owners.has(id) && (opening || hintPage || (recentSideChecks.get(id) ?? 0) <= now)) ids.push(id);
@@ -8662,7 +8661,7 @@ export function createAgentClient({
         }
         const rows = new Map();
         const seen = new Set();
-        for (const chat of result.chats) {
+        for (const chat of ccxBoot.sidePageChats(result)) {
           if (!chat || !batch.ids.has(chat.parentId) || recentSideChecks.get(chat.parentId) !== next ||
               !chat.id || chat.id !== exactSessionId(chat.id) || chat.id === chat.parentId || seen.has(chat.id) || batch.removed.has(chat.id) ||
               (chat.parentId === state.mainId && archivedSides.has(chat.id)) ||

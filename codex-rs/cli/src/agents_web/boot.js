@@ -248,7 +248,7 @@ const ccxBoot = (() => {
           const chat = chats[index], active = params.status.type === "active", idle = params.status.type === "idle";
           if (chat.active !== active || (chat.idle === true) !== idle) {
             const updatedAt = active !== chat.active ? Math.max(chat.updatedAt, Math.floor(Date.now() / 1000)) : chat.updatedAt;
-            earlySides.set(parent, rankedOpeningSides(chats.with(index, { ...chat, active, idle, updatedAt })));
+            earlySides.set(parent, rankedSides(chats.with(index, { ...chat, active, idle, updatedAt })));
           }
           break;
         }
@@ -571,12 +571,12 @@ const ccxBoot = (() => {
       if (msg.error?.code === -32601) earlySideLinks = false;
       return;
     }
-    const seen = new Set(), cutoff = Math.floor(Date.now() / 1000) - 86400;
-    for (const chat of msg.result.chats) {
+    const seen = new Set();
+    for (const chat of sidePageChats(msg.result)) {
       if (!chat || !owners.has(chat.parentId) || typeof chat.id !== "string" || !sessionIdPattern.test(chat.id) ||
           chat.id !== chat.id.toLowerCase() || chat.id === chat.parentId || seen.has(chat.id) || chat.storage !== "attached" ||
           typeof chat.active !== "boolean" || !Number.isSafeInteger(chat.updatedAt) || Math.abs(chat.updatedAt) > 8640000000000 ||
-          (!chat.active && chat.updatedAt < cutoff) || (chat.name != null && typeof chat.name !== "string") ||
+          (chat.name != null && typeof chat.name !== "string") ||
           typeof chat.preview !== "string") continue;
       seen.add(chat.id);
       const latest = openingStatuses?.get(chat.id);
@@ -585,13 +585,39 @@ const ccxBoot = (() => {
     }
     for (const id of owners) {
       const chats = earlySides.get(id);
-      if (chats) earlySides.set(id, rankedOpeningSides(chats));
+      if (chats) earlySides.set(id, rankedSides(chats));
     }
     refreshCatalog?.();
   }
-  function rankedOpeningSides(chats) {
-    chats.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-    return chats.filter((chat, i) => chat.active || i < 3);
+  function rankedSides(chats) {
+    const cutoff = Math.floor(Date.now() / 1000) - 86400;
+    return chats.filter(chat => chat.active || chat.idle === true || chat.updatedAt >= cutoff)
+      .sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))
+      .filter((chat, i) => chat.active || chat.idle === true || i < 3);
+  }
+  const sideGroups = new WeakMap();
+  function catalogSides(chats, filter) {
+    if (!chats?.length) return;
+    const cutoff = Math.floor(Date.now() / 1000) - 86400;
+    let group = sideGroups.get(chats);
+    if (!group || group.expires < cutoff) {
+      const recent = [], working = [], idle = [];
+      let expires = Infinity;
+      for (const chat of chats) {
+        if (chat.active) working.push(chat);
+        else if (chat.idle === true) idle.push(chat);
+        if (chat.active || (recent.length < 3 && chat.updatedAt >= cutoff)) {
+          recent.push(chat);
+          if (!chat.active) expires = Math.min(expires, chat.updatedAt);
+        }
+      }
+      group = { recent, working, idle, expires };
+      sideGroups.set(chats, group);
+    }
+    return filter === "working" ? group.working : filter === "idle" ? group.idle : group.recent;
+  }
+  function sidePageChats(result) {
+    return Array.isArray(result.idleChats) ? result.chats.concat(result.idleChats.filter(chat => chat?.idle === true && chat.active === false)) : result.chats;
   }
   function clearOpeningSides() {
     earlySideLinks = false;
@@ -613,7 +639,7 @@ const ccxBoot = (() => {
     queueCatalogRefresh();
   }
   function openSideLink(parent, child, newTab = false) {
-    if (!earlySides.get(parent)?.some(chat => chat.id === child && (openingFilter !== "working" || chat.active)) || document.hidden ||
+    if (!catalogSides(earlySides.get(parent), openingFilter)?.some(chat => chat.id === child) || document.hidden ||
         !sameVisit() || (pending ?? catalogPeer)?.readyState !== WebSocket.OPEN) return;
     if (newTab) return openCatalogTab(parent, child);
     if (catalogPeer) return openCatalogRow?.(parent, true, undefined, child);
@@ -898,11 +924,11 @@ const ccxBoot = (() => {
           counts.all++;
           if (Object.hasOwn(counts, bucket)) counts[bucket]++;
           const siblings = earlySides.get(row.id);
-          const active = siblings?.filter(chat => chat.active);
-          counts.working += active?.length ?? 0;
-          const sideContext = openingFilter === "working" && bucket !== "working" && active?.length;
+          counts.working += catalogSides(siblings, "working")?.length ?? 0;
+          counts.idle += catalogSides(siblings, "idle")?.length ?? 0;
+          let chats = catalogSides(siblings, openingFilter);
+          const sideContext = (openingFilter === "working" || openingFilter === "idle") && bucket !== openingFilter && chats?.length;
           if (openingFilter !== "all" && openingFilter !== bucket && !sideContext) continue;
-          let chats = openingFilter === "working" ? active : siblings;
           let rootMatch = !sideContext;
           if (match) {
             const preview = typeof row.preview === "string" ? promptPreviewLabel(row.preview) : "";
@@ -1301,7 +1327,7 @@ const ccxBoot = (() => {
     get openingCatalogRows() { return openingCatalogRows; },
     get hasOpeningSides() { return earlySides.size > 0; },
     get openingQuery() { return openingQuery; },
-    sideTitle, sideLabels, recentSideTitle, paintSideBadge,
+    sideTitle, sideLabels, recentSideTitle, paintSideBadge, rankedSides, catalogSides, sidePageChats,
     get openingFilter() { return openingFilter; },
     onOpeningFilter(change) {
       adoptedFilter = change;

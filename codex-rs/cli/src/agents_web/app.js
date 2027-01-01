@@ -2148,7 +2148,7 @@ function sideFilterText() {
 }
 let sideChoiceLost = false;
 let diffRouteWaiting = false;
-const { sideTitle, sideLabels, recentSideTitle, paintSideBadge } = ccxBoot;
+const { sideTitle, sideLabels, recentSideTitle, paintSideBadge, catalogSides } = ccxBoot;
 function updateRecentSideTitle(button, chat, siblings, match = null) {
   const { title, identity } = sideLabels(siblings).get(chat.id);
   const label = recentSideTitle(chat, siblings);
@@ -2360,7 +2360,7 @@ function sideBadge(label = "Active", status = "working") {
   return badge;
 }
 function renderRecentSideChats(parent) {
-  const chats = state.recentSideChats.get(parent), account = state.catalogAccount;
+  const chats = catalogSides(state.recentSideChats.get(parent)), account = state.catalogAccount;
   const busy = state.creatingSide || client.historyAvailability(state.selectedId) !== "online";
   const version = [parent, account, chats, state.selectedId, busy];
   if (sameRowVersion(recentSideHeader, version)) return;
@@ -6203,7 +6203,7 @@ catalogLookup.onclick = async () => {
   if (link?.links)
     return showLinkedSessions(query, (thread, link) => {
       if (!matchesCatalogScope(thread)) return false;
-      if (filter === "working" && link.side) return Boolean(catalogSideWorking(thread.id, link.side));
+      if ((filter === "working" || filter === "idle") && link.side) return Boolean(catalogSideMatches(thread.id, link.side));
       const [key] = catalogStatus(thread);
       return matchesStatusFilter(
         statusGroup(key),
@@ -7078,9 +7078,9 @@ function catalogTerminalState(thread) {
   const terminal = workspaceTerminal.sessionTerminalState(thread.id);
   if (terminal && (state.connection !== "connected" || client.hasCatalogMembership(thread.id))) return terminal;
 }
-function catalogSideWorking(parent, id) {
+function catalogSideMatches(parent, id) {
   return state.connection === "connected" && client.hasCatalogMembership(parent) &&
-    state.recentSideChats.get(parent)?.some(chat => chat.id === id && chat.active);
+    catalogSides(state.recentSideChats.get(parent), filter)?.some(chat => chat.id === id);
 }
 function updateCatalogSideChats(entry, parent, title, siblings, chats, match, hasMatches = false) {
   let list = entry.catalogSideChats;
@@ -7097,7 +7097,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, chats, match, ha
   const listName = "Recent side chats for " + title;
   if (list.ariaLabel !== listName) list.ariaLabel = listName;
   const selected = state.mainId === parent && state.selectedId !== parent ? state.selectedId : null;
-  const version = [siblings, match, selected, state.connection, filter === "working", hasMatches];
+  const version = [siblings, match, selected, state.connection, filter, hasMatches];
   if (sameRowVersion(list.sideVersion, version)) return false;
   list.sideVersion = version;
   return reconcile(list, chats.map(chat => ({
@@ -7111,7 +7111,7 @@ function updateCatalogSideChats(entry, parent, title, siblings, chats, match, ha
       const account = state.catalogAccount;
       const current = () => !accountResetting && !draftScope.pending && account === state.catalogAccount &&
         state.connection === "connected" && pick.isConnected && !pick.closest("[hidden], [inert], [data-swipe-stage]") &&
-        state.recentSideChats.get(parent)?.some(side => side.id === chat.id && (filter !== "working" || side.active)) && chat.id;
+        catalogSideMatches(parent, chat.id) && chat.id;
       bindSideChat(pick, parent, chat.id, current, () => {
         if (frame) renderCatalog();
         if (!current()) return;
@@ -7143,11 +7143,11 @@ function refreshCatalogSideLabels(before, after) {
     if (previous === chats) continue;
     // Adding, removing or moving a button can change the catalog's focus and scroll position.
     if (previous?.length !== chats.length || chats.some((chat, i) =>
-      chat.id !== previous[i].id || chat.active !== previous[i].active))
+      chat.id !== previous[i].id || chat.active !== previous[i].active || chat.idle !== previous[i].idle))
       return false;
     const entry = $(`session-entry-${parent}`);
     if (entry?.catalogSearch) {
-      const shown = filter === "working" ? chats.filter(chat => chat.active) : chats;
+      const shown = catalogSides(chats, filter);
       updateCatalogSideChats(entry, parent, entry.catalogSearch.title, chats, shown, null);
     }
   }
@@ -9637,10 +9637,9 @@ function renderCatalog(calendarChanged = false) {
     const showFailureBadge =
       lastTurnFailed && (key !== "error" || Boolean(match?.test(failedTurnLabel)));
     const group = statusGroup(key);
-    const sides = state.recentSideChats.get(thread.id);
-    const activeSides = sides?.[0]?.active && state.connection === "connected" && client.hasCatalogMembership(thread.id)
-      ? sides.filter(chat => chat.active) : null;
-    const workingChildren = activeSides?.length ?? 0;
+    const knownSides = state.recentSideChats.get(thread.id);
+    const sides = knownSides && state.connection === "connected" && client.hasCatalogMembership(thread.id) ? knownSides : null;
+    const workingChildren = catalogSides(sides, "working")?.length ?? 0;
     globalActivity.working += workingChildren;
     if (group in globalActivity) globalActivity[group]++;
     if (!matchesCatalogScope(thread)) continue;
@@ -9651,6 +9650,7 @@ function renderCatalog(calendarChanged = false) {
       : hasDraft(thread.id);
     if (group in counts) counts[group]++;
     counts.working += workingChildren;
+    counts.idle += catalogSides(sides, "idle")?.length ?? 0;
     if (unread) counts.unread++;
     if (draft) counts.drafts++;
     if (lastTurnFailed) counts.failed++;
@@ -9662,11 +9662,13 @@ function renderCatalog(calendarChanged = false) {
     }
     if (terminal) counts.terminals++;
     if (ringing) counts.ringing++;
-    const sideContext = filter === "working" && group !== "working" && workingChildren > 0 && (!exactId || link?.side);
+    const sideActivity = filter === "working" || filter === "idle";
+    const scopedSides = catalogSides(sides, filter);
+    const sideContext = sideActivity && group !== filter && scopedSides?.length && (!exactId || link?.side);
     if (!catalogShown || (!sideContext && !matchesStatusFilter(group, unread, draft, lastTurnFailed, terminal, ringing))) continue;
     if (link) {
       if (found && thread.id === link.main &&
-          (filter !== "working" || (link.side ? catalogSideWorking(thread.id, link.side) : !sideContext))) {
+          (!sideActivity || (link.side ? catalogSideMatches(thread.id, link.side) : !sideContext))) {
         queryMatchCount++;
         const { title, detail, requested } = linkedSessionLabels(
           thread,
@@ -9732,7 +9734,6 @@ function renderCatalog(calendarChanged = false) {
       : match ? searchableShells?.filter(item => match.test(item.name) || match.test(item.program)) : undefined;
     if (terminalNumber !== null && !matchingShells?.length) continue;
     const visibleShells = matchingShells?.length ? matchingShells : ringingShells;
-    const scopedSides = filter === "working" ? activeSides : sides;
     const matchingSides = match && !terminalScope && !exactId
       ? scopedSides?.filter(chat => match.test(recentSideTitle(chat, sides))) : null;
     const sessionMatches = !match || Boolean(question || matchingShells?.length || savedMatch) ||

@@ -31,9 +31,11 @@ pub(super) struct Lookup {
     pub(super) result: futures::future::BoxFuture<'static, anyhow::Result<Page>>,
 }
 
+#[derive(Default)]
 pub(super) struct Page {
     pub(super) owners: Vec<ThreadId>,
     pub(super) chats: Vec<Chat>,
+    pub(super) idle_chats: Vec<Chat>,
 }
 
 #[derive(Serialize)]
@@ -258,7 +260,7 @@ async fn keep_rows(
     rows: &[Value],
     owners: &[ThreadId],
     since: i64,
-    active_only: bool,
+    loaded_only: bool,
     seen: &mut HashSet<ThreadId>,
     kept: &mut HashMap<ThreadId, Vec<Saved>>,
 ) -> anyhow::Result<()> {
@@ -278,10 +280,11 @@ async fn keep_rows(
             continue;
         };
         let active = row["status"]["type"] == "active";
+        let idle = row["status"]["type"] == "idle";
         if child == parent
             || row["archived"] == true
             || row["ephemeral"] != false
-            || (!active && (active_only || updated_at < since))
+            || (!active && !idle && (loaded_only || updated_at < since))
         {
             continue;
         }
@@ -292,12 +295,13 @@ async fn keep_rows(
             preview: String::new(),
             updated_at,
             active,
-            idle: row["status"]["type"] == "idle",
+            idle,
             storage: "attached",
         };
         let siblings = kept.entry(parent).or_default();
         if seen.contains(&child)
             || (!active
+                && !idle
                 && siblings
                     .get(RECENT_SLOTS - 1)
                     .is_some_and(|last| !chat.rank(&last.chat).is_lt()))
@@ -309,14 +313,22 @@ async fn keep_rows(
             continue;
         };
         seen.insert(child);
-        if siblings.len() >= RECENT_SLOTS && siblings.last().is_some_and(|last| !last.chat.active) {
-            siblings.pop();
-        }
         chat.name = side::listed_name(row).map(str::to_owned);
         siblings.push(Saved { chat, boundary });
-        // Once the slots contain only active chats, every further active sibling belongs in the result.
-        if siblings.len() <= RECENT_SLOTS {
+        // Keep only the recent prefix ordered while collecting additional loaded chats.
+        let last = siblings.len() - 1;
+        if last < RECENT_SLOTS {
             siblings.sort_unstable_by(|a, b| a.chat.rank(&b.chat));
+        } else if siblings[last]
+            .chat
+            .rank(&siblings[RECENT_SLOTS - 1].chat)
+            .is_lt()
+        {
+            siblings.swap(last, RECENT_SLOTS - 1);
+            if !siblings[last].chat.active && !siblings[last].chat.idle {
+                siblings.pop();
+            }
+            siblings[..RECENT_SLOTS].sort_unstable_by(|a, b| a.chat.rank(&b.chat));
         }
     }
     Ok(())
@@ -410,8 +422,8 @@ async fn saved_recent(
             for ids in unseen.chunks(MAX_IDS) {
                 let params = json!({"attachedToThreadId":scope,"includedThreadIds":ids,"currentAccountOnly":true,"archived":false,
                               "modelProviders":[],"useStateDbOnly":true,"limit":ids.len()});
-                let active = peer.list_thread_metadata(params).await?;
-                let rows = active["data"]
+                let loaded_page = peer.list_thread_metadata(params).await?;
+                let rows = loaded_page["data"]
                     .as_array()
                     .context("Invalid loaded side chat page")?;
                 ensure!(
@@ -502,8 +514,7 @@ pub(super) async fn list(
     active: Option<ThreadId>,
     temporary: Option<Chat>,
 ) -> anyhow::Result<Page> {
-    let (mut peer, info) =
-        DaemonRpc::initialized(socket, "codex_agents_web_side", false).await?;
+    let (mut peer, info) = DaemonRpc::initialized(socket, "codex_agents_web_side", false).await?;
     ensure!(
         peer.account_lookup == catalog_membership::AccountLookup::Indexed
             && info["codexHome"]
@@ -513,10 +524,7 @@ pub(super) async fn list(
     );
     if let Some(child) = active {
         let Some(parent) = active_parent(&mut peer, child, &requested).await else {
-            return Ok(Page {
-                owners: vec![],
-                chats: vec![],
-            });
+            return Ok(Page::default());
         };
         requested = vec![parent];
     }
@@ -526,10 +534,7 @@ pub(super) async fn list(
     if let Some(child) = active
         && !kept.iter().any(|row| row.chat.id == child)
     {
-        return Ok(Page {
-            owners: vec![],
-            chats: vec![],
-        });
+        return Ok(Page::default());
     }
     let named = kept
         .iter()
@@ -550,29 +555,35 @@ pub(super) async fn list(
     }
     if let Some(chat) = temporary
         && requested.contains(&chat.parent_id)
-        && (chat.active || chat.updated_at >= since)
+        && (chat.active || chat.idle || chat.updated_at >= since)
     {
         chats.push(chat);
     }
     chats.sort_unstable_by(Chat::rank);
     let mut counts = HashMap::<ThreadId, usize>::new();
-    chats.retain(|chat| {
+    let mut page = Page {
+        owners: owners.into_keys().collect(),
+        ..Page::default()
+    };
+    for chat in chats {
         let count = counts.entry(chat.parent_id).or_default();
         *count += 1;
-        chat.active || *count <= RECENT_SLOTS
-    });
+        if chat.active || (chat.updated_at >= since && *count <= RECENT_SLOTS) {
+            page.chats.push(chat);
+        } else if chat.idle {
+            page.idle_chats.push(chat);
+        }
+    }
     let native_preview = peer.matching_build;
     side::fill_prompt_previews(
         &mut peer,
-        chats
+        page.chats
             .iter_mut()
+            .chain(&mut page.idle_chats)
             .filter(|chat| chat.storage == "attached" && chat.name.is_none())
             .map(|chat| (chat.id, &mut chat.preview)),
         native_preview,
     )
     .await;
-    Ok(Page {
-        owners: owners.into_keys().collect(),
-        chats,
-    })
+    Ok(page)
 }

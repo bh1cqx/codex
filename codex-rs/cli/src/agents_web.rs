@@ -2023,10 +2023,13 @@ async fn relay(
                 match result {
                     Ok(page) => {
                         let until = now + side_recent::WATCH_TTL;
-                        let result = match lookup.scope {
-                            side_recent::Scope::Parents(_) => json!({"chats":page.chats}),
-                            side_recent::Scope::Active(_) => json!({"chats":page.chats,"threadIds":page.owners}),
-                        };
+                        let mut result = json!({"chats":page.chats});
+                        if !page.idle_chats.is_empty() {
+                            result["idleChats"] = json!(page.idle_chats);
+                        }
+                        if matches!(lookup.scope, side_recent::Scope::Active(_)) {
+                            result["threadIds"] = json!(page.owners);
+                        }
                         browser.send(BrowserMessage::text(json!({"id":lookup.id,"result":result}).to_string())).await?;
                         for parent in page.owners {
                             recent_side_owners.insert(parent, until);

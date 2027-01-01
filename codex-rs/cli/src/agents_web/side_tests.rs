@@ -991,14 +991,15 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     let parents: Vec<_> = (0..100).map(|_| ThreadId::new()).collect();
     let parent = parents[0];
     let hidden = parents[99];
-    let [running, newest, next, tied, incomplete, temp] = std::array::from_fn(|_| ThreadId::new());
+    let [running, newest, next, tied, incomplete, temp, old_idle] =
+        std::array::from_fn(|_| ThreadId::new());
     let (next, later_tie) = if next.to_string() < tied.to_string() {
         (next, tied)
     } else {
         (tied, next)
     };
     let busy = [ThreadId::new(), ThreadId::new(), ThreadId::new()];
-    for id in [running, newest, next, later_tie, incomplete]
+    for id in [running, newest, next, later_tie, incomplete, old_idle]
         .into_iter()
         .chain(busy)
     {
@@ -1042,6 +1043,12 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
     let mut tied_row = row(later_tie, now - 2, false, Some("Newer identifier"));
     tied_row["status"]["type"] = json!("notLoaded");
     let running_row = row(running, now - 4 * 86_400, true, Some("Running"));
+    let old_idle_row = row(
+        old_idle,
+        now - 5 * 86_400,
+        false,
+        Some("Older idle sibling"),
+    );
     let busy_rows = busy.map(|id| row(id, now, true, Some("Active sibling")));
     let recent = [
         row(newest, now, false, None),
@@ -1085,7 +1092,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                     }
                     Some("thread/loaded/list") => {
                         loaded_lists += 1;
-                        let mut loaded = vec![running, newest, parent];
+                        let mut loaded = vec![running, newest, parent, old_idle];
                         if hint == Some(running) {
                             loaded.extend(busy);
                         }
@@ -1120,8 +1127,8 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
                             if !includes_parent {
                                 json!({"data":[],"nextCursor":null})
                             } else if p["includedThreadIds"].is_array() {
-                                let mut expected = vec![running];
-                                let mut matches = vec![&running_row];
+                                let mut expected = vec![running, old_idle];
+                                let mut matches = vec![&running_row, &old_idle_row];
                                 if hint == Some(running) {
                                     expected.extend(busy);
                                     matches.extend(&busy_rows);
@@ -1224,9 +1231,18 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         let page = side_recent::list(&socket, &home, parents.clone(), hint, local).await?;
         if hint == Some(hidden) {
             // The routing hint alone cannot expose a parent for an unverified child.
-            assert!(page.owners.is_empty() && page.chats.is_empty());
+            assert!(page.owners.is_empty() && page.chats.is_empty() && page.idle_chats.is_empty());
             continue;
         }
+        let extra: Vec<_> = page.idle_chats.iter().map(|chat| chat.id).collect();
+        let expected: HashSet<_> = if hint == Some(running) {
+            [old_idle, newest, next].into_iter().collect()
+        } else {
+            [old_idle, next].into_iter().collect()
+        };
+        assert_eq!(extra.iter().copied().collect::<HashSet<_>>(), expected);
+        assert_eq!(extra.len(), expected.len());
+        assert!(page.idle_chats.iter().all(|chat| chat.idle && !chat.active));
         let chats = page.chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
         if hint == Some(running) {
