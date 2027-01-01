@@ -106,6 +106,9 @@ use futures::FutureExt;
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
 
+#[path = "side_chat_count.rs"]
+mod side_chat_count;
+
 pub(super) const THREAD_LIST_DEFAULT_LIMIT: usize = 25;
 pub(super) const THREAD_LIST_MAX_LIMIT: usize = 100;
 const THREAD_LIST_MAX_FILTER_IDS: usize = 100;
@@ -124,6 +127,7 @@ pub(crate) enum ThreadListDelivery {
     LabelMetadata,
     SavedIds,
     SavedCount,
+    SideCount(Option<codex_app_server_protocol::SideChatCountStatus>),
 }
 
 #[derive(Clone, Copy)]
@@ -3734,6 +3738,20 @@ impl ThreadRequestProcessor {
         params: ThreadListParams,
         delivery: ThreadListDelivery,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        if matches!(delivery, ThreadListDelivery::SideCount(_))
+            && (!params.current_account_only
+                || params.archived != Some(false)
+                || !params.use_state_db_only
+                || params.cursor.is_some()
+                || !matches!(
+                    &params.attached_to_thread_id,
+                    Some(codex_app_server_protocol::ThreadListParentFilter::One(_))
+                ))
+        {
+            return Err(invalid_params(
+                "sideChatCount requires one active-account parent and an unarchived catalog query without a cursor",
+            ));
+        }
         let ThreadListParams {
             include_attached_threads,
             current_account_only,
@@ -3885,7 +3903,9 @@ impl ThreadRequestProcessor {
         let mut filters = ThreadListFilters {
             resolve_names: !matches!(
                 delivery,
-                ThreadListDelivery::SavedIds | ThreadListDelivery::SavedCount
+                ThreadListDelivery::SavedIds
+                    | ThreadListDelivery::SavedCount
+                    | ThreadListDelivery::SideCount(_)
             ),
             git_branch,
             update_window: codex_state::ThreadUpdateWindow {
@@ -3909,6 +3929,42 @@ impl ThreadRequestProcessor {
             included_thread_ids,
             excluded_thread_ids,
         };
+        if let ThreadListDelivery::SideCount(status) = delivery {
+            let Some(StoreThreadRelationFilter::AttachedThreadsOf(parents)) =
+                &filters.relation_filter
+            else {
+                return Err(invalid_params("sideChatCount requires an attached parent"));
+            };
+            let [parent] = parents.as_slice() else {
+                return Err(invalid_params("sideChatCount requires one parent"));
+            };
+            let parent = *parent;
+            let db = self
+                .saved_membership_db("thread/list/sideChatCount")
+                .await?;
+            if !self.saved_thread_visible(&db, parent).await? {
+                return Err(invalid_request(
+                    "The parent must be in the active Command Center catalog.",
+                ));
+            }
+            let maximum = limit.map_or(usize::MAX, |n| n as usize);
+            let count = self
+                .count_saved_side_rows(
+                    parent,
+                    status,
+                    maximum,
+                    store_sort_key,
+                    sort_direction,
+                    &filters,
+                )
+                .await?;
+            return Ok(Some(ClientResponsePayload::ThreadListSideChatCount(
+                ThreadSavedCountResponse {
+                    count: count as u64,
+                    role_filter_applied: false,
+                },
+            )));
+        }
         if matches!(delivery, ThreadListDelivery::SavedCount) {
             let maximum = limit.map_or(usize::MAX, |n| n as usize);
             let mut ids = HashSet::new();

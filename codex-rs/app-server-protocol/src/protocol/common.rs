@@ -950,6 +950,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSavedIdsResponse,
     },
+    #[experimental("thread/list/sideChatCount")]
+    /// Count active-catalog side chats of one parent, optionally filtering live status.
+    ThreadListSideChatCount => "thread/list/sideChatCount" {
+        params: v2::ThreadSideChatCountParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedCountResponse,
+    },
     #[experimental("thread/list/savedCount")]
     /// Count distinct saved root sessions. The limit caps the total; omit it to count all matches.
     ThreadListSavedCount => "thread/list/savedCount" {

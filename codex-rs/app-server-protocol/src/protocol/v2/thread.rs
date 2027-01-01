@@ -2109,7 +2109,28 @@ pub enum ThreadListCompressedResponse {
     },
 }
 
-/// Total number of distinct saved root sessions matching the supplied filters and limit.
+/// Live turn state for counting saved side chats.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum SideChatCountStatus {
+    Working,
+    Idle,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadSideChatCountParams {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub list: ThreadListParams,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub status: Option<SideChatCountStatus>,
+}
+
+/// Number of distinct saved sessions matching the supplied filters and limit.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

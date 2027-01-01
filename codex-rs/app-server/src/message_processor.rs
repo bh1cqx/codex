@@ -1928,6 +1928,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::SavedIds)
                     .await
             }
+            ClientRequest::ThreadListSideChatCount { params, .. } => {
+                self.thread_processor
+                    .thread_list(params.list, ThreadListDelivery::SideCount(params.status))
+                    .await
+            }
             ClientRequest::ThreadListSavedCount { params, .. } => {
                 tokio::select! {
                     result = self.thread_processor.thread_list(params, ThreadListDelivery::SavedCount) => result,

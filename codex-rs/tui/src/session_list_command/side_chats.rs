@@ -73,16 +73,7 @@ pub async fn list_saved_side_chats_by_activity<'a>(
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
-    let rows = side_chat_rows(
-        &mut server,
-        parent,
-        linked_side,
-        activity,
-        limit,
-        true,
-        SavedSessionRow::from,
-    )
-    .await?;
+    let rows = side_chat_rows(&mut server, parent, linked_side, activity, limit).await?;
     Ok((parent, rows))
 }
 
@@ -94,17 +85,51 @@ pub async fn count_saved_side_chats<'a>(
     options: SessionArchiveCommandOptions,
 ) -> Result<usize> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
-    Ok(side_chat_rows(
-        &mut server,
-        parent,
-        linked_side,
-        activity,
-        limit,
-        false,
-        |_| (),
-    )
-    .await?
-    .len())
+    let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
+        return Ok(0);
+    };
+    if crate::session_export_command::same_history_build(&server)
+        && limit.is_none_or(|n| u32::try_from(n).is_ok())
+    {
+        let mut native = query.clone();
+        native.limit = limit.map(|n| n as u32);
+        let status = activity.map(|filter| match filter {
+            SavedSessionActivity::Working => {
+                codex_app_server_protocol::SideChatCountStatus::Working
+            }
+            SavedSessionActivity::Idle => codex_app_server_protocol::SideChatCountStatus::Idle,
+        });
+        let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatCount {
+            request_id: server.next_request_id(),
+            params: codex_app_server_protocol::ThreadSideChatCountParams {
+                list: native,
+                status,
+            },
+        };
+        match server
+            .request_handle()
+            .request_typed::<codex_app_server_protocol::ThreadSavedCountResponse>(request)
+            .await
+        {
+            Ok(response) => {
+                let count = usize::try_from(response.count)?;
+                color_eyre::eyre::ensure!(
+                    limit.is_none_or(|maximum| count <= maximum),
+                    "The server exceeded the side chat count limit."
+                );
+                return Ok(count);
+            }
+            Err(err) if super::compact_method_unavailable(&err) => {}
+            Err(err) => return Err(err).wrap_err("Could not count saved side chats."),
+        }
+    }
+    let parent = parent.to_string();
+    Ok(server
+        .collect_attached_threads(query, false, limit, async |server, children, remaining| {
+            verified_side_chat_rows(server, children, &parent, activity, remaining, |_| ()).await
+        })
+        .await?
+        .len())
 }
 
 async fn side_chat_server<'a>(
@@ -125,15 +150,12 @@ async fn side_chat_server<'a>(
     Ok((server, parent, linked_side))
 }
 
-async fn side_chat_rows<T>(
+async fn side_chat_query(
     server: &mut AppServerSession,
     parent: ThreadId,
     linked_side: Option<ThreadId>,
     activity: Option<SavedSessionActivity>,
-    limit: Option<usize>,
-    labels: bool,
-    project: impl Fn(Thread) -> T + Copy,
-) -> Result<Vec<T>> {
+) -> Result<Option<codex_app_server_protocol::ThreadListParams>> {
     check_active_link_target(server, parent, linked_side).await?;
     if let Some(side) = linked_side {
         let thread = server.read_target_metadata(side).await?;
@@ -155,14 +177,35 @@ async fn side_chat_rows<T>(
             .as_ref()
             .is_some_and(Vec::is_empty)
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
     }
+    Ok(Some(query))
+}
+
+async fn side_chat_rows(
+    server: &mut AppServerSession,
+    parent: ThreadId,
+    linked_side: Option<ThreadId>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+) -> Result<Vec<SavedSessionRow>> {
+    let Some(query) = side_chat_query(server, parent, linked_side, activity).await? else {
+        return Ok(Vec::new());
+    };
     let parent = parent.to_string();
-    let table = labels && crate::session_export_command::same_history_build(server);
+    let table = crate::session_export_command::same_history_build(server);
     server
         .collect_attached_threads(query, table, limit, async |server, children, remaining| {
-            verified_side_chat_rows(server, children, &parent, activity, remaining, project).await
+            verified_side_chat_rows(
+                server,
+                children,
+                &parent,
+                activity,
+                remaining,
+                SavedSessionRow::from,
+            )
+            .await
         })
         .await
 }
@@ -300,8 +343,6 @@ mod tests {
                 None,
                 Some(SavedSessionActivity::Working),
                 limit,
-                true,
-                SavedSessionRow::from,
             )
             .await?;
             if limit.is_none() {
@@ -407,8 +448,6 @@ mod tests {
                 None,
                 Some(SavedSessionActivity::Working),
                 Some(1),
-                true,
-                SavedSessionRow::from,
             )
             .await
             .unwrap_err();
