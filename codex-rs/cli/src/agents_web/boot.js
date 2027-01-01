@@ -214,6 +214,7 @@ const ccxBoot = (() => {
   }
   const url = new URL("/rpc", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const maxRpcBytes = 128 * 1024 * 1024;
   const catalogGzip = url.protocol === "wss:" && typeof DecompressionStream === "function";
   const startupProtocol = "codex-web-startup-v1";
   const connect = (token, route) => new WebSocket(url, [
@@ -223,7 +224,7 @@ const ccxBoot = (() => {
 
   async function inflateCatalog(result) {
     const { decodedBytes: size, webCatalogGzip: encoded } = result;
-    if (typeof encoded !== "string" || !Number.isSafeInteger(size) || size < 1 || size >= 128 * 1024 * 1024 || encoded.length >= size)
+    if (typeof encoded !== "string" || !Number.isSafeInteger(size) || size < 1 || size >= maxRpcBytes || encoded.length >= size)
       throw Error("Invalid compressed catalog size.");
     const compressed = Uint8Array.fromBase64
       ? Uint8Array.fromBase64(encoded)
@@ -248,7 +249,7 @@ const ccxBoot = (() => {
 
   function orderedCatalogSocket(peer) {
     peer.binaryType = "arraybuffer";
-    const chunkSize = 64 * 1024, maxSize = 128 * 1024 * 1024;
+    const chunkSize = 64 * 1024;
     let parts = [], remaining = 0;
     peer.addEventListener("close", () => { parts = []; remaining = 0; }, { once: true });
     peer.addEventListener("message", event => {
@@ -261,7 +262,7 @@ const ccxBoot = (() => {
         if (!remaining) {
           if (data.byteLength !== 4) throw Error();
           remaining = new DataView(data).getUint32(0);
-          if (remaining <= chunkSize || remaining > maxSize) throw Error();
+          if (remaining <= chunkSize || remaining > maxRpcBytes) throw Error();
         } else {
           if (data.byteLength !== Math.min(chunkSize, remaining)) throw Error();
           parts.push(new Uint8Array(data));
@@ -290,7 +291,7 @@ const ccxBoot = (() => {
       if (!packed && !tail) return;
       event.stopImmediatePropagation();
       queuedBytes += text.length;
-      if (queuedBytes > 128 * 1024 * 1024) return peer.close();
+      if (queuedBytes > maxRpcBytes) return peer.close();
       const deliver = async () => {
         if (peer.readyState !== WebSocket.OPEN) return;
         let data = text, catalogMessage;
@@ -299,7 +300,7 @@ const ccxBoot = (() => {
           if (message.id != null && !message.method && message.result?.webCatalogGzip) {
             const { result, ...envelope } = message;
             const header = JSON.stringify(envelope).slice(0, -1) + ',"result":';
-            if (result.decodedBytes + new TextEncoder().encode(header).length + 1 > 128 * 1024 * 1024) throw Error("Catalog reply too large.");
+            if (result.decodedBytes + new TextEncoder().encode(header).length + 1 > maxRpcBytes) throw Error("Catalog reply too large.");
             const page = await inflateCatalog(result);
             message.result = JSON.parse(page);
             catalogMessage = message;
@@ -429,7 +430,7 @@ const ccxBoot = (() => {
     catalogPages,
   };
   const initialToken = readToken(fragmentToken());
-  let pending, frames, opening, catalog, resume, canResume = false, canOpenAndResume = false, frameSize = 0;
+  let pending, frames, opening, catalog, resume, receivedResume = false, canResume = false, canOpenAndResume = false, frameSize = 0;
   const ordinaryCatalog = [...params.keys()].every(key => key === "open");
   const parentLink = (view === null || view === "session") &&
     !params.has("linked") && !params.has("diff") && !params.has("file") &&
@@ -1538,11 +1539,23 @@ const ccxBoot = (() => {
     return (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
       (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method));
   }
+  function fitsRpcLimit(text) {
+    // A UTF-16 code unit needs at most three UTF-8 bytes.
+    return text.length <= maxRpcBytes / 3 ||
+      (text.length <= maxRpcBytes && new Blob([text]).size <= maxRpcBytes);
+  }
   function buffer(event) {
     const { data } = event;
     // A stalled module download must not accumulate an open-ended broadcast stream.
     if (typeof data !== "string" || frames.length >= 64) return discard();
     if (data.length > 1024 * 1024 - frameSize) {
+      // Hold one confirmed resume in wire order and let the client parse it on adoption.
+      if (resume && resume === direct && confirmed && !receivedResume && sameVisit() &&
+          data.startsWith('{"id":"web-boot-resume","result":') && fitsRpcLimit(data)) {
+        receivedResume = true;
+        frames.push(data);
+        return;
+      }
       for (const [id, page] of pendingCatalogPages ?? []) {
         if (event.catalogMessage?.id === id || data.startsWith(`{"id":${JSON.stringify(id)},"result":`)) {
           page.deferred = true;
@@ -1558,6 +1571,10 @@ const ccxBoot = (() => {
     let msg;
     try { msg = event.catalogMessage ?? JSON.parse(data); } catch { return discard(); }
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) return discard();
+    if (msg.id === handshake.resumeId && msg.method === undefined) {
+      if (receivedResume) return discard();
+      receivedResume = true;
+    }
     if (msg.method === undefined && pendingCatalogPages?.has(msg.id)) {
       const page = pendingCatalogPages.get(msg.id);
       pendingCatalogPages.delete(msg.id);
@@ -1711,6 +1728,7 @@ const ccxBoot = (() => {
     pending = undefined;
     frames = undefined;
     frameSize = 0;
+    receivedResume = false;
     opening = catalog = resume = locating = turnCursor = sideLink = undefined;
     canResume = false;
   }

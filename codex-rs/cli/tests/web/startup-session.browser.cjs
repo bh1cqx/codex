@@ -222,6 +222,75 @@ async function verify(browser, mode) {
   } finally { release(); await page.close(); }
 }
 
+async function largeOpening(browser, afterSnapshot) {
+  const page = await browser.newPage();
+  const gate = Promise.withResolvers(), peers = [], reads = [];
+  const text = "Large synthetic command output. ".repeat(40_000);
+  const snapshot = {
+    thread: {id, name:"Long session", cwd:"/project", status:{type:"active",activeFlags:[]}, historyMode:"paginated", canAcceptDirectInput:true},
+    initialTurnsPage: {data:[{id:"live", status:"inProgress", items:[
+      {id:"build", type:"commandExecution", command:"build", cwd:"/project", status:"completed", aggregatedOutput:text},
+      {id:"answer", type:"agentMessage", text:"Snapshot"},
+    ]}], nextCursor:null},
+  };
+  try {
+    await fixture([id], ({id:rid, method, peer}) => {
+      if (method === "initialize") {
+        peers.push(peer);
+        peer.send(JSON.stringify({id:rid,result:{webSavedOpening:true, webBootResume:true,
+          webSavedOpeningResume:true, webInitialOpening:id}}));
+        if (afterSnapshot !== "unconfirmed" || peers.length > 1)
+          peer.send(JSON.stringify({id:"web-boot-opening", result:{threadId:id,message:preview}}));
+        if (peers.length === 1 || afterSnapshot === "delta") {
+          const reply = JSON.stringify({id:"web-boot-resume",result:snapshot});
+          peer.send(reply);
+          if (afterSnapshot === "duplicate") peer.send(reply);
+          if (afterSnapshot === "overflow") peer.send(JSON.stringify({method:"server/progress",params:{text}}));
+          if (afterSnapshot === "logout") peer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
+          peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId:id,turnId:"live",itemId:"answer",delta:" and live update"}}));
+        } else peer.send(JSON.stringify({id:"web-boot-resume",error:{code:-32000,message:"Session unavailable"}}));
+        return true;
+      }
+      if (["thread/resume","thread/turns/list"].includes(method)) reads.push(method);
+      return false;
+    })(page);
+    await page.addInitScript(() => {
+      const parse = JSON.parse;
+      window.resumeParses = 0;
+      window.resumeReceived = false;
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("message", ({data}) => {
+            if (typeof data === "string" && data.startsWith('{"id":"web-boot-resume","result":')) window.resumeReceived = true;
+          });
+        }
+      };
+      JSON.parse = function(value, ...args) {
+        if (typeof value === "string" && value.startsWith('{"id":"web-boot-resume","result":')) window.resumeParses++;
+        return parse.call(this, value, ...args);
+      };
+    });
+    await page.route("**/app.js", async route=>{await gate.promise; await route.fallback();});
+    await page.goto(origin + "/?view=session&thread=" + id + "#token=fixture",{waitUntil:"commit"});
+    await page.waitForFunction(()=>window.resumeReceived);
+    assert.equal(peers.length,1);
+    if (afterSnapshot === "delta") await expect(page.locator("#opening-message")).toHaveText(preview);
+    else await expect(page.locator("#opening-message")).toBeHidden();
+    assert.equal(await page.evaluate(()=>window.resumeParses),0);
+    gate.resolve();
+    if (afterSnapshot === "delta") {
+      await expect(page.locator('[data-item-id="answer"]')).toHaveText(/Snapshot and live update/);
+      assert.equal(peers.length,1);
+      assert.deepEqual(reads,[]);
+      assert.equal(await page.evaluate(()=>window.resumeParses),1);
+    } else {
+      await expect.poll(()=>peers.length).toBe(2);
+      await expect(page.locator("#messages")).not.toContainText("Snapshot");
+    }
+  } finally { gate.resolve(); await page.close(); }
+}
+
 async function linkedOpening(browser, mode, historyMode = "paginated") {
   const mixed = mode === "mixed";
   const page = await browser.newPage();
@@ -307,6 +376,7 @@ async function linkedOpening(browser, mode, historyMode = "paginated") {
 (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    for (const afterSnapshot of ["delta", "duplicate", "overflow", "logout", "unconfirmed"]) await largeOpening(browser, afterSnapshot);
     for (const mode of ["early", "mixed", "failed page", "oversized", "updated"])
       await linkedOpening(browser, mode);
     for (const mode of ["early", "updated", "repeated", "wrong cursor"])
