@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const { chromium, webkit } = require("playwright");
 const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences } = require("./preferences.browser.cjs");
 const id = "00000000-0000-4000-8000-000000000081";
 const turnId = "current";
 const tool = (id, status) => ({
@@ -15,6 +16,27 @@ const tool = (id, status) => ({
   ).join("\n"),
   ...(status === "completed" && { exitCode: 0 }),
 });
+function earlierAnswers() {
+  return Array.from({ length: 32 }, (_, i) => ({
+    id: `m${i}`, type: "agentMessage", text: `Previous answer ${i}. ` + "Recorded text. ".repeat(16),
+  }));
+}
+async function openSession(page, items, prefs) {
+  let socket;
+  await fixture([id], frame => {
+    if (prefs?.handle(frame)) return true;
+    if (frame.method !== "thread/resume") return false;
+    socket = frame.peer;
+    socket.send(JSON.stringify({ id: frame.id, result: {
+      thread: { id, name: "Follow fixture", cwd: "/fixture", canAcceptDirectInput: true, status: { type: "active" } },
+      initialTurnsPage: { data: [{ id: turnId, status: "inProgress", items }], nextCursor: null },
+    } }));
+    return true;
+  })(page);
+  await page.goto(`${origin}/?thread=${id}#token=test`);
+  return (method, params) => socket.send(JSON.stringify({ method, params: { threadId: id, turnId, ...params } }));
+}
+
 async function run(browser) {
   const ctx = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -23,36 +45,7 @@ async function run(browser) {
   });
   try {
     const p = await ctx.newPage();
-    let socket;
-    await fixture([id], ({ peer, id: request, method }) => {
-      if (method !== "thread/resume") return false;
-      socket = peer;
-      const items = Array.from({ length: 32 }, (_, n) => ({
-        id: `m${n}`,
-        type: "agentMessage",
-        text: `Previous answer ${n}. ` + "Recorded text. ".repeat(16),
-      }));
-      peer.send(
-        JSON.stringify({
-          id: request,
-          result: {
-            thread: {
-              id,
-              name: "Follow fixture",
-              cwd: "/fixture",
-              canAcceptDirectInput: true,
-              status: { type: "active" },
-            },
-            initialTurnsPage: {
-              data: [{ id: turnId, status: "inProgress", items }],
-              nextCursor: null,
-            },
-          },
-        }),
-      );
-      return true;
-    })(p);
-    await p.goto(`${origin}/?thread=${id}#token=test`);
+    const send = await openSession(p, earlierAnswers());
     const message = p.locator('[data-item-id="m31"]');
     await message.waitFor();
     await p.waitForFunction(() => {
@@ -89,10 +82,6 @@ async function run(browser) {
       }
       requestAnimationFrame(sample);
     });
-    const send = (method, params) =>
-      socket.send(
-        JSON.stringify({ method, params: { threadId: id, turnId, ...params } }),
-      );
     for (const [name, method, item] of [
       [
         "reasoning",
@@ -133,6 +122,146 @@ async function run(browser) {
     await ctx.close();
   }
 }
+async function checkCollapse(browser, width, mode) {
+  const page = await browser.newPage({
+    viewport: { width, height: 800 }, isMobile: width < 600, hasTouch: width < 600,
+    reducedMotion: "reduce",
+  });
+  try {
+    const prefs = mockPreferences();
+    prefs.replaceOnDisk({ ...prefs.current, desktopActivityGroups: "collapsed", mobileActivityGroups: "collapsed" });
+    const oversized = mode === "oversized" || mode === "resize";
+    const count = oversized ? 44 : 2;
+    const commands = Array.from({ length: count }, (_, i) => ({
+      ...tool("step-" + i, i === count - 1 ? "inProgress" : "completed"),
+      aggregatedOutput: i === count - 1 ? Array.from({ length: 3 }, (_, n) => "Current output " + n).join("\n") : "",
+    }));
+    const prompt = { id: "question", type: "userMessage", content: [{ type: "text", text: "Check the output." }] };
+    const send = await openSession(page, [prompt, ...earlierAnswers(), ...commands], prefs);
+    const live = commands.at(-1);
+    await page.locator('#messages .activity-group[open] [data-item-id="' + live.id + '"] .command-output').waitFor();
+    await page.waitForFunction(() => {
+      const h = document.getElementById("history");
+      return h.scrollTop > 0 && Math.abs(h.scrollHeight - h.scrollTop - h.clientHeight) <= 1;
+    });
+    const measure = () => page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const history = document.getElementById("history"), messages = document.getElementById("messages");
+      const view = history.getBoundingClientRect(), group = messages.querySelector(".activity-group");
+      const line = new Range();
+      line.selectNodeContents(group.querySelector(".activity-count"));
+      const summary = line.getBoundingClientRect();
+      const reply = messages.querySelector('[data-item-id="reply"] .rich p:last-child');
+      return {
+        top: history.scrollTop, gap: history.scrollHeight - history.clientHeight - history.scrollTop,
+        height: history.clientHeight, groupHeight: group.offsetHeight,
+        previous: messages.querySelector('[data-item-id="m18"]').getBoundingClientRect().top - view.top,
+        summaryTop: summary.top - view.top, summaryBottom: summary.bottom - view.top,
+        replyBottom: reply && reply.getBoundingClientRect().bottom - view.top,
+      };
+    });
+    if (mode === "older") {
+      await page.locator('[data-item-id="m18"]').evaluate(el => {
+        const h = document.getElementById("history");
+        h.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true }));
+        h.scrollTop += el.getBoundingClientRect().top - h.getBoundingClientRect().top - 58;
+      });
+      await page.locator("#jump").waitFor();
+    }
+    if (mode === "manual") {
+      const summary = page.locator("#messages .activity-group > summary");
+      await summary.click();
+      await page.waitForFunction(() => !document.querySelector("#messages .activity-group").open);
+      const manual = await measure();
+      const group = page.locator("#messages .activity-group");
+      assert(manual.summaryTop >= -1 && manual.summaryBottom <= manual.height + 1);
+      await summary.click();
+      await page.waitForFunction(() => document.querySelector("#messages .activity-group").open);
+      send("item/completed", { item: { ...live, status: "completed", exitCode: 0 } });
+      await page.waitForFunction(() => !document.querySelector("#messages .tool[data-live]"));
+      assert(await group.evaluate(node => node.open), "an explicit open survives completion");
+      return;
+    }
+    const before = await measure();
+    await page.evaluate(() => {
+      const history = document.getElementById("history");
+      window.collapseTops = [];
+      const sample = () => {
+        if (!window.collapseTops) return;
+        window.collapseTops.push(history.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    send("item/completed", { item: { ...live, status: "completed", exitCode: 0 } });
+    await page.waitForFunction(() => !document.querySelector("#messages .activity-group").open);
+    const after = await measure();
+    const tops = await page.evaluate(() => {
+      const result = window.collapseTops;
+      delete window.collapseTops;
+      return result;
+    });
+    if (oversized) {
+      assert(before.summaryBottom < 0, "expanded activity should extend above this viewport");
+      assert(after.summaryTop >= -1 && after.summaryBottom <= after.height + 1,
+        "a complete activity summary line must remain visible");
+      assert(after.summaryBottom < after.height / 2, "new output should have room below the summary");
+      assert(Math.min(...tops) >= after.top - 1, "the viewport moved past the final visible line");
+    } else {
+      assert(tops.every(top => Math.abs(before.top - top) <= 1),
+        `automatic collapse moved the viewport from ${before.top} through ${tops.join(", ")} px`);
+      assert(Math.abs(before.previous - after.previous) <= 1);
+      if (mode === "following") {
+        assert(after.height - after.summaryBottom >= (before.groupHeight - after.groupHeight) / 2);
+      }
+    }
+    if (mode === "resize") {
+      send("web/preferences/changed", { ...prefs.current, desktopPinTurnPrompt: true, mobilePinTurnPrompt: true });
+      const pin = page.locator("#pinned-turn-prompt");
+      await pin.waitFor();
+      await page.setViewportSize({ width, height: 600 });
+      const smaller = await measure();
+      await page.setViewportSize({ width, height: 900 });
+      const larger = await measure();
+      const dock = await pin.evaluate(el => el.getBoundingClientRect().bottom -
+        document.getElementById("history").getBoundingClientRect().top);
+      assert(larger.height - smaller.height > 150, "the transcript viewport must grow");
+      assert(Math.abs(larger.summaryTop - smaller.summaryTop) <= 1,
+        `viewport grew from ${smaller.height} to ${larger.height} and moved the summary from ${smaller.summaryTop} to ${larger.summaryTop}`);
+      assert(larger.summaryTop >= dock - 1 && larger.summaryBottom < larger.height / 2,
+        "a full line of transcript must remain visible below the pinned prompt");
+      await page.locator("#history").evaluate(el => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+        el.scrollTop -= 200;
+      });
+      await page.locator("#jump").click();
+      const latest = await measure();
+      assert(latest.gap <= 1 && latest.summaryBottom > latest.height / 2,
+        "jumping to latest should release the reserved blank space");
+      return;
+    }
+    send("item/agentMessage/delta", { itemId: "reply", delta: "First new line." });
+    await page.getByText("First new line.", { exact: true }).waitFor({ state: "attached" });
+    const short = await measure();
+    assert(Math.abs(after.top - short.top) <= 1, "short output must consume blank space before scrolling");
+    if (mode !== "older") {
+      assert(short.replyBottom > after.summaryBottom + 1 && short.replyBottom < short.height,
+        "new reply text must occupy the gap below the transcript");
+    }
+    send("item/agentMessage/delta", { itemId: "reply", delta: "\n\n" + ("The next output line.\n\n").repeat(64) });
+    await page.waitForFunction(() => document.querySelector('[data-item-id="reply"]').innerText.includes("The next output line."));
+    const long = await measure();
+    if (mode === "older") {
+      assert(Math.abs(before.previous - long.previous) <= 1);
+      assert(await page.locator("#jump").isVisible());
+    } else {
+      assert(long.top > short.top && long.gap <= 1, "overflowing the saved space resumes following the tail");
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const e = process.argv.includes("--webkit") ? webkit : chromium,
@@ -143,6 +272,9 @@ if (require.main === module)
       );
     try {
       await run(b);
+      for (const width of [1200, 390])
+        for (const mode of ["following", "oversized", "resize", "older", "manual"])
+          await checkCollapse(b, width, mode);
     } finally {
       await b.close();
     }
