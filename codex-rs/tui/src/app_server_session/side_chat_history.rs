@@ -95,7 +95,7 @@ pub(crate) fn side_chat_prompt_preview(content: &[UserInput]) -> Option<Cow<'_, 
     })
 }
 
-pub(super) fn is_attached_thread_store_unsupported(err: &color_eyre::Report) -> bool {
+pub(crate) fn is_attached_thread_store_unsupported(err: &color_eyre::Report) -> bool {
     matches!(
         err.downcast_ref::<TypedRequestError>(),
         Some(TypedRequestError::Server { source, .. })

@@ -73,8 +73,31 @@ pub async fn list_saved_side_chats_by_activity<'a>(
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Vec<SavedSessionRow>)> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
-    let rows = side_chat_rows(&mut server, parent, linked_side, activity, limit).await?;
+    let mut rows = Vec::new();
+    let result = visit_side_chat_rows(&mut server, parent, linked_side, activity, limit, |row| {
+        rows.push(row);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .await;
+    match result {
+        Err(err) if crate::app_server_session::is_attached_thread_store_unsupported(&err) => {
+            rows.clear()
+        }
+        result => result?,
+    }
     Ok((parent, rows))
+}
+
+/// Visit verified display rows in catalog order as each page arrives.
+pub async fn visit_saved_side_chats<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    visit: impl FnMut(SavedSessionRow) -> std::io::Result<std::ops::ControlFlow<()>>,
+) -> Result<()> {
+    let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
+    visit_side_chat_rows(&mut server, parent, linked_side, activity, limit, visit).await
 }
 
 /// Count verified active-catalog side chats without requesting display labels.
@@ -310,30 +333,37 @@ async fn side_chat_query(
     Ok(Some(query))
 }
 
-async fn side_chat_rows(
+async fn visit_side_chat_rows(
     server: &mut AppServerSession,
     parent: ThreadId,
     linked_side: Option<ThreadId>,
     activity: Option<SavedSessionActivity>,
     limit: Option<usize>,
-) -> Result<Vec<SavedSessionRow>> {
+    mut visit: impl FnMut(SavedSessionRow) -> std::io::Result<std::ops::ControlFlow<()>>,
+) -> Result<()> {
     let Some(query) = side_chat_query(server, parent, linked_side, activity).await? else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let parent = parent.to_string();
     let table = crate::session_export_command::same_history_build(server);
     server
-        .collect_attached_threads(query, table, limit, async |server, children, remaining| {
-            verified_side_chat_rows(
-                server,
-                children,
-                &parent,
-                activity,
-                remaining,
-                SavedSessionRow::from,
-            )
-            .await
-        })
+        .visit_attached_threads(
+            query,
+            table,
+            limit,
+            async |server, children, remaining| {
+                verified_side_chat_rows(
+                    server,
+                    children,
+                    &parent,
+                    activity,
+                    remaining,
+                    SavedSessionRow::from,
+                )
+                .await
+            },
+            |row| Ok(visit(row)?),
+        )
         .await
 }
 
@@ -464,12 +494,17 @@ mod tests {
                     request.response.send(Ok(response)).unwrap();
                 }
             });
-            let rows = side_chat_rows(
+            let mut rows = Vec::new();
+            visit_side_chat_rows(
                 &mut session,
                 parent,
                 None,
                 Some(SavedSessionActivity::Working),
                 limit,
+                |row| {
+                    rows.push(row);
+                    Ok(std::ops::ControlFlow::Continue(()))
+                },
             )
             .await?;
             if limit.is_none() {
@@ -569,12 +604,13 @@ mod tests {
                         .unwrap();
                 }
             });
-            let error = side_chat_rows(
+            let error = visit_side_chat_rows(
                 &mut session,
                 parent,
                 None,
                 Some(SavedSessionActivity::Working),
                 Some(1),
+                |_| panic!("unexpected row before membership verification"),
             )
             .await
             .unwrap_err();

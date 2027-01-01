@@ -27,6 +27,7 @@ mod rollout_history;
 pub(crate) use read_state::unread_revision;
 pub(crate) use rollout_history::PreparedNavigation;
 mod side_chat_history;
+pub(crate) use side_chat_history::is_attached_thread_store_unsupported;
 use side_chat_history::side_context_checkpoint;
 mod launch_overrides;
 mod startup_launch;

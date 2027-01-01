@@ -10,6 +10,7 @@ pub use side_chats::list_saved_side_chats_with_parent;
 pub use side_chats::saved_side_chat_ids;
 pub use side_chats::visit_saved_side_chat_ids;
 pub use side_chats::visit_saved_side_chat_targets;
+pub use side_chats::visit_saved_side_chats;
 
 use std::collections::HashMap;
 use std::collections::HashSet;

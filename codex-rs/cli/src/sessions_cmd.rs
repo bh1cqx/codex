@@ -3,12 +3,12 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::io::IsTerminal;
 use std::io::Write;
-use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
+use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::JsonRows;
 use crate::history_output::finish_output;
@@ -66,6 +66,7 @@ pub(crate) struct SessionsCommand {
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
 #[command(mut_arg("session", |arg| arg.value_name("PARENT").help("Parent session UUID or exact name. Defaults to the current session inside a session shell.")))]
+#[command(mut_arg("limit", |arg| arg.help("Maximum number of matching side chats. Defaults to all matches, or 25 with --ids.")))]
 pub(crate) struct SideChatsCommand {
     #[clap(flatten)]
     pub(crate) target: session_link::SessionLinkTarget,
@@ -104,42 +105,24 @@ impl SessionActivityOptions {
 }
 
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("side_projection").args(["ids","count","links"])))]
 pub(crate) struct SideChatListOptions {
     #[command(flatten)]
     activity: SessionActivityOptions,
 
     /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
-    #[arg(long, conflicts_with_all = ["links", "json"])]
+    #[arg(long, conflicts_with_all = ["links", "json", "jsonl", "count"])]
     show_status: bool,
 
     /// Print only verified side-chat UUIDs, one per line. Use --json for an array.
     #[arg(long, conflicts_with_all = ["count", "links", "show_status"])]
     ids: bool,
 
-    /// Print the number of matching side chats as a single integer.
-    #[arg(long, conflicts_with_all = ["links", "show_status"])]
-    count: bool,
-
-    /// Show at most N matching side chats, most recently updated first.
-    #[arg(long, value_name = "N")]
-    limit: Option<NonZeroUsize>,
-
     /// Print a Command Center link for each matching side chat using this web page address.
-    #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address)]
+    #[arg(long, value_name = "WEB_URL", value_parser = session_link::page_address, conflicts_with = "count")]
     links: Option<Url>,
 
-    /// Print the results as a JSON array. With --count, print the integer.
-    #[arg(long, conflicts_with = "jsonl")]
-    json: bool,
-
-    /// Write one JSON string per ID or link, or the count as one JSON integer.
-    #[arg(long, requires = "side_projection")]
-    jsonl: bool,
-
-    /// Include all matching IDs, links, or counts.
-    #[arg(long, requires = "side_projection", conflicts_with = "limit")]
-    all: bool,
+    #[command(flatten)]
+    output: HistoryOutputOptions,
 }
 
 pub(crate) async fn side_chats(
@@ -149,10 +132,11 @@ pub(crate) async fn side_chats(
 ) -> anyhow::Result<()> {
     let (parent, _) = target.resolve()?;
     if list.ids || list.links.is_some() {
-        let limit = list
-            .limit
-            .map(NonZeroUsize::get)
-            .or_else(|| (list.ids && !list.all).then_some(25));
+        let limit = if list.ids {
+            list.output.limit()
+        } else {
+            list.output.count_limit()
+        };
         let stdout = std::io::stdout();
         let mut array = JsonRows::default();
         codex_tui::visit_saved_side_chat_targets(
@@ -162,11 +146,11 @@ pub(crate) async fn side_chats(
             options,
             |parent, child| {
                 let value = side_chat_value(list.links.as_ref(), parent, child)?;
-                if list.json {
+                if list.output.json {
                     array.push(&value, serde_json::ser::CompactFormatter)?;
                     Ok(ControlFlow::Continue(()))
                 } else {
-                    stream_result(if list.jsonl {
+                    stream_result(if list.output.jsonl {
                         write_json_line(stdout.lock(), &value)
                     } else {
                         writeln!(stdout.lock(), "{value}")
@@ -176,16 +160,16 @@ pub(crate) async fn side_chats(
         )
         .await
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        if list.json {
+        if list.output.json {
             finish_output(array.finish(stdout.lock()))?;
         }
         return Ok(());
     }
-    if list.count {
+    if list.output.count {
         let count = codex_tui::count_saved_side_chats(
             parent,
             list.activity.filter(),
-            list.limit.map(NonZeroUsize::get),
+            list.output.count_limit(),
             options,
         )
         .await
@@ -195,22 +179,17 @@ pub(crate) async fn side_chats(
             &count,
         ))?);
     }
-    let (_, rows) = codex_tui::list_saved_side_chats_by_activity(
-        parent,
-        list.activity.filter(),
-        list.limit.map(NonZeroUsize::get),
-        options,
-    )
+    let limit = list.output.count_limit();
+    let format = TableFormat::for_stdout(false, list.show_status);
+    let mut output = HistoryOutput::new(list.output);
+    codex_tui::visit_saved_side_chats(parent, list.activity.filter(), limit, options, |row| {
+        output.write(row, |out, row, number| {
+            write_table_row(out, row, SavedSessionSort::Updated, number == 1, format)
+        })
+    })
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    finish_output(write_rows(
-        std::io::stdout().lock(),
-        &rows,
-        list.json,
-        SavedSessionSort::Updated,
-        TableFormat::for_stdout(false, list.show_status),
-    ))?;
-    Ok(())
+    Ok(output.finish("No matching sessions.")?)
 }
 
 fn side_chat_value(
@@ -879,8 +858,11 @@ mod tests {
         else {
             panic!("expected side-chat count")
         };
-        assert!(count.list.count);
+        assert!(count.list.output.count);
         assert!(parse(&["Parent", "--count", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["Parent", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["Parent", "--jsonl", "--show-status"]).is_err());
+        assert!(parse(&["Parent", "--all", "--limit", "5"]).is_err());
         assert!(parse(&["Parent", "--links", "https://ccx.example/desk", "--jsonl"]).is_ok());
         assert!(parse(&["Parent", "--ids", "--all", "--jsonl"]).is_ok());
         for flag in ["--count", "--show-status"] {
@@ -889,7 +871,7 @@ mod tests {
         assert!(parse(&["Parent", "--ids", "--links", "https://ccx.example"]).is_err());
         assert!(parse(&["Parent", "--ids", "--json", "--jsonl"]).is_err());
         assert!(parse(&["Parent", "--count", "--limit", "2", "--all"]).is_err());
-        assert_eq!(count.list.limit.map(NonZeroUsize::get), Some(2));
+        assert_eq!(count.list.output.count_limit(), Some(2));
         assert!(parse(&["Parent", "--count", "--show-status"]).is_err());
         assert!(parse(&["Parent", "--count", "--links", "https://ccx.example"]).is_err());
         let Some(Subcommand::SideChats(idle)) = parse(&["Parent", "--idle", "--limit", "1"])
