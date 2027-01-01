@@ -681,6 +681,7 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(await picker.inputValue(), "");
     assert(await go.isDisabled());
     await filter.fill("forest check");
+    const originalHeading = await heading.elementHandle();
     if (mobile) await go.tap();
     else await filter.press("Enter");
     await page.waitForURL(
@@ -689,6 +690,7 @@ async function verify(browser, width, capture = async () => {}) {
     const targetHeading = body
       .getByRole("heading", { name: "Checklist", exact: true })
       .nth(1);
+    assert(await originalHeading.evaluate(node => node.isConnected));
     assert(
       await targetHeading.evaluate((node) => {
         const r = node.getBoundingClientRect(),
@@ -724,6 +726,7 @@ async function verify(browser, width, capture = async () => {}) {
     assert.equal(headingLink.hash, "");
     await page.goBack();
     await page.waitForURL(originalUrl);
+    assert(await originalHeading.evaluate(node => node.isConnected));
     page.off("request", observeRead);
     assert.deepEqual(headingReads, []);
     for (const shortcut of ["Control+g", "Meta+g"]) {

@@ -1180,6 +1180,7 @@ export function installFilePreview({
     return cached?.data === source ? cached : undefined;
   }
   const renderedJsonLines = new WeakMap();
+  const renderedMarkdown = new WeakMap();
   function lookupTableCell(coordinate, root = pane, table = currentTable()) {
     const { cell, row, column } = coordinate;
     const record = root.querySelector(".table-scroll > table")?.rows[row - 1];
@@ -2180,6 +2181,7 @@ export function installFilePreview({
     }
     const [name, syntax] = previewLanguage(data.name);
     const markdown = data.kind === "text" && !partial && syntax === "markdown";
+    const showMarkdown = markdown && mode === "rendered";
     const delimiter = data.kind === "text" && !partial && /\.(csv|tsv)$/i.exec(data.name)?.[1].toLowerCase();
     const previous = pane.firstElementChild;
     const cachedTable = currentTable();
@@ -2359,9 +2361,15 @@ export function installFilePreview({
           notes.push(`Cell ${coordinate.cell}. Use the arrow keys to move. Home and End jump across the row. Add Ctrl or Cmd to jump across the table.`);
         } else notes.push(error);
       }
-    } else if (markdown && mode === "rendered") {
-      body = renderMarkdown(data.text, { ...target, truncated: data.truncated });
-      if (!data.text) body = node("p", "preview-empty", "This file is empty.");
+    } else if (showMarkdown) {
+      // Links into this document carry the preview byte limit.
+      const cached = renderedMarkdown.get(previous);
+      if (cached?.data === data && cached.previewBytes === target.previewBytes)
+        body = previous;
+      else if (data.text)
+        body = renderMarkdown(data.text, { ...target, truncated: data.truncated });
+      else
+        body = node("p", "preview-empty", "This file is empty.");
     } else {
       body = node("pre", "preview-source");
       const code = node("code");
@@ -2390,6 +2398,11 @@ export function installFilePreview({
       if (restore && updateMarkdownChildren && previous?.matches(".rich") && body.matches(".rich"))
         updateMarkdownChildren(previous, body);
       else pane.replaceChildren(body);
+      if (showMarkdown)
+        renderedMarkdown.set(pane.firstElementChild, { data, previewBytes: target.previewBytes });
+      const hasHeadings = showMarkdown && Boolean(pane.querySelector(previewHeadingSelector));
+      headings = hasHeadings ? undefined : [];
+      $("goto-heading").hidden = !hasHeadings;
     }
     if (showTable && !cachedTable) {
       renderedTables.set(pane.firstElementChild, {
@@ -2398,14 +2411,12 @@ export function installFilePreview({
       });
     }
     if (coordinate && showTable) destination = pane.querySelector("td[data-cell-target]");
-    const hasHeadings = markdown && mode === "rendered" && Boolean(pane.querySelector(previewHeadingSelector));
-    headings = hasHeadings ? undefined : [];
-    if (!requested && markdown && mode === "rendered" && current.anchor) {
+    const hasHeadings = !$("goto-heading").hidden;
+    if (!requested && showMarkdown && current.anchor) {
       destination = headingForAnchor(current.anchor)?.node;
       if (!destination)
         notes.push(data.truncated ? "The linked heading is outside this preview." : "No heading in this file matches the link.");
     }
-    $("goto-heading").hidden = !hasHeadings;
     $("goto-position").hidden = !textPage;
     goMode.hidden = !hasHeadings && !textPage && !showTable;
     const goLabel = showTable ? (textPage ? "Go to cell, line or file position" : "Go to cell or line") : textPage
