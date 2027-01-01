@@ -142,14 +142,15 @@ pub(super) async fn run(
                 .await
                 .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let mut array = JsonRows::default();
+        let mut links = session_link::TurnLinkWriter::new(&page, main, side);
         let mut out = io::stdout().lock();
         for turn in turns {
-            let url = session_link::turn_url(&page, main, side, &turn)?;
+            let url = links.link(&turn)?;
             if search.output.json {
-                array.push(url.as_str(), serde_json::ser::CompactFormatter)?;
+                array.push(url, serde_json::ser::CompactFormatter)?;
             } else {
                 let result = if search.output.jsonl {
-                    write_json_line(&mut out, &url.as_str())
+                    write_json_line(&mut out, &url)
                 } else {
                     writeln!(out, "{url}")
                 };

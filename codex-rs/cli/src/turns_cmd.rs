@@ -214,13 +214,19 @@ pub(super) async fn run(
         };
         let result = if let Some(address) = &list.links {
             let page = session_link::page_address(address)?;
+            let mut links = None;
             codex_tui::visit_filtered_saved_turn_targets(
                 target,
                 direction,
                 filter,
                 limit,
                 options,
-                |main, side, id| write(session_link::turn_url(&page, main, side, id)?.as_str()),
+                |main, side, id| {
+                    let writer = links.get_or_insert_with(|| {
+                        session_link::TurnLinkWriter::new(&page, main, side)
+                    });
+                    write(writer.link(id)?)
+                },
             )
             .await
         } else {

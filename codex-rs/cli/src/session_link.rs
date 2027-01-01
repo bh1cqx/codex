@@ -164,7 +164,7 @@ impl SessionLinkWriter {
     }
 }
 
-pub(super) fn session_url(page: &Url, main: ThreadId, side: Option<ThreadId>) -> Url {
+fn session_url(page: &Url, main: ThreadId, side: Option<ThreadId>) -> Url {
     let mut url = page.clone();
     {
         let mut params = url.query_pairs_mut();
@@ -181,24 +181,35 @@ fn empty_turn_id(id: &str) -> bool {
         .is_empty()
 }
 
-pub(super) fn turn_url(
-    page: &Url,
-    main: ThreadId,
-    side: Option<ThreadId>,
-    turn: &str,
-) -> std::io::Result<Url> {
-    if turn.chars().take(513).count() > 512
-        || turn.chars().any(char::is_control)
-        || empty_turn_id(turn)
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "This saved turn ID cannot be opened in the Command Center.",
-        ));
+pub(super) struct TurnLinkWriter {
+    url: String,
+    prefix_len: usize,
+}
+
+impl TurnLinkWriter {
+    pub(super) fn new(page: &Url, main: ThreadId, side: Option<ThreadId>) -> Self {
+        let mut url = session_url(page, main, side);
+        url.query_pairs_mut().append_pair("focusTurn", "");
+        let url: String = url.into();
+        let prefix_len = url.len();
+        Self { url, prefix_len }
     }
-    let mut url = session_url(page, main, side);
-    url.query_pairs_mut().append_pair("focusTurn", turn);
-    Ok(url)
+
+    pub(super) fn link(&mut self, turn: &str) -> std::io::Result<&str> {
+        if turn.chars().take(513).count() > 512
+            || turn.chars().any(char::is_control)
+            || empty_turn_id(turn)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "This saved turn ID cannot be opened in the Command Center.",
+            ));
+        }
+        self.url.truncate(self.prefix_len);
+        self.url
+            .extend(url::form_urlencoded::byte_serialize(turn.as_bytes()));
+        Ok(&self.url)
+    }
 }
 
 fn parse(text: &str) -> Option<SessionLink> {
@@ -294,22 +305,28 @@ mod tests {
             page_address("https://ccx.example:8443/console/?thread=old&token=sample#token=sample")
                 .unwrap();
         let main = session_id(MAIN).unwrap();
-        let turn = "turn 04/notes?tag=one&next#read+λ";
         for side in [None, session_id(SIDE)] {
-            let url = turn_url(&page, main, side, turn).unwrap();
-            assert_eq!(url.path(), "/console/");
-            assert_eq!(url.port(), Some(8443));
-            assert!(!url.as_str().contains("sample"));
-            let link = from_url(url.as_str()).unwrap();
-            assert_eq!(
-                (link.main, link.side, link.turn.as_deref()),
-                (main, side, Some(turn))
-            );
+            let mut links = TurnLinkWriter::new(&page, main, side);
+            for turn in ["turn 04/notes?tag=one&next#read+λ", "a", "x %2F~*"] {
+                let url = links.link(turn).unwrap();
+                let mut expected = session_url(&page, main, side);
+                expected.query_pairs_mut().append_pair("focusTurn", turn);
+                assert_eq!(url, expected.as_str());
+                assert_eq!(expected.path(), "/console/");
+                assert_eq!(expected.port(), Some(8443));
+                assert!(!url.contains("sample"));
+                let link = from_url(url).unwrap();
+                assert_eq!(
+                    (link.main, link.side, link.turn.as_deref()),
+                    (main, side, Some(turn))
+                );
+            }
         }
-        assert!(turn_url(&page, main, None, "\u{feff} ").is_err());
-        assert!(turn_url(&page, main, None, "line\nbreak").is_err());
-        assert!(turn_url(&page, main, None, &"🜁".repeat(512)).is_ok());
-        assert!(turn_url(&page, main, None, &"🜁".repeat(513)).is_err());
+        let mut links = TurnLinkWriter::new(&page, main, None);
+        assert!(links.link("\u{feff} ").is_err());
+        assert!(links.link("line\nbreak").is_err());
+        assert!(links.link(&"🜁".repeat(512)).is_ok());
+        assert!(links.link(&"🜁".repeat(513)).is_err());
         for invalid in [
             "/console",
             "file:///console",
