@@ -4223,6 +4223,91 @@ async fn next<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn large_browser_replies_preserve_json_and_negotiation() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket = dir.path().join("large.sock");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let addr = start_web(&socket).await?;
+    let value = "🌊a".repeat(2_600_000);
+    let large = json!({"id":91,"result":{"sample":value}}).to_string();
+    let small = r#"{"id":92,"result":{}}"#;
+    for (chunks, startup) in [(true, false), (true, true), (false, false)] {
+        let mut protocols = format!("{PROTOCOL}, {TOKEN_PREFIX}{TEST_TOKEN}");
+        if chunks {
+            protocols.push_str(", codex-rpc-chunks-v1");
+        }
+        if startup {
+            protocols.push_str(", codex-web-startup-v1, codex-route.catalog");
+        }
+        let upgrade = connect_async(request(
+            addr,
+            &addr.to_string(),
+            &format!("http://{addr}"),
+            &protocols,
+        )?);
+        let accept = async {
+            anyhow::Ok(tokio_tungstenite::accept_async(listener.accept().await?.0).await?)
+        };
+        let ((mut browser, response), mut daemon) =
+            tokio::try_join!(async { anyhow::Ok(upgrade.await?) }, accept)?;
+        assert_eq!(
+            response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
+            if startup { STARTUP_PROTOCOL } else { PROTOCOL }
+        );
+        if startup {
+            assert_eq!(next(&mut daemon).await?["method"], "initialize");
+        }
+        let (first, second) = (
+            DaemonMessage::text(large.clone()),
+            DaemonMessage::text(small),
+        );
+        let write = async {
+            daemon.send(first).await?;
+            daemon.send(second).await?;
+            anyhow::Ok(())
+        };
+        let receive = async {
+            let first = browser.next().await.context("large response")??;
+            if chunks {
+                let DaemonMessage::Binary(header) = first else {
+                    bail!("expected a binary length")
+                };
+                let size = u32::from_be_bytes(header[..].try_into()?) as usize;
+                assert_eq!(size, large.len());
+                let mut received = Vec::with_capacity(size);
+                while received.len() < size {
+                    let DaemonMessage::Binary(part) = browser.next().await.context("chunk")??
+                    else {
+                        bail!("expected a binary chunk")
+                    };
+                    assert_eq!(part.len(), (size - received.len()).min(64 * 1024));
+                    received.extend_from_slice(&part);
+                }
+                assert_eq!(received, large.as_bytes());
+            } else {
+                assert_eq!(first.into_text()?.as_str(), large);
+            }
+            assert_eq!(
+                browser
+                    .next()
+                    .await
+                    .context("small response")??
+                    .into_text()?
+                    .as_str(),
+                small
+            );
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::try_join!(write, receive)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn side_recent_discards_pending_results_after_an_account_change() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let socket = dir.path().join("recent.sock");

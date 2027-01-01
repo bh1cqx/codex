@@ -217,7 +217,7 @@ const ccxBoot = (() => {
   const catalogGzip = url.protocol === "wss:" && typeof DecompressionStream === "function";
   const startupProtocol = "codex-web-startup-v1";
   const connect = (token, route) => new WebSocket(url, [
-    "codex-web", `codex-token.${token}`,
+    "codex-web", `codex-token.${token}`, "codex-rpc-chunks-v1",
     ...(route ? [startupProtocol, `codex-route.${route}`, "codex-binary-prompt-files", ...(catalogGzip ? ["codex-catalog-gzip"] : [])] : []),
   ]);
 
@@ -247,6 +247,38 @@ const ccxBoot = (() => {
   }
 
   function orderedCatalogSocket(peer) {
+    peer.binaryType = "arraybuffer";
+    const chunkSize = 64 * 1024, maxSize = 128 * 1024 * 1024;
+    let parts = [], remaining = 0;
+    peer.addEventListener("close", () => { parts = []; remaining = 0; }, { once: true });
+    peer.addEventListener("message", event => {
+      if (!remaining && typeof event.data === "string") return;
+      event.stopImmediatePropagation();
+      if (peer.readyState !== WebSocket.OPEN) return;
+      try {
+        const data = event.data;
+        if (!(data instanceof ArrayBuffer)) throw Error();
+        if (!remaining) {
+          if (data.byteLength !== 4) throw Error();
+          remaining = new DataView(data).getUint32(0);
+          if (remaining <= chunkSize || remaining > maxSize) throw Error();
+        } else {
+          if (data.byteLength !== Math.min(chunkSize, remaining)) throw Error();
+          parts.push(new Uint8Array(data));
+          remaining -= data.byteLength;
+          if (!remaining) {
+            const decoder = new TextDecoder("utf-8", { fatal: true });
+            const text = parts.map(part => decoder.decode(part, { stream: true })).join("") + decoder.decode();
+            parts = [];
+            peer.dispatchEvent(new MessageEvent("message", { data: text, origin: event.origin }));
+          }
+        }
+      } catch {
+        parts = [];
+        remaining = 0;
+        peer.close(4000, "Invalid chunked message");
+      }
+    });
     if (!catalogGzip) return peer;
     // Preserve socket order across asynchronous inflation and the boot-to-app handoff.
     let tail, queuedBytes = 0;

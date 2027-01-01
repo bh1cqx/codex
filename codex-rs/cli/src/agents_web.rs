@@ -6,7 +6,6 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::extract::ws::Message as BrowserMessage;
-use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::middleware;
 use axum::middleware::Next;
@@ -17,6 +16,7 @@ use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use browser_socket::BrowserSocket as WebSocket;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::FsChangedNotification;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
@@ -87,6 +87,9 @@ const TOKEN_PREFIX: &str = "codex-token.";
 const STARTUP_PROTOCOL: &str = "codex-web-startup-v1";
 // Match the maximum response accepted by the native remote app-server client.
 const MAX_DAEMON_MESSAGE: usize = 128 << 20;
+
+#[path = "agents_web/browser_socket.rs"]
+mod browser_socket;
 
 #[path = "agents_web/daemon_drain.rs"]
 mod daemon_drain;
@@ -1169,6 +1172,7 @@ async fn upgrade(
     let Some(connection) = state.admit_request() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let chunks = browser_protocols(&headers).any(|p| p == browser_socket::CHUNKS_PROTOCOL);
     let initialize = startup_initialize(&headers);
     let protocol = if initialize.is_some() {
         STARTUP_PROTOCOL
@@ -1178,7 +1182,10 @@ async fn upgrade(
     ws.protocols([protocol])
         .on_upgrade(move |browser| async move {
             if let Err(error) = relay(
-                browser,
+                WebSocket {
+                    socket: browser,
+                    chunks,
+                },
                 daemon,
                 Arc::clone(&state),
                 connection,
@@ -1456,7 +1463,7 @@ async fn relay(
                     }
                     Ok(Some(BrowserRequest::WorkspaceTerminal(open))) => {
                         drop(restarts);
-                        return workspace_terminal::serve(browser, daemon, &state.cwd, open, &state.fresh_terminals).await;
+                        return workspace_terminal::serve(browser.socket, daemon, &state.cwd, open, &state.fresh_terminals).await;
                     }
                     Ok(Some(BrowserRequest::PrepareTerminal(id, thread))) => {
                         let ticket = state.fresh_terminals.prepare(&mut tab, thread);
