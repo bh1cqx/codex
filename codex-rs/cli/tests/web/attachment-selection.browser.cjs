@@ -99,16 +99,14 @@ async function ordinaryFiles(browser, binary) {
       };
     });
     if (binary) await page.addInitScript(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (...args) {
-        const request = put.apply(this, args);
-        if (this.name === "files" && !window.draftWritesReleased) {
-          window.releaseDraftWrites = () => { window.draftWritesReleased = true; };
-          const keepOpen = () => {
-            if (!window.draftWritesReleased) this.count().onsuccess = keepOpen;
-          };
-          keepOpen();
-        }
+      if (sessionStorage.getItem("ccx-draft-tab")) return;
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (...args) {
+        const request = open.apply(this, args);
+        if (args[0] === "ccx-draft-files") request.addEventListener("success", event => {
+          event.stopImmediatePropagation();
+          window.releaseDraftWrites = () => request.onsuccess.call(request, event);
+        }, { once: true });
         return request;
       };
     });
