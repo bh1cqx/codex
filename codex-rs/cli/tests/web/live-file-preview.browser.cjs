@@ -300,6 +300,15 @@ async function verify(browser, width) {
     }
     await ctx.addInitScript(() => {
       window.previewEvents = 0;
+      window.headingTitleReads = 0;
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+      Object.defineProperty(HTMLHeadingElement.prototype, "textContent", {
+        ...text,
+        get() {
+          if (this.closest("#file-preview-content")) window.headingTitleReads++;
+          return text.get.call(this);
+        },
+      });
       window.WebSocket = class extends WebSocket {
         constructor(...args) {
           super(...args);
@@ -373,9 +382,21 @@ async function verify(browser, width) {
       Math.abs((await paragraphOffset()) - offset) < 2,
       "reader stays on the same paragraph after a preceding insertion",
     );
+    await page.keyboard.press("Control+g");
+    const headings = dialog.locator("#file-preview-heading-select");
+    assert(await dialog.getByLabel("Line or range", { exact: true }).isVisible());
+    assert.equal(await headings.locator("option").count(), 0);
+    assert.equal(await page.evaluate(() => window.headingTitleReads), 0);
+    await hit(dialog.getByRole("button", { name: "Headings", exact: true }));
+    await headings.selectOption("registered");
+    assert.equal(await page.evaluate(() => window.headingTitleReads), 1);
     text = article("Ready");
     await change(fileWatch);
     await title("Ready").waitFor();
+    assert.deepEqual(await headings.locator("option").allTextContents(), ["Choose a heading", "Ready"]);
+    assert.equal(await headings.inputValue(), "");
+    await dialog.getByText("Headings changed. Choose a heading again.").waitFor();
+    await hit(dialog.getByRole("button", { name: "Cancel", exact: true }));
 
     await hit(dialog.getByRole("button", { name: "Source", exact: true }));
     const problem = dialog.locator("#file-preview-problem");

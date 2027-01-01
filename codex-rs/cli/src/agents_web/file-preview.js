@@ -427,15 +427,15 @@ function markLines(code, offsets, line) {
   return mark;
 }
 
+const previewHeadingSelector = ":is([data-markdown-level], h1, h2, h3, h4, h5, h6):not([data-incomplete-heading])";
+
 function previewHeadings(root) {
   const headings = [];
   const parents = [];
   const counts = new Map();
   const used = new Set();
   const suffix = new Map();
-  for (const heading of root.querySelectorAll(
-    ":is([data-markdown-level], h1, h2, h3, h4, h5, h6):not([data-incomplete-heading])",
-  )) {
+  for (const heading of root.querySelectorAll(previewHeadingSelector)) {
     const title = heading.textContent.trim().replace(/\s*\n\s*/g, " ");
     const base = title
       .toLowerCase()
@@ -1259,14 +1259,18 @@ export function installFilePreview({
     button.click();
   });
   let headings = [];
+  function indexedHeadings() {
+    return headings ??= previewHeadings(pane);
+  }
   function headingForAnchor(anchor) {
     if (!anchor) return;
     const slug = anchor.replace(/^#/, "").toLowerCase() || "#";
-    const exact = headings.find((h) => h.anchor === slug || h.node.id === anchor);
+    const items = indexedHeadings();
+    const exact = items.find((h) => h.anchor === slug || h.node.id === anchor);
     if (exact) return exact;
     const normalized = slug.normalize("NFC");
     let match;
-    for (const heading of headings) {
+    for (const heading of items) {
       if (heading.anchor.normalize("NFC") !== normalized) continue;
       if (match) return;
       match = heading;
@@ -1564,6 +1568,8 @@ export function installFilePreview({
     lineInput.removeAttribute("aria-invalid");
     cellInput.removeAttribute("aria-invalid");
     byteInput.removeAttribute("aria-invalid");
+    if (selected === "heading" && !headingSelect.length)
+      fillHeadings(headingForAnchor(current?.anchor)?.anchor);
     const input = goInputs[selected];
     input.focus();
     if (input !== headingFilter) input.select();
@@ -1574,7 +1580,7 @@ export function installFilePreview({
     const prompt = new Option("Choose a heading", "");
     options.append(prompt);
     const terms = headingFilter.value.normalize("NFC").toLowerCase().match(/\S+/gu);
-    for (const item of headings) {
+    for (const item of indexedHeadings()) {
       if (terms) {
         item.searchLabel ??= item.label.normalize("NFC").toLowerCase();
         if (!terms.every(term => item.searchLabel.includes(term))) continue;
@@ -1603,8 +1609,8 @@ export function installFilePreview({
       cellInput.value = current?.cell ?? "";
       byteInput.value = "";
       headingFilter.value = "";
-      if (headings.length) fillHeadings(headingForAnchor(current?.anchor)?.anchor);
-      setGoMode(!$("goto-cell").hidden ? "cell" : numeric || !headings.length ? "line" : "heading");
+      headingSelect.replaceChildren();
+      setGoMode(!$("goto-cell").hidden ? "cell" : numeric || $("goto-heading").hidden ? "line" : "heading");
     } else if (restoreFocus) goTo.focus({ preventScroll: true });
   }
   goTo.onclick = () => setLineForm(lineForm.hidden, false, false);
@@ -1714,7 +1720,7 @@ export function installFilePreview({
       return;
     }
     if (!headingSelect.hidden) {
-      const entry = headings.find((h) => h.anchor === headingSelect.value);
+      const entry = indexedHeadings().find((h) => h.anchor === headingSelect.value);
       if (!entry) return;
       setLineForm(false, true);
       if (current.anchor === entry.anchor) {
@@ -2138,7 +2144,7 @@ export function installFilePreview({
     const position = current;
     const previousHeading =
       !lineForm.hidden &&
-      headings.find((h) => h.anchor === headingSelect.value);
+      headings?.find((h) => h.anchor === headingSelect.value);
     const data = source;
     const target = sourceTarget();
     const requested = excerptPosition(position);
@@ -2392,26 +2398,27 @@ export function installFilePreview({
       });
     }
     if (coordinate && showTable) destination = pane.querySelector("td[data-cell-target]");
-    headings = markdown && mode === "rendered" ? previewHeadings(pane) : [];
+    const hasHeadings = markdown && mode === "rendered" && Boolean(pane.querySelector(previewHeadingSelector));
+    headings = hasHeadings ? undefined : [];
     if (!requested && markdown && mode === "rendered" && current.anchor) {
       destination = headingForAnchor(current.anchor)?.node;
       if (!destination)
         notes.push(data.truncated ? "The linked heading is outside this preview." : "No heading in this file matches the link.");
     }
-    $("goto-heading").hidden = !headings.length;
+    $("goto-heading").hidden = !hasHeadings;
     $("goto-position").hidden = !textPage;
-    goMode.hidden = !headings.length && !textPage && !showTable;
+    goMode.hidden = !hasHeadings && !textPage && !showTable;
     const goLabel = showTable ? (textPage ? "Go to cell, line or file position" : "Go to cell or line") : textPage
-      ? (headings.length ? "Go to line, heading or file position" : "Go to line or file position")
-      : (headings.length ? "Go to line or heading" : "Go to line");
+      ? (hasHeadings ? "Go to line, heading or file position" : "Go to line or file position")
+      : (hasHeadings ? "Go to line or heading" : "Go to line");
     goTo.setAttribute("aria-label", goLabel);
     goTo.title = goLabel;
     goTo.querySelector(".line-shortcut-label").textContent = goMode.hidden ? "Go to line" : "Go to…";
     if (!lineForm.hidden) {
-      if (headings.length) {
+      if (hasHeadings && headingSelect.length) {
         const selected =
           previousHeading &&
-          headings.find(
+          indexedHeadings().find(
             (h) =>
               h.label === previousHeading.label &&
               h.count === previousHeading.count &&
@@ -2422,7 +2429,7 @@ export function installFilePreview({
           $("line-error").textContent =
             "Headings changed. Choose a heading again.";
       }
-      if ((!headings.length && !headingSelect.hidden) || (!textPage && !byteInput.hidden) || (!showTable && !cellInput.hidden))
+      if ((!hasHeadings && !headingSelect.hidden) || (!textPage && !byteInput.hidden) || (!showTable && !cellInput.hidden))
         setGoMode("line");
     }
     notice(notes.join(" "));
