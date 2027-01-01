@@ -862,7 +862,26 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         ("/?view=file", "src"),
     ] {
         let response = static_asset(location.parse()?, HeaderMap::new()).await;
-        assert_eq!(response.headers()[header::LINK], hints.as_str());
+        let expected = match location {
+            "/?view=file" => format!(
+                "{hints}, <{}>; rel=preload; as=style, </file-preview.js>; rel=preload; as=script; crossorigin=anonymous",
+                urls["/file-window.css"]
+            ),
+            "/?view=diff" => format!(
+                "{hints}, </style.css?panel=viewer>; rel=preload; as=style, <{}>; rel=preload; as=script; crossorigin=anonymous, </patch-view.js>; rel=preload; as=script; crossorigin=anonymous",
+                urls["/diff-panel.js"]
+            ),
+            _ => hints.clone(),
+        };
+        assert_eq!(response.headers()[header::LINK], expected.as_str());
+        let mut conditional = HeaderMap::new();
+        conditional.insert(
+            header::IF_NONE_MATCH,
+            response.headers()[header::ETAG].clone(),
+        );
+        let cached = static_asset(location.parse()?, conditional).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()[header::LINK], expected.as_str());
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));

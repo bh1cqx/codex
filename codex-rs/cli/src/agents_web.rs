@@ -753,6 +753,32 @@ fn historical_asset(path: &str) -> bool {
             .any(|path| path.strip_prefix('/') == Some(name))
 }
 
+fn viewer_preload(stylesheet: &str, modules: &[&str]) -> HeaderValue {
+    let base = &ASSET_MANIFEST.urls["/style.css"];
+    let mut hints =
+        format!("<{base}>; rel=preload; as=style, <{stylesheet}>; rel=preload; as=style");
+    // Fetch the bytes before the document's import map resolves module dependencies.
+    for module in modules {
+        hints.push_str(&format!(
+            ", <{module}>; rel=preload; as=script; crossorigin=anonymous"
+        ));
+    }
+    HeaderValue::from_str(&hints).expect("bundled asset URLs are valid header values")
+}
+
+static FILE_WINDOW_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
+    viewer_preload(
+        &ASSET_MANIFEST.urls["/file-window.css"],
+        &["/file-preview.js"],
+    )
+});
+static DIFF_WINDOW_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
+    viewer_preload(
+        "/style.css?panel=viewer",
+        &[&ASSET_MANIFEST.urls["/diff-panel.js"], "/patch-view.js"],
+    )
+});
+
 struct StaticAsset {
     body: (&'static [u8], &'static str),
     gzip: (&'static [u8], &'static str),
@@ -905,6 +931,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         ("/style.css", Some("panel=viewer")) => Some("/viewer.css"),
         _ => None,
     };
+    let mut preload = &STYLESHEET_PRELOAD;
     let (asset, content_type) = match bundled.or(module).or(style).unwrap_or(path) {
         "/" => {
             let mut params =
@@ -915,8 +942,14 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
                 let view = params.find(|(name, _)| name == "view");
                 match view.as_ref().map(|(_, value)| value.as_ref()) {
                     Some("session") => 1,
-                    Some("diff") => 2,
-                    Some("file") => 3,
+                    Some("diff") => {
+                        preload = &DIFF_WINDOW_PRELOAD;
+                        2
+                    }
+                    Some("file") => {
+                        preload = &FILE_WINDOW_PRELOAD;
+                        3
+                    }
                     _ => 4,
                 }
             };
@@ -974,7 +1007,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     if path == "/" {
         response
             .headers_mut()
-            .insert(header::LINK, STYLESHEET_PRELOAD.clone());
+            .insert(header::LINK, LazyLock::force(preload).clone());
     }
     let coding = match encoding {
         AssetEncoding::Brotli => Some("br"),
