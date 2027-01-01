@@ -838,7 +838,7 @@
 #session-list .opening-excerpt {
   visibility: hidden;
 }
-#catalog-preview[data-opening] :is(footer, .catalog-preview-prompt, .catalog-preview-reply) { display: none; }
+#catalog-preview[data-opening] :is(#catalog-preview-prev, #catalog-preview-next, .catalog-preview-prompt, .catalog-preview-reply) { display: none; }
 #catalog-preview[data-opening] #catalog-preview-directory { white-space: pre-wrap; overflow-wrap: anywhere; opacity: 1; }
 .opening-row-preview { z-index: 2; }
 #session-list[data-boot-rows] :is(.row-pin, .row-more) {

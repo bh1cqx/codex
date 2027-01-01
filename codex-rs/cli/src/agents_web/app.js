@@ -5044,6 +5044,7 @@ function openCatalogPreview(id, selection, opening) {
   $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
   if (!catalogPreview) return;
+  if (opening?.pressed) pressedPreviewAction = catalogPreview.primary;
   if (!opening || !previewPanel.open) {
     previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
     previewPanel.showModal();

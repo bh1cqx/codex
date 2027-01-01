@@ -1090,6 +1090,7 @@ const ccxBoot = (() => {
       const directory = document.getElementById("catalog-preview-directory");
       directory.disabled = false;
       if (!adopt) {
+        document.getElementById("catalog-preview-tab").hidden = true;
         if (panel.open) panel.close();
         for (const key of ["title", "directory", "badge", "status", "position"])
           document.getElementById("catalog-preview-" + key).replaceChildren();
@@ -1137,6 +1138,35 @@ const ccxBoot = (() => {
       };
       view.paint();
       directory.disabled = true;
+      const open = part("open"), tab = part("tab");
+      tab.hidden = false;
+      const activate = event => {
+        if (event.defaultPrevented || (event.type === "auxclick" && event.button !== 1)) return;
+        event.stopImmediatePropagation();
+        if ((event.detail && view.pressed !== event.currentTarget) ||
+            openingDetails !== view || !panel.open || !current()) return;
+        view.pressed = null;
+        if (event.type === "keydown" || event.currentTarget === tab || event.button === 1 || event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          openCatalogTab(view.id);
+        } else {
+          endOpeningDetails();
+          row.click();
+        }
+      };
+      for (const button of [open, tab]) {
+        button.addEventListener("pointerdown", () => { view.pressed = button; }, options);
+        button.addEventListener("pointercancel", () => { view.pressed = null; }, options);
+        button.addEventListener("keydown", event => {
+          if ((event.key !== "Enter" && event.key !== " ") || event.isComposing || event.keyCode === 229) return;
+          if (event.repeat) event.preventDefault();
+          else {
+            view.pressed = button;
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) activate(event);
+          }
+        }, options);
+        for (const type of ["click", "auxclick"]) button.addEventListener(type, activate, { ...options, capture: true });
+      }
       view.selecting = () => {
         const range = window.getSelection();
         return range && !range.isCollapsed && (panel.contains(range.anchorNode) || panel.contains(range.focusNode));

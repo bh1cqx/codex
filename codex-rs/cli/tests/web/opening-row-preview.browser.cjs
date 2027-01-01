@@ -11,7 +11,7 @@ const rows = ids.map((id, i) => ({
   historyMode: "paginated", canAcceptDirectInput: true,
 }));
 async function verify(browser, mode) {
-  const phone = mode === "tap";
+  const phone = mode === "tap" || mode === "preview-open";
   const page = await browser.newPage({ viewport: { width: phone ? 390 : 1280, height: 850 }, hasTouch: phone, isMobile: phone });
   const gate = Promise.withResolvers(), writes = [], errors = [];
   let peer;
@@ -75,8 +75,40 @@ async function verify(browser, mode) {
       await expect(preview.locator("#catalog-preview-directory")).toHaveText(rows[0].cwd);
       await expect(preview.locator("#catalog-preview-badge")).toHaveText("Idle");
       await expect(preview.locator(".catalog-preview-prompt")).toBeHidden();
-      await expect(preview.getByRole("button", { name: "Open session" })).toBeHidden();
+      const open = preview.getByRole("button", { name: "Open session", exact: true });
+      const tab = preview.getByRole("button", { name: "Open in new tab", exact: true });
+      await expect(open).toBeVisible();
+      await expect(tab).toBeVisible();
       assert.deepEqual(writes, []);
+      if (mode === "preview-open") {
+        await open.tap();
+        await expect(preview).toBeHidden();
+        await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[0]);
+        gate.resolve();
+        await expect(page.locator("#connection-label")).toHaveText("Connected");
+        return;
+      }
+      if (["preview-tab", "hold-open", "hold-tab"].includes(mode)) {
+        await page.evaluate(() => { window.openedTabs = []; window.open = (...args) => { window.openedTabs.push(args); return null; }; });
+        if (mode === "hold-open") {
+          const box = await open.boundingBox();
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await page.mouse.down();
+        } else if (mode === "hold-tab") {
+          await tab.focus();
+          await page.keyboard.down("Space");
+        } else {
+          await tab.press("Enter");
+          await open.press("Control+Enter");
+          await open.click({ button: "middle" });
+          await open.click({ modifiers: ["Control"] });
+          const expected = [origin + "/?thread=" + ids[0] + "&view=session#token=fixture", "_blank", "noopener,noreferrer"];
+          assert.deepEqual(await page.evaluate(() => window.openedTabs), Array(4).fill(expected));
+        }
+        await expect(preview).toBeVisible();
+        assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+        assert.deepEqual(writes, []);
+      }
       if (mode === "cancel") {
         await close.press("Escape");
         await expect(preview).toBeHidden();
@@ -104,6 +136,25 @@ async function verify(browser, mode) {
     await expect(page.locator("#session-list")).not.toHaveAttribute("data-boot-rows", "");
     if (["cancel", "account", "route", "discard"].includes(mode)) await expect(preview).toBeHidden();
     else {
+      if (mode === "hold-open") {
+        const open = preview.getByRole("button", { name: "Open session", exact: true });
+        const box = await open.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.up();
+        if (await preview.isVisible()) {
+          // A native button can cancel a drag when the dialog changes size.
+          assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+          assert.deepEqual(writes, []);
+          await open.click();
+        }
+        await expect(preview).toBeHidden();
+        await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[0]);
+        return;
+      } else if (mode === "hold-tab") {
+        await page.keyboard.up("Space");
+        await expect.poll(() => page.evaluate(() => window.openedTabs.length)).toBe(1);
+        assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+      }
       if (held) {
         await expect(action).toBeFocused();
         if (mode === "held-pointer") await page.mouse.up();
@@ -118,7 +169,9 @@ async function verify(browser, mode) {
       await expect(preview.locator("#catalog-preview-prompt")).toHaveText("Latest prompt");
       await expect(preview.locator("#catalog-preview-reply")).toHaveText("Latest reply");
       await expect(preview.getByRole("button", { name: "Open session" })).toBeVisible();
-      await expect(close).toBeFocused();
+      if (mode === "preview-tab") await expect(preview.locator("#catalog-preview-open")).toBeFocused();
+      else if (mode === "hold-tab") await expect(preview.locator("#catalog-preview-tab")).toBeFocused();
+      else await expect(close).toBeFocused();
       if (mode !== "search") {
         await preview.getByRole("button", { name: "Next session" }).click();
         await expect(preview.locator("#catalog-preview-title")).toHaveText(rows[1].name);
@@ -142,6 +195,6 @@ async function verify(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch();
   try {
-    for (const mode of ["key", "tap", "search", "selection", "held-key", "held-pointer", "cancel", "account", "route", "discard", "another-dialog", "primary"]) await verify(browser, mode);
+    for (const mode of ["preview-open", "preview-tab", "hold-open", "hold-tab", "key", "tap", "search", "selection", "held-key", "held-pointer", "cancel", "account", "route", "discard", "another-dialog", "primary"]) await verify(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
