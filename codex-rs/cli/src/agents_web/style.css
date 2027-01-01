@@ -1483,7 +1483,8 @@ kbd {
 .linked-session-result > .icon:last-child {
   color: var(--muted);
 }
-.row-more {
+.row-more,
+.opening-row-preview {
   position: absolute;
   inset-inline-end: 0;
   top: 50%;
@@ -1495,6 +1496,7 @@ kbd {
   border-radius: 6px;
   color: var(--muted);
 }
+.opening-row-preview:hover,
 .row-more:hover,
 .row-more[aria-expanded="true"] {
   color: var(--ink);
@@ -1821,7 +1823,7 @@ kbd {
     padding-inline-end: calc(44px + var(--row-terminal-space, 0px));
   }
   .row-terminal { inset-inline-end: 44px; }
-  .row-more {
+  .row-more, .opening-row-preview {
     width: 44px;
     height: 44px;
   }

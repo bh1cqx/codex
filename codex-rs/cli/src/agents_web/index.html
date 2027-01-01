@@ -715,6 +715,9 @@
             <template id="opening-catalog-group">
               <li class="group-row"><h2><span class="group-toggle"><span class="group-label"></span><span class="group-count"></span></span></h2></li>
             </template>
+            <template id="opening-preview-control">
+              <button type="button" class="opening-row-preview" aria-label="Preview session" title="Preview session (P)" aria-haspopup="dialog" aria-controls="catalog-preview"><svg class="icon" aria-hidden="true"><use href="#thought" /></svg></button>
+            </template>
             <template id="opening-catalog-side">
               <li><button type="button" class="catalog-side-chat" data-query-result><svg class="icon" aria-hidden="true"><use href="#side-chat-icon" /></svg><bdi></bdi><span class="pill" data-status="working">Active</span></button></li>
             </template>
@@ -1935,6 +1938,7 @@
             <ul id="catalog-preview-draft-files" aria-labelledby="catalog-preview-files-heading"></ul>
           </div>
         </section>
+        <section id="catalog-preview-opening-excerpt" hidden><h4>Catalog excerpt</h4><p dir="auto"></p></section>
         <section class="catalog-preview-prompt">
           <div class="preview-message-heading"><h4>Latest prompt</h4>
             <button id="catalog-preview-prompt-read" data-role="prompt" type="button" aria-controls="catalog-preview-prompt" aria-expanded="false" hidden>Read full prompt</button></div>

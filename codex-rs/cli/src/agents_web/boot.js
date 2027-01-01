@@ -995,6 +995,7 @@ const ccxBoot = (() => {
     updateOpeningActivity(counts);
   }
   function clearCatalog() {
+    endOpeningDetails();
     if (catalogPeer) hideCatalog();
     else openingCatalogRows?.clear();
   }
@@ -1009,6 +1010,7 @@ const ccxBoot = (() => {
     snippet.classList.add("opening-excerpt", "paired-preview");
   }
   function hideCatalog(restoreFocus = false) {
+    endOpeningDetails();
     if (catalogPeer) {
       catalogPeer = undefined;
       releaseOpeningPages();
@@ -1039,10 +1041,102 @@ const ccxBoot = (() => {
     pill.statusMatch = match;
     if (key === "approval" || key === "input") row.dataset.attention = key;
     else delete row.dataset.attention;
+    if (openingDetails?.row === row) openingDetails.paint?.();
+  }
+  let openingDetails, openingDetailsChanged;
+  function endOpeningDetails(adopt = false, restore = false) {
+    const view = openingDetails;
+    if (!view) return;
+    openingDetails = undefined;
+    view.watch.abort();
+    const panel = document.getElementById("catalog-preview");
+    if (panel?.hasAttribute("data-opening")) {
+      delete panel.dataset.opening;
+      const excerpt = document.getElementById("catalog-preview-opening-excerpt");
+      excerpt.hidden = true;
+      excerpt.lastElementChild.textContent = "";
+      const directory = document.getElementById("catalog-preview-directory");
+      directory.disabled = false;
+      if (!adopt) {
+        if (panel.open) panel.close();
+        for (const key of ["title", "directory", "badge", "status", "position"])
+          document.getElementById("catalog-preview-" + key).replaceChildren();
+        directory.parentElement.hidden = true;
+      }
+    }
+    if (adopt) return view;
+    if (restore && !document.querySelector("dialog[open]")) {
+      const row = view.row.isConnected ? view.row : document.getElementById("session-entry-" + view.id)?.querySelector(".session-row");
+      (view.trigger.isConnected && view.trigger.getClientRects().length ? view.trigger : row)?.focus({ preventScroll: true });
+    }
+  }
+  function showOpeningDetails(entry, trigger) {
+    const row = entry.querySelector(".session-row"), peer = catalogPeer ?? pending;
+    const current = () => !document.hidden && sameVisit() && !direct && peer?.readyState === WebSocket.OPEN &&
+      openingCatalogRows?.get(row.dataset.threadId) === entry && entry.closest("#session-list[data-boot-rows]");
+    if (!current() || document.querySelector("dialog[open]")) return;
+    endOpeningDetails();
+    const watch = new AbortController(), options = { signal: watch.signal };
+    const view = openingDetails = { id: row.dataset.threadId, row, trigger, watch };
+    const dismiss = () => endOpeningDetails();
+    peer.addEventListener("close", dismiss, options);
+    window.addEventListener("pagehide", dismiss, options);
+    function show() {
+      const panel = document.getElementById("catalog-preview");
+      if (!panel || !current() || document.querySelector("dialog[open]")) return dismiss();
+      panel.dataset.opening = "";
+      const part = key => document.getElementById("catalog-preview-" + key);
+      const directory = part("directory"), excerpt = part("opening-excerpt");
+      const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+      view.paint = () => {
+        const thread = entry.openingThread;
+        if (!thread) return;
+        text(part("title"), entry.openingTitle.fullTitle);
+        text(directory, thread.cwd || "");
+        directory.parentElement.hidden = !directory.textContent;
+        const badge = row.querySelector(".pill"), host = part("badge");
+        if (!badge?.dataset.status || badge.dataset.status === "unknown") host.replaceChildren();
+        else if (!host.firstElementChild?.isEqualNode(badge)) host.replaceChildren(badge.cloneNode(true));
+        const preview = typeof thread.preview === "string" ? promptPreviewLabel(thread.preview.trim()) : "";
+        text(excerpt.lastElementChild, preview !== entry.openingTitle.fullTitle ? catalogLabel(preview) : "");
+        excerpt.hidden = !excerpt.lastElementChild.textContent;
+        const rows = Array.from(entry.parentElement.querySelectorAll(".session-row[data-thread-id]"));
+        text(part("position"), (rows.indexOf(row) + 1) + " of " + rows.length);
+      };
+      view.paint();
+      directory.disabled = true;
+      view.selecting = () => {
+        const range = window.getSelection();
+        return range && !range.isCollapsed && (panel.contains(range.anchorNode) || panel.contains(range.focusNode));
+      };
+      document.addEventListener("selectionchange", () => {
+        if (!view.selecting()) openingDetailsChanged?.();
+      }, options);
+      part("status").textContent = "Loading session details…";
+      part("status").hidden = false;
+      const close = event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        endOpeningDetails(false, true);
+      };
+      part("close").addEventListener("click", close, { ...options, capture: true });
+      panel.addEventListener("cancel", close, { ...options, capture: true });
+      panel.addEventListener("close", () => { if (!panel.open && openingDetails === view) dismiss(); }, options);
+      panel.showModal();
+      part("close").focus({ preventScroll: true });
+    }
+    if (document.readyState === "loading" && !document.getElementById("catalog-preview-next")) {
+      const cancel = event => { if (!view.paint && (event.type === "pointerdown" || event.key === "Escape")) dismiss(); };
+      window.addEventListener("pointerdown", cancel, options);
+      window.addEventListener("keydown", cancel, options);
+      document.addEventListener("readystatechange", show, { ...options, once: true });
+    } else show();
+    return true;
   }
   function openingRowTemplate() {
     const entry = document.getElementById("catalog-session-row").content.firstElementChild.cloneNode(true);
     const button = entry.querySelector(".session-row");
+    entry.firstElementChild.append(document.getElementById("opening-preview-control").content.cloneNode(true));
     button.removeAttribute("aria-haspopup");
     button.removeAttribute("aria-controls");
     button.removeAttribute("aria-expanded");
@@ -1060,7 +1154,20 @@ const ccxBoot = (() => {
     const entry = openingRow.cloneNode(true);
     const button = entry.querySelector(".session-row");
     button.dataset.threadId = id;
-    button.onkeydown = button.onpointerdown = event => pressRow(event, button);
+    const preview = entry.querySelector(".opening-row-preview");
+    const title = entry.querySelector(".row-title > bdi");
+    title.id = "opening-title-" + id;
+    preview.setAttribute("aria-describedby", title.id);
+    preview.onpointerdown = event => { if (event.button === 0) preview.focus({ preventScroll: true }); };
+    preview.onclick = () => showOpeningDetails(entry, preview);
+    button.setAttribute("aria-keyshortcuts", "P");
+    button.onpointerdown = event => pressRow(event, button);
+    button.onkeydown = event => {
+      if (event.key === "p" && !event.repeat && !event.defaultPrevented && !event.isComposing &&
+          event.keyCode !== 229 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+          document.activeElement === button && showOpeningDetails(entry, button)) event.preventDefault();
+      else pressRow(event, button);
+    };
     button.onauxclick = event => {
       if (event.button !== 1 || event.defaultPrevented || !button.isConnected ||
           button.closest("[data-boot-rows]") !== list) return;
@@ -1214,6 +1321,7 @@ const ccxBoot = (() => {
         for (const row of rows) {
           const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
           openingCatalogRows.set(row.id, entry);
+          entry.openingThread = row;
           entry.openingNeedsInput = catalogNeedsInput(row);
           paintOpeningStatus(entry, openingStatuses?.get(row.id) ?? row.status, match);
           const title = entry.querySelector(".row-title > bdi");
@@ -1256,6 +1364,10 @@ const ccxBoot = (() => {
         watchCatalogTitles(list);
         list.setAttribute("data-boot-rows", "");
         list.append(batch);
+      }
+      if (openingDetails) {
+        if (!openingDetails.row.isConnected) endOpeningDetails();
+        else openingDetails.paint?.();
       }
       const empty = document.getElementById("list-empty");
       empty.hidden = pins.length + recent.length > 0;
@@ -1578,7 +1690,8 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     preferencesLoading, loadPreferencesEditor, watchControlIntent, fileWindowStyles,
-    newSessionForm, stopCreateOffer,
+    newSessionForm, stopCreateOffer, endOpeningDetails,
+    get openingDetails() { return openingDetails; },
     handleNewSession(open, accept) {
       document.getElementById("new-session").onclick = open;
       if (accept && createVisit?.adopted && openingCreate?.current()) {
@@ -1619,7 +1732,7 @@ const ccxBoot = (() => {
       list.removeAttribute("data-boot-rows");
     },
     appendOpeningExcerpt,
-    handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
+    handleCatalogPress(open, sync, refreshPreview) { openCatalogRow = open; syncOpeningSelection = sync; openingDetailsChanged = refreshPreview; },
     handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
     watchCatalogTitles, setCatalogTitleHover, renderCatalogMatch, appendSearchMatch, matchSlice, excerptBounds,
     finishPreview() { if (!pending && previewShown) clearPreview(); },

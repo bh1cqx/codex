@@ -599,6 +599,7 @@ const client = createAgentClient({
     if (diffReviewAccount !== next.catalogAccount) {
       if (diffReviewAccount !== undefined) {
         ccxBoot.stopCreateOffer();
+        ccxBoot.endOpeningDetails();
         if (reconnectFilter && reconnectFilter.account !== diffReviewAccount)
           reconnectFilter = null;
         pendingDraftIdentity = null;
@@ -5026,7 +5027,7 @@ for (const control of previewPanel.querySelectorAll(".preview-message-heading bu
     }
   };
 }
-function openCatalogPreview(id, selection) {
+function openCatalogPreview(id, selection, opening) {
   if (draftScope.pending || accountResetting || !previewMember(id)) return;
   // Keep the browsing order fixed while the background list receives live updates.
   const ids = selection || Array.from(
@@ -5035,7 +5036,7 @@ function openCatalogPreview(id, selection) {
     ),
     (row) => row.dataset.threadId,
   );
-  const trigger = document.activeElement;
+  const trigger = opening?.trigger ?? document.activeElement;
   catalogPreview = {
     id, ids, trigger, origin: id, account: state.catalogAccount, selected: Boolean(selection),
   };
@@ -5043,10 +5044,12 @@ function openCatalogPreview(id, selection) {
   $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
   if (!catalogPreview) return;
-  previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
-  previewPanel.showModal();
+  if (!opening || !previewPanel.open) {
+    previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
+    previewPanel.showModal();
+    $("catalog-preview-close").focus({ preventScroll: true });
+  }
   fitPreviewDirectory();
-  $("catalog-preview-close").focus({ preventScroll: true });
 }
 function previewEntries() {
   const view = catalogPreview;
@@ -5135,6 +5138,19 @@ function syncPreviewDraft(id) {
   if (section.hidden !== hidden) section.hidden = hidden;
 }
 function syncCatalogPreview(calendarChanged = false) {
+  const opening = ccxBoot.openingDetails;
+  if (opening) {
+    if (accountResetting || state.mainId || state.connection === "disconnected") ccxBoot.endOpeningDetails();
+    else if (state.connection === "connected" && !draftScope.pending) {
+      if (previewMember(opening.id)) {
+        if (opening.selecting?.()) return;
+        ccxBoot.endOpeningDetails(true);
+        return openCatalogPreview(opening.id, null, opening);
+      }
+      if (state.catalogStatus === "ready" && !$("session-list").hasAttribute("data-boot-rows"))
+        ccxBoot.endOpeningDetails();
+    }
+  }
   const view = catalogPreview;
   if (!view) return;
   if (draftScope.pending || accountResetting || view.account !== state.catalogAccount)
@@ -7043,9 +7059,15 @@ function sessionRow(thread, branchName, displayStatus, lastTurnFailed) {
   const row = li.querySelector(".session-row");
   if (opening) {
     ccxBoot.openingCatalogRows.set(thread.id, null);
+    const preview = li.querySelector(".opening-row-preview");
+    if (preview === document.activeElement) {
+      preview.onclick = () => openCatalogPreview(thread.id);
+      preview.addEventListener("blur", () => preview.remove(), { once: true });
+    } else preview?.remove();
     li.openingSides?.remove();
     delete li.openingSides;
     delete li.openingTitle;
+    delete li.openingThread;
     delete li.openingNeedsInput;
     row.onkeydown = row.onpointerdown = row.onauxclick = null;
     row.setAttribute("aria-haspopup", "menu");
@@ -23895,7 +23917,7 @@ ccxBoot.handleCatalogPress?.((id, opening, event, side) => {
 }, () => {
   if (ccxBoot.handshake.showingCatalog) catalogOwner = state.catalogAccount;
   sessionSelection.sync();
-});
+}, schedule);
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
