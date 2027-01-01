@@ -31,6 +31,27 @@
         <div id="dialog-actions" class="actions"></div>
       </form>
     </dialog>
+    <template id="create-session-form">
+      <div>
+        <div class="directory-field-row">
+          <label>Working directory (optional)<input class="answer-field" placeholder="Use the launch directory" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
+        </div>
+        <small id="create-directory-hint" role="status">Loading session controls…</small>
+        <details class="new-session-options">
+          <summary>Advanced options</summary>
+          <label>Reasoning summaries<select class="answer-field" aria-describedby="new-session-summary-hint">
+            <option value="">Use configured default</option>
+            <option value="auto">Auto</option>
+            <option value="concise">Concise</option>
+            <option value="detailed">Detailed</option>
+            <option value="none">None</option>
+          </select></label>
+          <small id="new-session-summary-hint">Applies to this session when the model supports summaries.</small>
+        </details>
+      </div>
+      <button type="button" class="secondary">Cancel</button>
+      <button type="submit" class="primary" disabled>Create session</button>
+    </template>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="terminal" viewBox="0 0 24 24">
         <path d="m5 6 6 6-6 6m8 0h6" />

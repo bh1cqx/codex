@@ -598,6 +598,7 @@ const client = createAgentClient({
     if (accountResetting) return;
     if (diffReviewAccount !== next.catalogAccount) {
       if (diffReviewAccount !== undefined) {
+        ccxBoot.stopCreateOffer();
         if (reconnectFilter && reconnectFilter.account !== diffReviewAccount)
           reconnectFilter = null;
         pendingDraftIdentity = null;
@@ -20597,7 +20598,8 @@ function directoryPathField(field, pathHint, initial) {
     });
   }
   pathHint.textContent = "Escaped path. Use \\\\ for a backslash, \\n, \\r or \\t for line breaks and tabs, \\x20 for a space, or \\uXXXX for Unicode.";
-  selectPath(initial);
+  if (initial === null) setPathEscaping(false);
+  else selectPath(initial);
   let selectingAll = false;
   field.addEventListener("beforeinput", () => {
     selectingAll =
@@ -20612,8 +20614,12 @@ function directoryPathField(field, pathHint, initial) {
   return { select: selectPath, value: workingDirectory };
 }
 
-function directoryFieldRow(label, field, getPath, fallback, choose, enabled = () => true) {
+function directoryFieldRow(label, field, getPath, fallback, choose, enabled) {
   const row = el("div", "directory-field-row");
+  row.append(label, directoryBrowseButton(field, getPath, fallback, choose, enabled));
+  return row;
+}
+function directoryBrowseButton(field, getPath, fallback, choose, enabled = () => true) {
   const account = state.catalogAccount;
   const current = () => field.isConnected && $("dialog").open && state.connection === "connected"
     && state.catalogAccount === account && !field.readOnly && !field.disabled && enabled();
@@ -20634,8 +20640,7 @@ function directoryFieldRow(label, field, getPath, fallback, choose, enabled = ()
   });
   browse.setAttribute("aria-haspopup", "dialog");
   browse.setAttribute("aria-controls", "host-directory-dialog");
-  row.append(label, browse);
-  return row;
+  return browse;
 }
 
 function recentDirectories(field, choose, forFilter = false, showFullPaths = false) {
@@ -21471,13 +21476,14 @@ $("filter-directory").onclick = () => {
   };
   refreshDialog();
 };
-function editDialog(mode, target = state?.thread, project, terminalFolderFinished) {
+function editDialog(mode, target = state?.thread, project, terminalFolderFinished, opening) {
   const sideArchive = mode === "archive-side";
   if (sessionWindow && mode !== "rename" && !sideArchive) return;
   const id = target?.id;
   const parentId = state?.mainId;
   const account = state.catalogAccount;
   const creating = mode === "create";
+  const create = creating ? opening ?? ccxBoot.newSessionForm() : null;
   const archiving = mode === "archive" || sideArchive;
   const title = creating
     ? "New session"
@@ -21487,7 +21493,7 @@ function editDialog(mode, target = state?.thread, project, terminalFolderFinishe
         ? "Archive session?"
         : "Rename session";
   let field, body, summary, pathHint;
-  let pathInput;
+  let pathInput, directoryChoices;
 
   if (archiving) {
     body = el(
@@ -21505,75 +21511,45 @@ function editDialog(mode, target = state?.thread, project, terminalFolderFinishe
         body.append(identity);
       }
     }
-  } else {
-    body = el(
-      "label",
-      "",
-      creating ? "Working directory (optional)" : "Session name",
-    );
-    field = el("input", "answer-field");
-    field.required = !creating;
-    field.autocomplete = "off";
-    if (creating) {
-      field.placeholder = "Use the launch directory";
-      pathHint = el("small");
-      pathHint.id = "create-directory-hint";
-      pathInput = directoryPathField(field, pathHint, target?.cwd ?? "");
-      field.spellcheck = false;
-      field.setAttribute("autocapitalize", "none");
-    } else
-      field.value =
-        sideSelected() && target?.id === state.selectedId
-          ? selectedSideTitle()
-          : threadTitle(target, "");
-    body.append(field);
-    if (creating) {
-      const label = body;
-      const advanced = el("details", "new-session-options");
-      const summaryLabel = el("label", "", "Reasoning summaries");
-      summary = el("select", "answer-field");
-      summary.append(new Option("Use configured default", ""));
-      for (const name of ["Auto", "Concise", "Detailed", "None"])
-        summary.append(new Option(name, name.toLowerCase()));
-      const hint = el(
-        "small",
-        "",
-        "Applies to this session when the model supports summaries.",
-      );
-      hint.id = "new-session-summary-hint";
-      summary.setAttribute("aria-describedby", hint.id);
-      summaryLabel.append(summary);
-      advanced.append(
-        el("summary", "", "Advanced options"),
-        summaryLabel,
-        hint,
-      );
-      body = el("div");
-      if (project) {
-        const projectRow = el("p", "create-project-name");
-        const name = el("bdi", "", project.label);
-        name.title = project.id;
-        projectRow.append(icon("folder"), el("span", "", "Project"), name);
-        body.append(projectRow);
-      }
-      const chooseFolder = path => {
-        pathInput.select(path);
-        field.dispatchEvent(new Event("input"));
-        submit.focus({ preventScroll: true });
-      };
-      body.append(
-        directoryFieldRow(label, field, pathInput.value, target?.cwd, chooseFolder, () => !pending),
-        pathHint,
-        recentDirectories(field, chooseFolder).section,
-        advanced,
-      );
+  } else if (creating) {
+    ({ body, field } = create);
+    pathHint = body.querySelector("#create-directory-hint");
+    pathHint.removeAttribute("role");
+    const initial = opening && (opening.edited || field.value) ? null : target?.cwd ?? "";
+    pathInput = directoryPathField(field, pathHint, initial);
+    const advanced = body.querySelector("details");
+    summary = advanced.querySelector("select");
+    if (project) {
+      const projectRow = el("p", "create-project-name");
+      const name = el("bdi", "", project.label);
+      name.title = project.id;
+      projectRow.append(icon("folder"), el("span", "", "Project"), name);
+      body.prepend(projectRow);
     }
+    const chooseFolder = path => {
+      pathInput.select(path);
+      field.dispatchEvent(new Event("input"));
+      submit.focus({ preventScroll: true });
+    };
+    body.querySelector(".directory-field-row").append(
+      directoryBrowseButton(field, pathInput.value, target?.cwd, chooseFolder, () => !pending),
+    );
+    directoryChoices = recentDirectories(field, chooseFolder);
+    advanced.before(directoryChoices.section);
+  } else {
+    body = el("label", "", "Session name");
+    field = el("input", "answer-field");
+    field.required = true;
+    field.autocomplete = "off";
+    field.value = sideSelected() && target?.id === state.selectedId
+      ? selectedSideTitle() : threadTitle(target, "");
+    body.append(field);
   }
-  const cancel = button("Cancel", "secondary", () => $("dialog").close());
-  const submit = el(
+  const cancel = create?.cancel ?? button("Cancel", "secondary", () => $("dialog").close());
+  const submit = create?.submit ?? el(
     "button",
     archiving ? "secondary danger" : "primary",
-    creating ? "Create session" : archiving ? "Archive" : "Save name",
+    archiving ? "Archive" : "Save name",
   );
   submit.type = "submit";
   let pending = false;
@@ -21705,7 +21681,15 @@ function editDialog(mode, target = state?.thread, project, terminalFolderFinishe
       { once: true },
     );
   }
-  dialog(title, body, [cancel, submit], account);
+  submit.disabled = false;
+  if (opening) dialogAccount = account;
+  else dialog(title, body, [cancel, submit], account);
+  if (creating && state.catalogStatus !== "ready") {
+    refreshDialog = () => {
+      directoryChoices.update(catalogDirectories());
+      if (state.catalogStatus === "ready") refreshDialog = null;
+    };
+  }
   if (sideArchive) {
     cancel.focus({ preventScroll: true });
     refreshDialog = () => {
@@ -21718,8 +21702,8 @@ function editDialog(mode, target = state?.thread, project, terminalFolderFinishe
     };
   }
 }
-$("new-session").onclick = () =>
-  editDialog("create", { cwd: catalogDirectory });
+let openingCreateVisit = true;
+const openNewSession = () => editDialog("create", { cwd: catalogDirectory });
 function canRenameTitle() {
   const side = sideSelected();
   return (
@@ -23708,7 +23692,12 @@ function render() {
     }
     return;
   }
-  $("new-session").disabled = !online;
+  if (openingCreateVisit && (online || state.connection === "disconnected")) {
+    openingCreateVisit = false;
+    const form = ccxBoot.handleNewSession(openNewSession, online && !state.mainId);
+    if (form) editDialog("create", { cwd: catalogDirectory }, undefined, undefined, form);
+  }
+  if (!openingCreateVisit) $("new-session").disabled = !online;
   workspaceTerminal.setSessionCreationEnabled(online && !accountResetting && !draftScope.pending);
   $("saved-views").disabled = !online;
   $("refresh").disabled = !online || pendingButtons.has($("refresh"));

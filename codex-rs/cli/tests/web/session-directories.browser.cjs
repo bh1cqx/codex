@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 async function verify(browser, mobile) {
@@ -152,12 +152,12 @@ async function verify(browser, mobile) {
     await fresh.close();
     await page.locator("#query").fill("");
     await page.locator("#open-decision-inbox").click();
-    assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 1);
+    await expect(page.locator("#inbox-list .inbox-entry")).toHaveCount(1);
     await page.locator("#inbox-close").click();
     if (!mobile) {
       await page.locator('#session-activity [data-scope="attention"]').click();
       await page.locator("#open-inbox-from-switcher").click();
-      assert.equal(await page.locator("#inbox-list .inbox-entry").count(), 2);
+      await expect(page.locator("#inbox-list .inbox-entry")).toHaveCount(2);
       await page.locator("#inbox-close").click();
     }
     await launch.click();
@@ -167,7 +167,8 @@ async function verify(browser, mobile) {
     await page
       .getByText("No sessions in this directory match the current filters.")
       .waitFor();
-    assert(await page.locator("#search-all-sessions").isHidden());
+    await expect(page.locator("#search-all-sessions")).toHaveAccessibleName("Search messages in this directory");
+    await expect(page.locator("#search-all-sessions")).toBeVisible();
     await page.locator("#query").fill("");
     await page.getByRole("button", { name: "Show all directories" }).click();
     await page.locator('#filters [data-filter="all"]').click();

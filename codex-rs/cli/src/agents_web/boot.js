@@ -382,6 +382,7 @@ const ccxBoot = (() => {
     clearRecentSides,
     takeFrames(peer) {
       if (peer !== pending) return;
+      if (createVisit?.peer === peer) createVisit.adopted = true;
       const saved = frames && { frames, opening, catalog: recheckCatalog ? null : catalog, boundedCatalog, resume, locating, turnCursor, sideLink };
       if (saved && !recheckCatalog && sameVisit()) saved.recentSides = earlySideReads;
       if (catalog && openingCatalogRows && sameVisit()) {
@@ -422,6 +423,67 @@ const ccxBoot = (() => {
       { ...scope, limit: 26, sortKey: "recency_at", sortDirection: "desc" },
       { ...scope, limit: 100, sortKey: "section_position", sortDirection: "asc", sectionId },
     ].map((params, i) => ({ id: "web-boot-catalog-" + i, method: "thread/list", params }));
+  }
+  let createVisit, openingCreate;
+  function newSessionForm() {
+    const parts = document.getElementById("create-session-form").content.cloneNode(true);
+    const [body, cancel, submit] = parts.children;
+    cancel.onclick = () => document.getElementById("dialog").close();
+    return { body, field: body.querySelector("input"), cancel, submit };
+  }
+  function releaseOpeningCreate(adopt = false) {
+    if (!openingCreate) return;
+    const { form, watch } = openingCreate;
+    openingCreate = undefined;
+    watch.abort();
+    if (adopt) return form;
+    const modal = document.getElementById("dialog");
+    if (form.body.isConnected && modal.open) modal.close();
+  }
+  function stopCreateOffer() {
+    createVisit = undefined;
+    const button = document.getElementById("new-session");
+    if (button?.onclick === openEarlyCreate) {
+      button.onclick = null;
+      button.disabled = true;
+    }
+    releaseOpeningCreate();
+  }
+  function openEarlyCreate() {
+    const visit = createVisit, modal = document.getElementById("dialog");
+    const sameCatalog = () => location.search === initialSearch && sameVisit();
+    if (!visit || visit.peer.readyState >= WebSocket.CLOSING || !sameCatalog() || modal.open) return;
+    releaseOpeningCreate();
+    const form = newSessionForm(), watch = new AbortController();
+    const current = () => createVisit === visit && form.body.isConnected && modal.open &&
+      visit.peer.readyState < WebSocket.CLOSING && sameCatalog();
+    openingCreate = { form, watch, current };
+    const options = { signal: watch.signal };
+    form.field.addEventListener("input", () => { form.edited = true; }, { ...options, once: true });
+    modal.addEventListener("close", () => { if (!modal.open) releaseOpeningCreate(); }, options);
+    const check = () => { if (!sameCatalog()) stopCreateOffer(); };
+    window.navigation?.addEventListener("currententrychange", check, options);
+    for (const event of ["popstate", "hashchange", "storage"]) window.addEventListener(event, check, options);
+    document.getElementById("dialog-title").textContent = "New session";
+    document.getElementById("dialog-body").replaceChildren(form.body);
+    document.getElementById("dialog-actions").replaceChildren(form.cancel, form.submit);
+    document.getElementById("dialog-form").onsubmit = event => event.preventDefault();
+    modal.showModal();
+    form.field.focus({ preventScroll: true });
+  }
+  function offerNewSession(peer) {
+    if (!ordinaryCatalog || !sameVisit()) return;
+    const visit = createVisit = { peer };
+    const enable = () => {
+      const button = document.getElementById("new-session");
+      if (button && createVisit === visit && sameVisit() && location.search === initialSearch) {
+        button.onclick = openEarlyCreate;
+        button.disabled = false;
+      }
+    };
+    if (document.getElementById("new-session")) enable();
+    else document.addEventListener("readystatechange", enable, { once: true });
+    peer.addEventListener("close", () => { if (createVisit === visit) stopCreateOffer(); }, { once: true });
   }
   function sameVisit() {
     return location.search === openingSearch && readToken(fragmentToken()) === initialToken;
@@ -1189,6 +1251,7 @@ const ccxBoot = (() => {
     refreshCatalog = refresh;
     const options = { signal: previewEvents.signal };
     function changed(event) {
+      if (openingCreate?.form.body.contains(event.target)) return;
       if (pending && event.target.id === "query") {
         if (event.type === "compositionstart") composingQuery = event.target.value;
         else if (!event.isComposing) {
@@ -1314,6 +1377,7 @@ const ccxBoot = (() => {
     }
     frameSize += data.length;
     frames.push(msg);
+    if (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") stopCreateOffer();
     receiveOpeningSides(msg);
     if (msg.method === "web/sideConversation/changed") invalidateOpeningSides(msg.params?.threadId);
     if (sideLink && earlySideReads.length && handshake.catalogNotice(msg)) clearOpeningSides();
@@ -1465,6 +1529,7 @@ const ccxBoot = (() => {
     clearOpeningSides();
   }
   function discard({ keepRetryFocus = false } = {}) {
+    stopCreateOffer();
     const peer = pending;
     openingFilter = "all";
     hideCatalog();
@@ -1479,6 +1544,7 @@ const ccxBoot = (() => {
       const startupRoute = ordinaryCatalog ? "catalog-budget" : direct && window.navigation &&
         `${wantsPreview ? "session" : "turn"}.${direct}`;
       pending = orderedCatalogSocket(connect(initialToken, startupRoute));
+      offerNewSession(pending);
       pending.addEventListener("open", initialize, { once: true });
       if ((startupRoute || sideRoute) && window.navigation) {
         startupVisit = new AbortController();
@@ -1495,6 +1561,15 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     preferencesLoading, loadPreferencesEditor, watchControlIntent, fileWindowStyles,
+    newSessionForm, stopCreateOffer,
+    handleNewSession(open, accept) {
+      document.getElementById("new-session").onclick = open;
+      if (accept && createVisit?.adopted && openingCreate?.current()) {
+        createVisit = undefined;
+        return releaseOpeningCreate(true);
+      }
+      stopCreateOffer();
+    },
     handlePreferences(open) {
       window.removeEventListener("click", openEarlyPreferences);
       document.getElementById("preferences").onclick = () => open();
