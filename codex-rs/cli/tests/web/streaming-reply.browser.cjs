@@ -89,11 +89,12 @@ async function verify(browser, phone) {
     await directory.evaluate((field) => getSelection().selectAllChildren(field));
     assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
     await page.evaluate(() => {
-      window.newHeadings = window.newCodeBlocks = 0;
+      window.newHeadings = window.newCodeBlocks = window.streamedCells = 0;
       const create = document.createElement.bind(document);
       document.createElement = (tag, ...args) => {
         if (tag === "h5") window.newHeadings++;
         if (tag === "pre") window.newCodeBlocks++;
+        if (tag === "td") window.streamedCells++;
         return create(tag, ...args);
       };
     });
@@ -268,11 +269,6 @@ async function verify(browser, phone) {
       getSelection().removeAllRanges();
       getSelection().addRange(range);
       window.streamedCells = 0;
-      const insert = HTMLTableRowElement.prototype.insertCell;
-      HTMLTableRowElement.prototype.insertCell = function (...args) {
-        window.streamedCells++;
-        return insert.apply(this, args);
-      };
     });
     append("Three | **Four**\r\n");
     await table.getByRole("cell", { name: "Four" }).waitFor();

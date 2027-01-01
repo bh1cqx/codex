@@ -10615,12 +10615,14 @@ function tableCells(line) {
   return cells.map((cell) => cell.trim());
 }
 function markdownTableRow(rows, cells, columns, inline) {
-  const row = rows.insertRow();
+  const row = el("tr");
   for (let index = 0; index < columns; index++) {
-    const cell = row.insertCell();
+    const cell = el("td");
     cell.dir = "auto";
     inline(cell, cells[index] || "");
+    row.append(cell);
   }
+  rows.append(row);
 }
 function couldCompleteTableDivider(header, prefix) {
   const columns = tableCells(header)?.length;

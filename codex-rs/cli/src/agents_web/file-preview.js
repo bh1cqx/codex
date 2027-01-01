@@ -265,12 +265,13 @@ function delimitedTable(rows, name) {
   table.setAttribute("aria-label", name);
   const records = table.createTBody();
   for (const fields of rows) {
-    const row = records.insertRow();
+    const row = node("tr");
     for (const value of fields) {
-      const cell = row.insertCell();
+      const cell = node("td", "", value);
       cell.dir = "auto";
-      cell.textContent = value;
+      row.append(cell);
     }
+    records.append(row);
   }
   scroll.append(table);
   body.append(scroll);
