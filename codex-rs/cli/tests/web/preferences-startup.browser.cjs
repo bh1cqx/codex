@@ -26,7 +26,7 @@ async function check(browser, mode) {
     }
     await page.route("**/preferences.js*", async route => {
       reads++;
-      if (mode === "retry" && reads <= 2) return route.abort();
+      if ((mode === "retry" && reads <= 2) || (mode === "warm-failure" && reads === 1)) return route.abort();
       await form;
       await route.fallback();
     });
@@ -41,10 +41,10 @@ async function check(browser, mode) {
       assert.equal(reads, 0);
       return;
     }
-    if (["focus", "hover", "flyover", "data-saver"].includes(mode)) {
+    if (["focus", "warm-failure", "hover", "flyover", "data-saver"].includes(mode)) {
       await page.clock.install();
       const hover = () => button.locator("svg").hover();
-      if (mode === "focus") {
+      if (mode === "focus" || mode === "warm-failure") {
         await page.locator("#switch-session").focus();
         await page.keyboard.press("Tab");
         await expect(button).toBeFocused();
@@ -62,11 +62,12 @@ async function check(browser, mode) {
       }
       if (mode !== "data-saver") await expect.poll(() => reads).toBe(1);
       await expect(editor).toBeHidden();
-      if (mode === "focus") await page.keyboard.press("Enter");
+      if (mode === "focus" || mode === "warm-failure") await page.keyboard.press("Enter");
       else await button.click();
-    } else await button.press("Enter");
+    } else if (mode === "retry") await button.click();
+    else await button.press("Enter");
     await expect(editor.getByRole("status")).toHaveText("Loading preferences…");
-    await expect.poll(() => reads).toBe(1);
+    if (mode !== "warm-failure") await expect.poll(() => reads).toBe(1);
     if (mode === "header") {
       await page.keyboard.press("Escape");
       await expect(editor).toBeHidden();
@@ -91,12 +92,13 @@ async function check(browser, mode) {
     await expect(title).toBeVisible();
     await expect(title).toHaveValue("georgia");
     assert(await editor.evaluate(node => node.contains(document.activeElement)));
-    assert.equal(reads, mode === "retry" ? 3 : 1);
+    const expectedReads = mode === "retry" ? 3 : mode === "warm-failure" ? 2 : 1;
+    assert.equal(reads, expectedReads);
     await editor.getByRole("button", { name: "Cancel" }).click();
     await expect(editor).toBeHidden();
     await button.click();
     await expect(title).toHaveValue("georgia");
-    assert.equal(reads, mode === "retry" ? 3 : 1);
+    assert.equal(reads, expectedReads);
   } finally {
     releaseApp();
     releaseForm();
@@ -107,6 +109,6 @@ async function check(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {});
   try {
-    for (const mode of ["unused", "header", "open", "cancel", "retry", "focus", "hover", "flyover", "data-saver"]) await check(browser, mode);
+    for (const mode of ["unused", "header", "open", "cancel", "retry", "focus", "warm-failure", "hover", "flyover", "data-saver"]) await check(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
