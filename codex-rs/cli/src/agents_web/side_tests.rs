@@ -1200,7 +1200,7 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
             );
             assert_eq!(
                 preview_reads,
-                if hint.is_some() {
+                if hint == Some(hidden) {
                     0
                 } else if scalar_only {
                     2
@@ -1243,6 +1243,13 @@ async fn side_recent_ranks_verified_children_and_skips_empty_legacy_parents() ->
         assert_eq!(extra.iter().copied().collect::<HashSet<_>>(), expected);
         assert_eq!(extra.len(), expected.len());
         assert!(page.idle_chats.iter().all(|chat| chat.idle && !chat.active));
+        if hint == Some(running) {
+            assert!(
+                page.idle_chats
+                    .iter()
+                    .any(|chat| chat.id == newest && chat.preview == "Newest note")
+            );
+        }
         let chats = page.chats;
         let ids: Vec<_> = chats.iter().map(|chat| chat.id).collect();
         if hint == Some(running) {
