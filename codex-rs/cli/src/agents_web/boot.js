@@ -78,6 +78,43 @@ const ccxBoot = (() => {
       paintTextSizes(saved);
     }
   } catch {}
+  let earlyPreferences, preferenceLoad, preferenceRetries = 0;
+  function loadPreferencesEditor() {
+    if (!preferenceLoad) {
+      const read = preferenceRetries ? import(`/preferences.js?retry=${preferenceRetries}`) : import("/preferences.js");
+      preferenceLoad = read.catch(error => {
+        preferenceLoad = null;
+        preferenceRetries++;
+        throw error;
+      });
+    }
+    return preferenceLoad;
+  }
+  function preferencesLoading() {
+    const node = document.getElementById("dialog");
+    if (!node) return;
+    const message = document.createElement("p");
+    message.id = "preferences-loading";
+    message.setAttribute("role", "status");
+    message.textContent = "Loading preferences…";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => node.close();
+    document.getElementById("dialog-title").textContent = "Preferences";
+    document.getElementById("dialog-body").replaceChildren(message);
+    document.getElementById("dialog-actions").replaceChildren(cancel);
+    if (!node.open) node.showModal();
+    cancel.focus({ preventScroll: true });
+    return message;
+  }
+  function openEarlyPreferences(event) {
+    if (!event.target.closest?.("#preferences")) return;
+    earlyPreferences = preferencesLoading();
+    if (earlyPreferences) loadPreferencesEditor().catch(() => {});
+  }
+  window.addEventListener("click", openEarlyPreferences);
   const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
   function route() {
     const params = new URLSearchParams(location.search);
@@ -1323,6 +1360,13 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
+    preferencesLoading, loadPreferencesEditor,
+    handlePreferences(open) {
+      window.removeEventListener("click", openEarlyPreferences);
+      document.getElementById("preferences").onclick = () => open();
+      if (earlyPreferences?.isConnected && document.getElementById("dialog").open) open(null, earlyPreferences);
+      earlyPreferences = null;
+    },
     applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
     get openingCatalogRows() { return openingCatalogRows; },
     get hasOpeningSides() { return earlySides.size > 0; },

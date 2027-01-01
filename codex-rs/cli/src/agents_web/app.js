@@ -33,9 +33,6 @@ import {
   ACTIVE_WRITER_NOTICE,
   DEFAULT_HEADER,
   DEFAULT_VIEWER,
-  FONT_FAMILIES,
-  FONT_FAMILY_ROLES,
-  validFontFamilies,
   RECENT_DIRECTORY_LIMIT,
   THREAD_PAGE,
   MAX_WEB_FRAME_BYTES,
@@ -652,7 +649,7 @@ const client = createAgentClient({
       reloadedSelection = null;
       batchConnection++;
       pendingPreferences = null;
-      if (preferenceEditor) $("dialog").close();
+      if (preferenceEditor || $("preferences-loading")) $("dialog").close();
       savedFilterOwner = null;
       lastAppliedViewName = null;
       filterOwnerCheck = null;
@@ -8822,7 +8819,7 @@ for (const type of [
         catalogNavigation++;
       if (
         (reloadCatalogPosition || pendingCatalogReturn?.scrollOnly) &&
-        preferenceEditor?.restored &&
+        (preferenceEditor?.restored || pendingPreferences) &&
         $("dialog").contains(event.target)
       )
         return;
@@ -20505,8 +20502,8 @@ async function restorePendingPreferences() {
     }
     await client.loadPreferences();
     if (!current()) return;
-    pendingPreferences = null;
-    if (sameVisit()) openPreferences(saved);
+    if (sameVisit()) await openPreferences(saved);
+    else pendingPreferences = null;
   } catch (error) {
     if (current() && !error.connectionClosed) pendingPreferences = null;
   }
@@ -20520,7 +20517,7 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
     return;
   const saved = preferenceEditor
     ? preferenceEditor.snapshot()
-    : pendingPreferences?.visit === preferenceVisit() && !editorOpenedSinceLoad
+    : pendingPreferences?.visit === preferenceVisit() && (!editorOpenedSinceLoad || $("preferences-loading"))
       ? pendingPreferences
       : null;
   if (!saved) return;
@@ -20560,511 +20557,116 @@ window.addEventListener("codex:before-reconnect-reload", (event) => {
     }
   }
 });
-function openPreferences(initial) {
-  // Save the visible passage before this dialog covers the reader during opt-in.
-  if (duoLayout.canChoose) rememberDuoReading(true);
-  editorOpenedSinceLoad = true;
-  captureCatalogPosition();
-  const node = $("dialog");
-  const body =
-    $("appearance-options").content.firstElementChild.cloneNode(true);
-  duoLayout.prepareSetting(body);
-  const controls = body.querySelectorAll(
-    "input:not(#duo-layout-device), select, textarea",
-  );
-  const fontControls = [];
-  const familyGroup = body.querySelector("#font-families");
-  const familyLabels = {
-    general: "General font", title: "Session titles", list: "Session list", session: "Conversation", code: "Code",
-  };
-  const familyNames = {
-    system: "System UI", inter: "Inter", verdana: "Verdana", georgia: "Georgia", palatino: "Palatino", mono: "Monospace",
-  };
-  const familyDefaults = { general: "Inter or system UI", title: "Use view default", code: "Default monospace" };
-  for (const role of FONT_FAMILY_ROLES) {
-    const label = el("label", "", familyLabels[role]);
-    const select = el("select");
-    select.name = "fontFamilies";
-    select.dataset.fontRole = role;
-    select.add(new Option(familyDefaults[role] ?? "Use general font", ""));
-    for (const family of FONT_FAMILIES) select.add(new Option(familyNames[family], family));
-    label.append(select);
-    familyGroup.querySelector(role === "general" ? ".general-font" : ".font-family-overrides").append(label);
-    fontControls.push(select);
+function reloadForUpdate() {
+  if (sending.size) {
+    return showError(
+      new Error("Wait for the message to finish sending before reloading."),
+    );
   }
-  const fontRows = body.querySelector(".text-size-options tbody");
-  const fontLabels = {
-    prompt: "Prompts",
-    reply: "Replies",
-    other: "Other text",
-  };
-  for (const role of ccxBoot.FONT_ROLES) {
-    const row = fontRows.insertRow();
-    const heading = el("th", "", fontLabels[role]);
-    heading.scope = "row";
-    row.append(heading);
-    for (const device of ["Desktop", "Mobile"]) {
-      const select = el("select");
-      select.name = `${device.toLowerCase()}FontSizes`;
-      select.dataset.fontRole = role;
-      select.setAttribute(
-        "aria-label",
-        `${device} ${role === "other" ? "other text" : role} size`,
-      );
-      select.add(new Option("Theme default", ""));
-      row.insertCell().append(select);
-      fontControls.push(select);
-    }
+  if (document.querySelector("form[data-unsent-response]")) {
+    return showError(
+      new Error("Submit or clear the unfinished answer before reloading."),
+    );
   }
-  for (const select of body.querySelectorAll(".viewer-options select"))
-    for (let px = ccxBoot.MIN_FONT_SIZE; px <= ccxBoot.MAX_FONT_SIZE; px++)
-      select.add(new Option(`${px} px`, String(px)));
-  const fields = body.querySelectorAll("fieldset");
-  const groups = body.querySelectorAll(":scope > fieldset, :scope > details");
-  const headerSettings = body.querySelector("#header-preferences");
-  const headerRows = headerSettings.querySelector("tbody");
-  headerSettings.addEventListener("toggle", client.syncHostResourcePolling);
-  const volumes = body.querySelector("#resource-volumes");
-  const volumeChoices = body.querySelector("#resource-volume-choices");
-  const headerControls = [];
-  for (const { key, name, desktopOnly } of headerFields) {
-    const row = headerRows.insertRow();
-    const title = el("th", "", name);
-    title.scope = "row";
-    row.append(title);
-    for (const device of ["Desktop", "Mobile"]) {
-      const cell = row.insertCell();
-      if (desktopOnly && device === "Mobile") continue;
-      const input = el("input");
-      input.type = "checkbox";
-      input.name = `${device.toLowerCase()}Header`;
-      input.value = key;
-      input.setAttribute("aria-label", `${device}: ${name}`);
-      const label = el("label");
-      label.append(input);
-      cell.append(label);
-      headerControls.push(input);
-    }
-  }
-  const status = body.querySelector("[role=status]");
-  const error = body.querySelector("[role=alert]");
-  const cancel = button("Cancel", "secondary", () => node.close());
-  const retry = button("Retry", "secondary", () => {
-    if (checkingOwner) identifyEditor();
-    else void load();
-  });
-  const reload = button("Reload for update", "secondary", () => {
-    if (sending.size) {
+  try {
+    if (sessionStorage.getItem("codex-web-token") !== token) {
       return showError(
-        new Error("Wait for the message to finish sending before reloading."),
+        new Error(
+          "This tab could not save its connection. Open the console from its launch link to update.",
+        ),
       );
     }
-    if (document.querySelector("form[data-unsent-response]")) {
-      return showError(
-        new Error("Submit or clear the unfinished answer before reloading."),
-      );
-    }
-    try {
-      if (sessionStorage.getItem("codex-web-token") !== token) {
+    for (const [id, text] of drafts) {
+      if (
+        text !== null &&
+        sessionStorage.getItem(`${draftPrefix}${id}`) !== text
+      ) {
         return showError(
           new Error(
-            "This tab could not save its connection. Open the console from its launch link to update.",
+            "Save or send the draft that only exists in this tab before reloading.",
           ),
         );
       }
-      for (const [id, text] of drafts) {
-        if (
-          text !== null &&
-          sessionStorage.getItem(`${draftPrefix}${id}`) !== text
-        ) {
-          return showError(
-            new Error(
-              "Save or send the draft that only exists in this tab before reloading.",
-            ),
-          );
-        }
-      }
-    } catch {
-      return showError(
-        new Error(
-          "This tab could not verify its saved drafts. Keep it open to preserve them.",
-        ),
-      );
     }
-    const hasVolatileFiles =
-      attachmentDrafts.hasVolatileFiles?.() ??
-      [...attachmentDrafts.keys()].some((id) =>
-        attachmentDrafts
-          .get(id)
-          .some(
-            (file) => !file.missingInput && attachmentDrafts.isVolatile(file),
-          ),
-      );
-    if (hasVolatileFiles) {
-      return showError(
-        new Error(
-          "Send or remove attachments that only exist in this tab before reloading.",
-        ),
-      );
-    }
-    updateCatalogReload = window.navigation?.currentEntry?.id;
-    location.reload();
-  });
-  const save = el("button", "primary", "Save");
-  save.type = "submit";
-  const draft = {};
-  if (initial?.draft) {
-    const names = new Set(
-      [...controls, ...fontControls, ...headerControls].map(
-        (control) => control.name,
+  } catch {
+    return showError(
+      new Error(
+        "This tab could not verify its saved drafts. Keep it open to preserve them.",
       ),
     );
-    names.add("resourceMounts");
-    for (const [key, value] of Object.entries(initial.draft)) {
-      if (!names.has(key)) continue;
-      if (key === "fontFamilies" && !validFontFamilies(value, true)) continue;
-      if (
-        key === "slackRecipients" &&
-        !(Array.isArray(value) && value.every((name) => typeof name === "string"))
-      )
-        continue;
-      draft[key] = value;
-    }
   }
-  let previousOwner = initial?.owner,
-    principal = initial?.principal === true,
-    ownerIsPrincipal = initial?.principal === true,
-    checkingOwner = false,
-    ownerUnavailable = false,
-    identityRequest = 0,
-    held = false;
-  let attemptedSave = initial?.unconfirmedSave ? structuredClone(draft) : null;
-  const editableVisit = preferenceVisit();
-  const account = state?.catalogAccount;
-  const editor = {
-    restored: Boolean(initial?.draft),
-    snapshot: () =>
-      node.open &&
-      body.isConnected &&
-      preferenceVisit() === editableVisit &&
-      (Object.keys(draft).length || attemptedSave)
-        ? {
-            owner: previousOwner,
-            visit: editableVisit,
-            principal,
-            draft: attemptedSave ?? draft,
-            unconfirmedSave: Boolean(attemptedSave),
-            headerOpen: body.querySelector("#header-preferences")?.open,
-          }
-        : null,
-    hold: () => {
-      held = true;
-    },
-    sync,
-    reconnected() {
-      held = false;
-      if (Object.keys(draft).length || attemptedSave) checkingOwner = true;
-      if (!checkingOwner || previousOwner) identifyEditor();
-      else principal = false;
-      sync();
-    },
-  };
-  preferenceEditor = editor;
-  function identifyEditor() {
-    const attempt = ++identityRequest;
-    const current = () =>
-      attempt === identityRequest &&
-      preferenceEditor === editor &&
-      state.catalogAccount === account &&
-      state.connection === "connected";
-    principal = false;
-    ownerUnavailable = false;
-    if (checkingOwner) sync();
-    void readDraftIdentity()
-      .then(({ owner, accountPrincipal }) => {
-        if (!current()) return;
-        if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error();
-        if (
-          previousOwner &&
-          (previousOwner !== owner ||
-            ownerIsPrincipal !== (accountPrincipal === true))
-        ) {
-          node.close();
-          return;
-        }
-        previousOwner = owner;
-        principal = accountPrincipal === true;
-        ownerIsPrincipal = principal;
-        checkingOwner = false;
-        sync();
-      })
-      .catch((err) => {
-        if (!current() || err.connectionClosed) return;
-        ownerUnavailable = true;
-        sync();
-      });
+  const hasVolatileFiles =
+    attachmentDrafts.hasVolatileFiles?.() ??
+    [...attachmentDrafts.keys()].some((id) =>
+      attachmentDrafts
+        .get(id)
+        .some(
+          (file) => !file.missingInput && attachmentDrafts.isVolatile(file),
+        ),
+    );
+  if (hasVolatileFiles) {
+    return showError(
+      new Error(
+        "Send or remove attachments that only exist in this tab before reloading.",
+      ),
+    );
   }
-  identifyEditor();
-  if (initial?.headerOpen) headerSettings.open = true;
-  let working = "",
-    failure = "";
-
-  function sync() {
-    const current = state?.preferences;
-    const online = state?.connection === "connected";
-    const loadError = state?.preferencesError;
-    node.toggleAttribute("data-checking-preference-owner", checkingOwner);
-    for (const group of groups) group.hidden = checkingOwner;
-    cancel.textContent = checkingOwner ? "Discard edits" : "Cancel";
-    retry.textContent = checkingOwner ? "Retry account check" : "Retry";
-    if (checkingOwner) {
-      save.disabled = true;
-      cancel.disabled = false;
-      retry.hidden = !previousOwner || !ownerUnavailable;
-      retry.disabled = !online;
-      reload.hidden = true;
-      status.textContent = !previousOwner
-        ? "These edits are still in this tab. The original account could not be identified. Discard the edits to start again."
-        : !online
-          ? "Waiting to reconnect before showing unsaved preferences."
-          : ownerUnavailable
-            ? "These edits are still in this tab. Retry the account check to restore them."
-            : "Checking the account before restoring unsaved preferences…";
-      error.textContent =
-        held && !online ? "Discard these preferences to reconnect." : "";
-      appearanceDraft = undefined;
-      applyTheme(current);
-      applyInstallationName(current?.installationName);
-      renderHeader(current);
+  updateCatalogReload = window.navigation?.currentEntry?.id;
+  location.reload();
+}
+function previewPreferences(current, draft, mounts) {
+  appearanceDraft = draft;
+  applyTheme(current);
+  applyInstallationName(draft?.installationName ?? current?.installationName);
+  if (draft?.desktopHeader || draft?.mobileHeader || draft?.resourceMounts) {
+    renderHeader({ ...current, resourceMounts: mounts,
+      desktopHeader: { ...current.desktopHeader, ...draft.desktopHeader },
+      mobileHeader: { ...current.mobileHeader, ...draft.mobileHeader } });
+  } else renderHeader(current);
+}
+async function openPreferences(initial, pending) {
+  const saved = initial?.draft ? initial : null;
+  editorOpenedSinceLoad = true;
+  if (!saved) pendingPreferences = null;
+  if (duoLayout.canChoose) rememberDuoReading(true);
+  captureCatalogPosition();
+  const progress = pending ?? ccxBoot.preferencesLoading();
+  if (!progress) return;
+  const node = $("dialog"), visit = preferenceVisit(), account = client.state.catalogAccount;
+  if (saved) node.addEventListener("close", () => {
+    if (pendingPreferences === saved) pendingPreferences = null;
+  }, { once: true });
+  const current = () => node.open && progress.isConnected && visit === preferenceVisit() && account === client.state.catalogAccount;
+  try {
+    const { showPreferences } = await ccxBoot.loadPreferencesEditor();
+    if (!current()) {
+      if (node.open && progress.isConnected) node.close();
       return;
     }
-    const disabled = !online || !current || Boolean(working || loadError);
-    for (const group of fields) group.disabled = disabled;
-    familyGroup.hidden = !current?.fontFamilies;
-    for (const control of controls) {
-      const key = control.name;
-      let saved = current?.[key];
-      if (control.type === "checkbox") saved ??= false;
-      if (key === "sessionColorStyle") saved ??= "marker";
-      if (key === "slackRecipients") {
-        if (sameRowVersion(saved, draft[key])) delete draft[key];
-        const text = (draft[key] ?? saved ?? []).join("\n");
-        if (control.value !== text) control.value = text;
-        continue;
-      }
-      const resetViewerSize = draft[key] === null && key.endsWith("ViewerFontSize");
-      if (saved === draft[key] || (resetViewerSize && state.viewerFontSizeOverrides?.[key] === null))
-        delete draft[key];
-      const value = resetViewerSize ? DEFAULT_VIEWER[key] : draft[key] ?? saved;
-      if (control.type === "radio") control.checked = control.value === value;
-      else if (control.type === "checkbox") control.checked = Boolean(value);
-      else if (control.type === "text") {
-        if (control.value !== (value ?? "")) control.value = value ?? "";
-      } else if (value) control.value = value;
-    }
-    for (const select of fontControls) {
-      const key = select.name;
-      const role = select.dataset.fontRole;
-      const saved = current?.[key]?.[role] ?? null;
-      if (draft[key]?.[role] === saved) {
-        delete draft[key][role];
-        if (!Object.keys(draft[key]).length) delete draft[key];
-      }
-      const value = Object.hasOwn(draft[key] ?? {}, role)
-        ? draft[key][role]
-        : saved;
-      select.value = value ?? "";
-    }
-    for (const input of headerControls) {
-      const { name, value } = input;
-      const saved = current?.[name]?.[value] ?? DEFAULT_HEADER[value];
-      if (draft[name]?.[value] === saved) {
-        delete draft[name][value];
-        if (!Object.keys(draft[name]).length) delete draft[name];
-      }
-      input.checked = draft[name]?.[value] ?? saved;
-    }
-    const savedMounts = current?.resourceMounts ?? ["/"];
-    const selected = draft.resourceMounts ?? savedMounts;
-    const available = state?.hostResources?.mounts ?? [];
-    if (
-      draft.resourceMounts &&
-      selected.length === savedMounts.length &&
-      selected.every((path) => savedMounts.includes(path))
-    )
-      delete draft.resourceMounts;
-    // Keep unavailable selections visible so a disconnected disk can be removed.
-    volumes.hidden =
-      !state?.hostResources ||
-      (!available.length && !state.hostResources.samples.length);
-    if (!volumes.hidden) {
-      const paths = [...new Set([...available, ...savedMounts, ...selected])];
-      reconcile(
-        volumeChoices,
-        paths.map((path) => ({
-          key: path,
-          version: available.includes(path),
-          build() {
-            const label = el("label");
-            const input = el("input");
-            input.type = "checkbox";
-            input.name = "resourceMounts";
-            input.value = path;
-            input.setAttribute("aria-label", `Monitor ${path}`);
-            label.append(input, el("bdi", "", path));
-            if (!available.includes(path))
-              label.append(el("small", "", "Unavailable"));
-            return label;
-          },
-          update(label) {
-            label.firstElementChild.checked = selected.includes(path);
-          },
-        })),
-      );
-    }
-    if (node.open && body.isConnected && current) {
-      appearanceDraft = draft;
-      applyTheme(current);
-      applyInstallationName(draft.installationName ?? current.installationName);
-      if (draft.desktopHeader || draft.mobileHeader || draft.resourceMounts) {
-        renderHeader({
-          ...current,
-          resourceMounts: selected,
-          desktopHeader: { ...current.desktopHeader, ...draft.desktopHeader },
-          mobileHeader: { ...current.mobileHeader, ...draft.mobileHeader },
-        });
-      } else renderHeader(current);
-    }
-    const message =
-      working === "saving"
-        ? "Saving preferences…"
-        : !online
-          ? "Connect to the host to change preferences."
-          : working === "loading" || (!current && !loadError)
-            ? "Loading preferences…"
-            : attemptedSave
-              ? Object.keys(draft).length
-                ? "The previous save was not confirmed. Review the proposed changes before saving again."
-                : "The host already has these settings."
-              : "";
-    if (status.textContent !== message) status.textContent = message;
-    const reason =
-      held && !online
-        ? "This browser could not preserve your unsaved preferences. Cancel to discard them and reconnect."
-        : failure || (!working && loadError) || "";
-    if (error.textContent !== reason) error.textContent = reason;
-    reload.hidden = !webUpdateAvailable;
-    reload.disabled = Boolean(
-      working ||
-        Object.keys(draft).length ||
-        state?.sideStorage === "temporary",
-    );
-    retry.hidden = !loadError;
-    retry.disabled = !online || Boolean(working);
-    save.disabled = disabled || !Object.keys(draft).length;
-    cancel.disabled = working === "saving";
+    const editor = showPreferences(saved, {
+      client, duoLayout, headerFields, el, button, dialog, reconcile, sameRowVersion,
+      readDraftIdentity, preferenceVisit, preview: previewPreferences, reloadForUpdate,
+      updateAvailable: () => webUpdateAvailable,
+      onClose(closed) {
+        if (preferenceEditor !== closed) return;
+        preferenceEditor = null;
+        try { sessionStorage.removeItem(pendingPreferencesKey); } catch {}
+        previewPreferences(state?.preferences);
+      },
+    });
+    preferenceEditor = editor;
+    refreshDialog = editor.sync;
+    if (pendingPreferences === saved) pendingPreferences = null;
+  } catch {
+    if (!node.open || !progress.isConnected) return;
+    if (!current()) return node.close();
+    progress.textContent = "Could not load preferences.";
+    $("dialog-actions").prepend(button("Retry", "secondary", () => {
+      if (current()) void openPreferences(saved);
+    }));
   }
-  async function load() {
-    if (working) return;
-    working = "loading";
-    failure = "";
-    sync();
-    try {
-      await client.loadPreferences();
-    } catch (err) {
-      failure = err.message;
-    } finally {
-      working = "";
-      sync();
-    }
-  }
-  familyGroup.querySelector("#restore-fonts").onclick = () => {
-    attemptedSave = null;
-    for (const select of fontControls)
-      (draft[select.name] ??= {})[select.dataset.fontRole] = null;
-    draft.desktopViewerFontSize = null;
-    draft.mobileViewerFontSize = null;
-    failure = "";
-    sync();
-  };
-  body.oninput = ({ target }) => {
-    attemptedSave = null;
-    if (target.dataset.fontRole) {
-      (draft[target.name] ??= {})[target.dataset.fontRole] = target.value && target.name !== "fontFamilies"
-        ? Number(target.value) : target.value || null;
-    } else if (target.name === "slackRecipients") {
-      draft.slackRecipients = target.value ? target.value.split("\n") : [];
-    } else if (target.name === "resourceMounts") {
-      const selected = new Set(
-        draft.resourceMounts ?? state.preferences.resourceMounts,
-      );
-      if (target.checked) selected.add(target.value);
-      else selected.delete(target.value);
-      draft.resourceMounts = [...selected];
-    } else if (
-      target.name === "desktopHeader" ||
-      target.name === "mobileHeader"
-    )
-      (draft[target.name] ??= {})[target.value] = target.checked;
-    else if (target.type === "checkbox") draft[target.name] = target.checked;
-    else if (target.name.endsWith("ViewerFontSize"))
-      draft[target.name] = Number(target.value);
-    else draft[target.name] = target.value;
-    failure = "";
-    sync();
-  };
-  $("dialog-form").onsubmit = async (event) => {
-    event.preventDefault();
-    if (save.disabled) return;
-    working = "saving";
-    attemptedSave = structuredClone(draft);
-    failure = "";
-    sync();
-    try {
-      if (attemptedSave.slackRecipients) {
-        attemptedSave.slackRecipients = slackRecipientList(
-          attemptedSave.slackRecipients,
-        );
-        draft.slackRecipients = attemptedSave.slackRecipients;
-      }
-      await client.updatePreferences(attemptedSave);
-      attemptedSave = null;
-      if (body.isConnected) node.close();
-    } catch (err) {
-      if (!err.connectionClosed) attemptedSave = null;
-      failure = err.message;
-    } finally {
-      working = "";
-      sync();
-    }
-  };
-  const preventPendingCancel = (event) => {
-    if (working === "saving" || checkingOwner) event.preventDefault();
-  };
-  node.addEventListener("cancel", preventPendingCancel);
-  node.addEventListener(
-    "close",
-    () => {
-      node.removeEventListener("cancel", preventPendingCancel);
-      if (preferenceEditor === editor) preferenceEditor = null;
-      try {
-        sessionStorage.removeItem(pendingPreferencesKey);
-      } catch {}
-      if (held) window.dispatchEvent(new Event("codex:retry-reconnect"));
-      appearanceDraft = undefined;
-      applyTheme(state?.preferences);
-      applyInstallationName(state?.preferences?.installationName);
-      renderHeader(state?.preferences);
-      client.syncHostResourcePolling();
-    },
-    { once: true },
-  );
-  sync();
-  dialog("Preferences", body, [reload, retry, cancel, save]);
-  refreshDialog = sync;
-  client.syncHostResourcePolling();
 }
-$("preferences").onclick = openPreferences;
+ccxBoot.handlePreferences(openPreferences);
 let directoryThreads,
   directoryNames,
   rowDirectorySuffixes,

@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const { chromium, webkit, expect } = require("playwright/test");
+const { fixture, origin } = require("./row-actions.browser.cjs");
+const { mockPreferences } = require("./preferences.browser.cjs");
+
+async function check(browser, mode) {
+  const page = await browser.newPage();
+  let releaseApp, releaseForm, reads = 0;
+  const app = new Promise(resolve => { releaseApp = resolve; });
+  const form = new Promise(resolve => { releaseForm = resolve; });
+  const host = mockPreferences();
+  host.replaceOnDisk({ ...host.current, fontFamilies: { title: "georgia" } });
+  try {
+    await fixture([], host.handle)(page);
+    await page.route("**/app.js", async route => { await app; await route.fallback(); });
+    await page.route("**/preferences.js*", async route => {
+      reads++;
+      if (mode === "retry" && reads <= 2) return route.abort();
+      await form;
+      await route.fallback();
+    });
+    await page.goto(origin + "/#token=fixture", { waitUntil: "commit" });
+    const button = page.getByRole("button", { name: "Preferences", exact: true });
+    const editor = page.getByRole("dialog", { name: "Preferences" });
+    const title = editor.getByRole("combobox", { name: "Session titles" });
+    await expect(button).toBeVisible();
+    if (mode === "unused") {
+      releaseApp();
+      await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
+      assert.equal(reads, 0);
+      return;
+    }
+    await button.press("Enter");
+    await expect(editor.getByRole("status")).toHaveText("Loading preferences…");
+    await expect.poll(() => reads).toBe(1);
+    if (mode === "cancel") await page.keyboard.press("Escape");
+    releaseApp();
+    if (mode === "cancel") {
+      releaseForm();
+      await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
+      await expect(editor).toBeHidden();
+      await button.click();
+    } else if (mode === "retry") {
+      releaseForm();
+      await editor.getByRole("button", { name: "Retry" }).click();
+    } else {
+      await page.locator('#connection[data-state="connected"]').waitFor({ state: "attached" });
+      await expect(editor.getByRole("button", { name: "Cancel" })).toBeFocused();
+      releaseForm();
+    }
+    await expect(title).toBeVisible();
+    await expect(title).toHaveValue("georgia");
+    assert.equal(reads, mode === "retry" ? 3 : 1);
+    await editor.getByRole("button", { name: "Cancel" }).click();
+    await expect(editor).toBeHidden();
+    await button.click();
+    await expect(title).toHaveValue("georgia");
+    assert.equal(reads, mode === "retry" ? 3 : 1);
+  } finally {
+    releaseApp();
+    releaseForm();
+    await page.close();
+  }
+}
+(async () => {
+  const engine = process.argv.includes("--webkit") ? webkit : chromium;
+  const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {});
+  try {
+    for (const mode of ["unused", "open", "cancel", "retry"]) await check(browser, mode);
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
