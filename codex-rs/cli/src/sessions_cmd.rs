@@ -344,12 +344,10 @@ pub(crate) async fn run(
     };
     let stdout = std::io::stdout();
     if list.ids || list.links.is_some() {
-        let display = |id: uuid::Uuid| match &list.links {
-            Some(page) => {
-                session_link::session_url(page, ThreadId::from_u128(id.as_u128()), None).into()
-            }
-            None => id.to_string(),
-        };
+        let mut links = list
+            .links
+            .as_ref()
+            .map(session_link::SessionLinkWriter::new);
         if list.output.json {
             let array = RefCell::new(JsonRows::default());
             scope
@@ -359,8 +357,8 @@ pub(crate) async fn run(
                     options,
                     |id| {
                         let mut array = array.borrow_mut();
-                        if list.links.is_some() {
-                            array.push(&display(id), serde_json::ser::CompactFormatter)?;
+                        if let Some(links) = &mut links {
+                            array.push(links.link(id), serde_json::ser::CompactFormatter)?;
                         } else {
                             array.push(&id, serde_json::ser::CompactFormatter)?;
                         }
@@ -374,11 +372,15 @@ pub(crate) async fn run(
         }
         return scope
             .visit_ids(query, limit, options, |id| {
-                let id = display(id);
+                let mut buffer = uuid::Uuid::encode_buffer();
+                let text = match &mut links {
+                    Some(links) => links.link(id),
+                    None => id.as_hyphenated().encode_lower(&mut buffer),
+                };
                 stream_result(if list.output.jsonl {
-                    write_json_line(stdout.lock(), &id)
+                    write_json_line(stdout.lock(), &text)
                 } else {
-                    writeln!(stdout.lock(), "{id}")
+                    writeln!(stdout.lock(), "{text}")
                 })
             })
             .await

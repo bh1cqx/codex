@@ -125,6 +125,32 @@ pub(super) fn page_address(text: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
+/// Reuse the fixed page portion while exporting root session URLs.
+pub(super) struct SessionLinkWriter {
+    url: String,
+    prefix_len: usize,
+}
+
+impl SessionLinkWriter {
+    pub(super) fn new(page: &Url) -> Self {
+        let mut prefix = page.clone();
+        prefix.query_pairs_mut().append_pair("thread", "");
+        let mut url: String = prefix.into();
+        let prefix_len = url.len();
+        url.reserve(uuid::fmt::Hyphenated::LENGTH);
+        Self { url, prefix_len }
+    }
+
+    pub(super) fn link(&mut self, id: uuid::Uuid) -> &str {
+        self.url.truncate(self.prefix_len);
+        self.url.push_str(
+            id.as_hyphenated()
+                .encode_lower(&mut uuid::Uuid::encode_buffer()),
+        );
+        &self.url
+    }
+}
+
 pub(super) fn session_url(page: &Url, main: ThreadId, side: Option<ThreadId>) -> Url {
     let mut url = page.clone();
     {
@@ -193,6 +219,29 @@ mod tests {
     const SIDE: &str = "00000000-0000-4000-8000-000000000002";
 
     #[test]
+    fn exported_session_links_match_standard_urls_across_pages_and_ids() -> anyhow::Result<()> {
+        for page in [
+            "https://ccx.example",
+            "http://localhost:8081/a%2Fb/?filter=old#here",
+            "https://bücher.example/多/%5Centry",
+        ] {
+            let page = page_address(page)?;
+            let mut writer = SessionLinkWriter::new(&page);
+            for id in [
+                uuid::Uuid::nil(),
+                uuid::Uuid::from_u128(u128::MAX),
+                uuid::Uuid::from_u128(1),
+            ] {
+                assert_eq!(
+                    writer.link(id),
+                    session_url(&page, ThreadId::from_u128(id.as_u128()), None).as_str()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn linked_resume_selects_the_conversation_and_keeps_one_prompt() {
         for (params, target, side) in [
             (format!("thread={MAIN}"), MAIN, None),
@@ -252,6 +301,7 @@ mod tests {
             "/console",
             "file:///console",
             "https://name:secret@ccx.example/",
+            "https://ccx.example/\\entry",
         ] {
             assert!(page_address(invalid).is_err());
         }
