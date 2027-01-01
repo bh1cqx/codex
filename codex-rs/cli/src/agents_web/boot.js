@@ -80,37 +80,52 @@ const ccxBoot = (() => {
   } catch {}
   let earlyPreferences, preferenceLoad, preferenceRetries = 0;
   const preferenceButtons = "#preferences, #session-preferences";
-  function warmPreferences(button) {
-    if (!document.hidden && !navigator.connection?.saveData && !button.disabled &&
-        !button.closest("[hidden], [inert]") && button.getClientRects().length) {
-      loadPreferencesEditor().catch(() => {});
+  function watchControlIntent(selector, warm) {
+    let hovered, timer;
+    function check(button) {
+      if (!document.hidden && !navigator.connection?.saveData && !button.disabled &&
+          !button.closest('[hidden], [inert], [aria-disabled="true"]') && button.getClientRects().length)
+        warm(button);
     }
-  }
-  function focusPreferences(event) {
-    if (event.target.matches?.(preferenceButtons) && event.target.matches(":focus-visible")) {
-      warmPreferences(event.target);
+    function focus(event) {
+      const button = event.target;
+      if (button.matches?.(selector) && button.matches(":focus-visible")) check(button);
     }
-  }
-  function watchPreferencesHover(event) {
-    if (!(event.pointerType === "mouse" || event.pointerType === "pen") || event.buttons) return;
-    const button = event.target.closest?.(preferenceButtons);
-    if (!button || button.contains(event.relatedTarget)) return;
-    let timer;
-    // Paint alone can place the trigger under a stationary pointer.
-    const moved = () => {
-      timer = setTimeout(() => { if (button.matches(":hover")) warmPreferences(button); }, 120);
-    };
-    button.addEventListener("pointermove", moved, { once: true });
-    button.addEventListener("pointerleave", () => {
-      button.removeEventListener("pointermove", moved);
+    function clearHover() {
+      if (!hovered) return;
       clearTimeout(timer);
-    }, { once: true });
+      hovered.removeEventListener("pointermove", moved);
+      hovered.removeEventListener("pointerleave", clearHover);
+      hovered = null;
+    }
+    function moved() {
+      const button = hovered;
+      timer = setTimeout(() => {
+        clearHover();
+        if (button.matches(":hover")) check(button);
+      }, 120);
+    }
+    function over(event) {
+      if (!(event.pointerType === "mouse" || event.pointerType === "pen") || event.buttons) return;
+      const button = event.target.closest?.(selector);
+      if (!button || button.contains(event.relatedTarget)) return;
+      clearHover();
+      hovered = button;
+      // A menu can appear under a stationary pointer.
+      button.addEventListener("pointermove", moved, { once: true });
+      button.addEventListener("pointerleave", clearHover, { once: true });
+    }
+    window.addEventListener("focusin", focus);
+    window.addEventListener("pointerover", over);
+    return () => {
+      clearHover();
+      window.removeEventListener("focusin", focus);
+      window.removeEventListener("pointerover", over);
+    };
   }
-  window.addEventListener("focusin", focusPreferences);
-  window.addEventListener("pointerover", watchPreferencesHover);
+  const stopPreferenceIntent = watchControlIntent(preferenceButtons, () => { loadPreferencesEditor().catch(() => {}); });
   function loadPreferencesEditor() {
-    window.removeEventListener("focusin", focusPreferences);
-    window.removeEventListener("pointerover", watchPreferencesHover);
+    stopPreferenceIntent();
     if (!preferenceLoad) {
       const read = preferenceRetries ? import(`/preferences.js?retry=${preferenceRetries}`) : import("/preferences.js");
       preferenceLoad = read.catch(error => {
@@ -1469,7 +1484,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    preferencesLoading, loadPreferencesEditor,
+    preferencesLoading, loadPreferencesEditor, watchControlIntent,
     handlePreferences(open) {
       window.removeEventListener("click", openEarlyPreferences);
       document.getElementById("preferences").onclick = () => open();

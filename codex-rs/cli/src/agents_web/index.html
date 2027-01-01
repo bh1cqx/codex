@@ -918,7 +918,7 @@
                 >
                   Copy session link
                 </button>
-                <button type="button" role="menuitem" tabindex="-1" data-action="export"
+                <button type="button" role="menuitem" tabindex="-1" data-action="export" data-session-tool
                   aria-haspopup="dialog" hidden>Export conversation</button>
                 <button
                   type="button"
@@ -983,12 +983,12 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
-                  data-action="background-commands"
+                  data-action="background-commands" data-session-tool
                   aria-haspopup="dialog"
                 >
                   Background commands
                 </button>
-                <button type="button" role="menuitem" tabindex="-1" data-action="mcp-tools"
+                <button type="button" role="menuitem" tabindex="-1" data-action="mcp-tools" data-session-tool
                   aria-haspopup="dialog" hidden>MCP tools</button>
                 <button
                   id="session-preferences"
@@ -1006,7 +1006,7 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
-                  data-action="goal"
+                  data-action="goal" data-session-tool
                   hidden
                 >
                   Create goal…
@@ -1054,7 +1054,7 @@
                   type="button"
                   role="menuitem"
                   tabindex="-1"
-                  data-action="revert"
+                  data-action="revert" data-session-tool
                   aria-haspopup="dialog"
                   hidden
                 >
@@ -1225,7 +1225,7 @@
             <button
               type="button"
               class="secondary"
-              id="goal-edit-objective"
+              id="goal-edit-objective" data-session-tool
               aria-haspopup="dialog"
               hidden
             >
@@ -1234,7 +1234,7 @@
             <button
               type="button"
               class="secondary"
-              id="goal-edit-budget"
+              id="goal-edit-budget" data-session-tool
               aria-haspopup="dialog"
               hidden
             >
@@ -1243,7 +1243,7 @@
             <button
               type="button"
               class="secondary"
-              id="goal-delete"
+              id="goal-delete" data-session-tool
               aria-haspopup="dialog"
             >
               Delete goal…
@@ -1978,7 +1978,7 @@
         >
           Load older turns
         </button>
-        <button type="button" id="archive-preview-export" class="secondary" aria-haspopup="dialog">
+        <button type="button" id="archive-preview-export" data-session-tool class="secondary" aria-haspopup="dialog">
           Export conversation
         </button>
         <button type="button" id="archive-preview-restore" class="primary">

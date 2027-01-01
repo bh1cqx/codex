@@ -11913,6 +11913,7 @@ function renderItem(
       const action = button("", "message-revert", () =>
         showCheckpointDialog(turn.id),
       );
+      action.dataset.sessionTool = "";
       action.hidden = !checkpoint;
       action.title = "Roll back to before this prompt";
       action.setAttribute("aria-label", action.title);
@@ -14917,6 +14918,7 @@ function renderRecap(
       if (action.isConnected && state.mainId === main && state.selectedId === owner && state.catalogAccount === account)
         showTranscriptExport(turn.id);
     });
+    action.dataset.sessionTool = "";
     action.setAttribute("aria-haspopup", "dialog");
     row.append(action);
   }
@@ -16382,7 +16384,10 @@ function markOption(index, scroll) {
   }
   active.setAttribute("aria-selected", "true");
   messageBox.setAttribute("aria-activedescendant", active.id);
-  if (scroll) active.scrollIntoView({ block: "nearest" });
+  if (scroll) {
+    active.scrollIntoView({ block: "nearest" });
+    if (active.hasAttribute("data-session-tool")) warmSessionTools();
+  }
 }
 function showOptions(options, empty) {
   pickerOptions = options;
@@ -16392,6 +16397,9 @@ function showOptions(options, empty) {
       const row = el("div");
       row.id = `composer-choice-${i}`;
       row.dataset.index = i;
+      if ((pickerContext?.kind === "command" && ["ps", "mcp", "export"].includes(option.name)) ||
+          (pickerContext?.kind === "goal" && ["editObjective", "editBudget", "delete", "resumeWithBudget"].includes(option.action)))
+        row.dataset.sessionTool = "";
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", "false");
       row.append(
@@ -19331,17 +19339,26 @@ $("parent-session").onclick = (event) =>
 $("stop").onclick = (event) =>
   busy(event.currentTarget, () => client.interrupt());
 
+const stopSessionToolIntent = ccxBoot.watchControlIntent("[data-session-tool]", control => {
+  if (control.dataset.action === "goal" && state?.goal) return;
+  warmSessionTools();
+});
+function warmSessionTools() {
+  if (!sessionToolsLoad && !sessionToolsRetries && state?.connection === "connected" &&
+      !document.hidden && !navigator.connection?.saveData)
+    loadSessionTools().catch(() => {});
+}
 function loadSessionTools() {
+  stopSessionToolIntent();
   if (!sessionToolsLoad) {
     const module = sessionToolsRetries
       ? import(`${import.meta.resolve("./session-tools.js")}?retry=${sessionToolsRetries}`)
       : import("./session-tools.js");
     sessionToolsLoad = module.then(({ createSessionTools }) => {
       sessionTools = createSessionTools({
-        client, $, el, icon, button, busy, dialog, reconcile, checkpointTurns, pendingButtons, sending,
+        client, $, el, icon, button, dialog, reconcile, checkpointTurns, checkpointText, sending,
         appendToDraft, rowFeedback, showError, postHostJson, copyText, exactTokens, openGoalDetails,
         watchDialog(refresh, cancel) { refreshDialog = refresh; cancelDialogRead = cancel; },
-        getCalendarFormat: () => calendarFormat,
         selectedTitle: () => sideSelected() ? selectedSideTitle() : threadTitle(state.thread),
       });
       return sessionTools;
@@ -22299,6 +22316,7 @@ function showConversationRecovery(reportedId, block) {
       }
     },
   );
+  revert.dataset.sessionTool = "";
   const fresh = button("Start empty session", "primary", () => {
     if (!owns()) return;
     const cwd = state.thread.cwd;
@@ -22596,12 +22614,59 @@ function showConversationRecovery(reportedId, block) {
   refreshDialog = refresh;
   refresh();
 }
+function checkpointText(prompt) {
+  return prompt.content.filter(part => part.type === "text").map(part => part.text).join("");
+}
 function showCheckpointDialog(turnId, includeToolTurns = false) {
   const scope = client.checkpointScope({ includeToolTurns });
   if (!scope || sending.has(scope.threadId)) return;
-  void openSessionTool(turnId ? "Roll back session?" : "Choose a checkpoint",
-    () => scope.valid() && !sending.has(scope.threadId),
-    tools => tools.showCheckpointDialog(turnId, includeToolTurns, scope));
+  const valid = () => scope.valid() && !sending.has(scope.threadId);
+  const confirm = id => openSessionTool("Roll back session?", valid,
+    tools => tools.confirmCheckpoint(id, includeToolTurns, scope));
+  if (turnId) {
+    void confirm(turnId);
+    return;
+  }
+  const modal = $("dialog");
+  const body = el("div", "checkpoint-dialog");
+  const label = el("label", "", "Checkpoint");
+  const field = el("select", "answer-field");
+  field.id = "checkpoint-turn";
+  label.htmlFor = field.id;
+  const earlier = button("Load earlier turns", "secondary", () => busy(earlier, () => client.loadOlderTurns()));
+  const cancel = button("Cancel", "secondary", () => modal.close());
+  const next = button("Continue", "primary", () => { if (field.value) void confirm(field.value); });
+  next.dataset.sessionTool = "";
+  body.append(label, field, earlier);
+  $("dialog-form").onsubmit = event => event.preventDefault();
+  dialog("Choose a checkpoint", body, [cancel, next], state.catalogAccount);
+  let listed, earlierTurn, listedFormat;
+  refreshDialog = () => {
+    if (!scope.valid()) return modal.close();
+    if (listed !== state.turns || earlierTurn !== state.historyTurn || listedFormat !== calendarFormat) {
+      listed = state.turns;
+      earlierTurn = state.historyTurn;
+      listedFormat = calendarFormat;
+      const choice = field.value;
+      const options = document.createDocumentFragment();
+      let keepChoice = false;
+      for (const turn of checkpointTurns().toReversed()) {
+        const prompt = checkpointPrompt(turn);
+        if (!prompt) continue;
+        const text = checkpointText(prompt).trim().replace(/\s+/g, " ");
+        const time = turn.startedAt ? new Date(turn.startedAt * 1000).toLocaleString() : "";
+        options.append(new Option([text.slice(0, 100) || "Attached input", time].filter(Boolean).join(" · "), turn.id));
+        if (turn.id === choice) keepChoice = true;
+      }
+      field.replaceChildren(options);
+      if (keepChoice) field.value = choice;
+    }
+    next.disabled = !field.value;
+    if (!state.hasOlderTurns && document.activeElement === earlier) field.focus();
+    earlier.hidden = !state.hasOlderTurns;
+  };
+  refreshDialog();
+  if (field.value) warmSessionTools();
 }
 function selectedAutoAnswer() {
   const mode = state?.autoAnswer;

@@ -3,9 +3,9 @@ import { downloadTextFile, resourceBytes, revealListItem } from "./navigation.js
 import { highlightToolText } from "./tool-syntax.js";
 
 export function createSessionTools({
-  client, $, el, icon, button, busy, dialog, reconcile, checkpointTurns, pendingButtons, sending,
+  client, $, el, icon, button, dialog, reconcile, checkpointTurns, checkpointText, sending,
   appendToDraft, rowFeedback, showError, postHostJson, copyText, exactTokens, openGoalDetails,
-  watchDialog, getCalendarFormat, selectedTitle,
+  watchDialog, selectedTitle,
 }) {
   const state = client.state;
   let backgroundCommandView;
@@ -464,81 +464,15 @@ export function createSessionTools({
     if (turnId) void load();
   }
 
-  function checkpointText(prompt) {
-    return prompt.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-  }
-
-  function showCheckpointDialog(turnId, includeToolTurns = false, scope = client.checkpointScope({ includeToolTurns })) {
-    if (!scope || sending.has(scope.threadId)) return;
-    const turns = checkpointTurns();
+  function confirmCheckpoint(turnId, includeToolTurns, scope) {
+    if (!scope.valid() || sending.has(scope.threadId)) return;
+    const turn = checkpointTurns().find(row => row.id === turnId);
+    const prompt = checkpointPrompt(turn);
+    if (!turn || (!prompt && (!includeToolTurns || !["completed", "failed", "interrupted"].includes(turn.status)))) return;
     const modal = $("dialog");
     const body = el("div", "checkpoint-dialog");
     const account = state.catalogAccount;
     const cancel = button("Cancel", "secondary", () => modal.close());
-    if (!turnId) {
-      const field = el("select", "answer-field");
-      field.id = "checkpoint-turn";
-      const label = el("label", "", "Checkpoint");
-      label.htmlFor = field.id;
-      function fill() {
-        const choice = field.value;
-        field.replaceChildren();
-        for (const turn of checkpointTurns().toReversed()) {
-          const prompt = checkpointPrompt(turn);
-          if (!prompt) continue;
-          const text = checkpointText(prompt).trim().replace(/\s+/g, " ");
-          const time = turn.startedAt
-            ? new Date(turn.startedAt * 1000).toLocaleString()
-            : "";
-          field.add(
-            new Option(
-              [text.slice(0, 100) || "Attached input", time]
-                .filter(Boolean)
-                .join(" · "),
-              turn.id,
-            ),
-          );
-        }
-        if (choice && [...field.options].some((o) => o.value === choice))
-          field.value = choice;
-      }
-      const earlier = button("Load earlier turns", "secondary", () =>
-        busy(earlier, () => client.loadOlderTurns()),
-      );
-      body.append(label, field, earlier);
-      const next = button("Continue", "primary", () => {
-        if (scope.valid() && field.value) showCheckpointDialog(field.value);
-      });
-      $("dialog-form").onsubmit = (event) => event.preventDefault();
-      dialog("Choose a checkpoint", body, [cancel, next], account);
-      let listed, earlierTurn, listedFormat;
-      const refresh = () => {
-        if (!scope.valid()) return modal.close();
-        if (
-          listed !== state.turns ||
-          earlierTurn !== state.historyTurn ||
-          listedFormat !== getCalendarFormat()
-        ) {
-          listed = state.turns;
-          earlierTurn = state.historyTurn;
-          listedFormat = getCalendarFormat();
-          fill();
-        }
-        next.disabled = !field.value;
-        if (!state.hasOlderTurns && document.activeElement === earlier)
-          field.focus();
-        earlier.hidden = !state.hasOlderTurns;
-      };
-      watchDialog(refresh);
-      refresh();
-      return;
-    }
-    const turn = turns.find((row) => row.id === turnId);
-    const prompt = checkpointPrompt(turn);
-    if (!turn || (!prompt && (!includeToolTurns || !["completed", "failed", "interrupted"].includes(turn.status)))) return;
     const text = prompt ? checkpointText(prompt) : "";
     const mixed = prompt?.content.some(
       (part) =>
@@ -880,7 +814,7 @@ export function createSessionTools({
   }
 
   return {
-    showBackgroundCommands, showMcpTools, openTranscriptExport, showCheckpointDialog, showGoalDialog,
+    showBackgroundCommands, showMcpTools, openTranscriptExport, confirmCheckpoint, showGoalDialog,
     completeCommand: (id, item) => backgroundCommandView?.complete(id, item),
     closeCommands: () => backgroundCommandView?.close(),
   };

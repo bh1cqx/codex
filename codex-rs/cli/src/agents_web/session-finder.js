@@ -868,6 +868,7 @@ export function installSessionFinder({
         ["completed", "failed", "interrupted"].includes(turn.status)) {
       const action = document.createElement("button");
       action.dataset.exportTurn = turn.id;
+      action.dataset.sessionTool = "";
       action.type = "button";
       action.className = "secondary";
       action.textContent = "Export this turn";

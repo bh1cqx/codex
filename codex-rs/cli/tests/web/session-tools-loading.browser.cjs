@@ -17,35 +17,41 @@ function turn(thread) {
     items: [{ type: "userMessage", id: "prompt-" + thread.id, content: [{ type: "text", text: thread.name }] }] };
 }
 
-async function check(browser, fail) {
-  const page = await browser.newPage();
-  const requests = [], writes = [];
+async function installToolsFixture(page, fail = false) {
+  const requests = [], writes = [], methods = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
+  await fixture(threads.map(t => t.id), ({ id, peer, method, params }) => {
+    methods.push(method);
+    const send = result => peer.send(JSON.stringify({ id, result }));
+    if (method === "thread/list")
+      send({ data: params.sectionId || params.archived || params.sourceKinds?.length ? [] : threads, nextCursor: null });
+    else if (method === "thread/resume" || method === "thread/read") {
+      const thread = threads.find(t => t.id === params.threadId);
+      send({ thread, initialTurnsPage: { data: [turn(thread)], nextCursor: null } });
+    } else {
+      if (method === "thread/fork" || method === "web/thread/revert" || method === "turn/start") writes.push(method);
+      return false;
+    }
+    return true;
+  })(page);
+  await page.route(url => url.pathname === "/", route => route.fulfill({ contentType: "text/html", body: html }));
+  await page.route("**/pinned-tools.js*", async route => {
+    requests.push(new URL(route.request().url()).search);
+    if (requests.length === 1) {
+      await held;
+      if (fail) return route.abort();
+    }
+    await route.fulfill({ contentType: "text/javascript",
+      body: read("session-tools.js") + "\nwindow.sessionToolsEvaluated = true;" });
+  });
+  return { requests, writes, methods, release };
+}
+
+async function check(browser, fail) {
+  const page = await browser.newPage();
+  const { requests, writes, release } = await installToolsFixture(page, fail);
   try {
-    await fixture(threads.map(t => t.id), ({ id, peer, method, params }) => {
-      const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "thread/list")
-        send({ data: params.sectionId || params.archived || params.sourceKinds?.length ? [] : threads, nextCursor: null });
-      else if (method === "thread/resume" || method === "thread/read") {
-        const thread = threads.find(t => t.id === params.threadId);
-        send({ thread, initialTurnsPage: { data: [turn(thread)], nextCursor: null } });
-      } else {
-        if (method === "thread/fork" || method === "web/thread/revert" || method === "turn/start") writes.push(method);
-        return false;
-      }
-      return true;
-    })(page);
-    await page.route(url => url.pathname === "/", route => route.fulfill({ contentType: "text/html", body: html }));
-    await page.route("**/pinned-tools.js*", async route => {
-      requests.push(new URL(route.request().url()).search);
-      if (requests.length === 1) {
-        await held;
-        if (fail) return route.abort();
-      }
-      await route.fulfill({ contentType: "text/javascript",
-        body: read("session-tools.js") + "\nwindow.sessionToolsEvaluated = true;" });
-    });
     const open = async () => {
       await page.getByRole("button", { name: "Session actions", exact: true }).click();
       await page.getByRole("menuitem", { name: "Roll back session…", exact: true }).click();
@@ -63,7 +69,12 @@ async function check(browser, fail) {
     }
     assert.deepEqual(requests, []);
     await open();
-    const modal = page.getByRole("dialog", { name: "Choose a checkpoint", exact: true });
+    const picker = page.getByRole("dialog", { name: "Choose a checkpoint", exact: true });
+    const field = picker.getByRole("combobox");
+    await expect(field).toHaveValue(threads[0].id);
+    await expect(field).toBeFocused();
+    await picker.getByRole("button", { name: "Continue", exact: true }).click();
+    const modal = page.getByRole("dialog", { name: "Roll back session?", exact: true });
     const cancel = modal.getByRole("button", { name: "Cancel", exact: true });
     await expect(modal.getByRole("status")).toHaveText("Loading controls…");
     await expect(cancel).toBeFocused();
@@ -81,8 +92,10 @@ async function check(browser, fail) {
       await page.waitForFunction(() => window.sessionToolsEvaluated);
       await expect(modal).toBeHidden();
       await open();
+      await expect(field).toHaveValue(threads[1].id);
+      await picker.getByRole("button", { name: "Continue", exact: true }).click();
     }
-    await expect(modal.getByRole("combobox")).toHaveValue(threads[fail ? 0 : 1].id);
+    await expect(modal.locator(".checkpoint-quote")).toHaveText(threads[fail ? 0 : 1].name);
     await modal.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Session actions", exact: true }).click();
     await page.getByRole("menuitem", { name: "Background commands", exact: true }).click();
@@ -95,7 +108,7 @@ async function check(browser, fail) {
   }
 }
 
-(async () => {
+if (require.main === module) (async () => {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     await check(browser, false);
@@ -104,3 +117,5 @@ async function check(browser, fail) {
     await browser.close();
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+module.exports = { installToolsFixture, threads };
