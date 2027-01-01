@@ -1536,25 +1536,52 @@ const ccxBoot = (() => {
 })();
 
 {
-  function preload(cachedOnly) {
+  const sheetSelector = 'head > link[rel="stylesheet"]';
+  let sheetSettled = false, entryPreloaded = false;
+  function loadModules() {
+    const entry = document.getElementById("browser-app");
+    const entryUrl = entry?.dataset.afterCss;
     const hints = document.getElementById("startup-modules");
-    if (!hints) return;
-    const sheet = document.querySelector('head > link[rel="stylesheet"]');
-    if (cachedOnly) {
+    if (!entryUrl && !hints) return;
+    const sheet = document.querySelector(sheetSelector);
+    const styled = sheetSettled || sheet?.sheet || (!sheet && document.body);
+    const parsed = document.readyState !== "loading";
+    if (entryUrl && styled) {
+      if (parsed) {
+        delete entry.dataset.afterCss;
+        entry.src = entryUrl;
+      } else if (!entryPreloaded) {
+        // Fetch the module now. Its top-level code needs the rest of the document.
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.href = entryUrl;
+        entry.before(link);
+        entryPreloaded = true;
+      }
+    }
+    if (!hints || !styled || !document.body) return;
+    if (!parsed) {
       const timing = sheet && performance.getEntriesByName?.(sheet.href, "resource").at(-1);
       if (timing?.transferSize !== 0 || !(timing.decodedBodySize > 0)) return;
     }
-    const start = () => hints.replaceWith(hints.content);
-    if (!sheet || sheet.sheet) start();
-    else if (!cachedOnly) sheet.addEventListener("load", start, { once: true });
+    hints.replaceWith(hints.content);
   }
-  window.addEventListener("readystatechange", () => preload(false), { capture: true, once: true });
-  // The complete hint template is in the head when the parser inserts the body.
+  function finishSheet(event) {
+    if (!event.target.matches?.(sheetSelector)) return;
+    document.removeEventListener("load", finishSheet, true);
+    document.removeEventListener("error", finishSheet, true);
+    sheetSettled = true;
+    loadModules();
+  }
+  document.addEventListener("load", finishSheet, true);
+  document.addEventListener("error", finishSheet, true);
+  window.addEventListener("readystatechange", loadModules, { capture: true, once: true });
+  // The import map and module URLs are available once the head is parsed.
   if (globalThis.MutationObserver) {
     const headParsed = new MutationObserver(() => {
       if (!document.body) return;
       headParsed.disconnect();
-      preload(true);
+      loadModules();
     });
     headParsed.observe(document.documentElement, { childList: true });
   }

@@ -850,12 +850,26 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     let urls = &ASSET_MANIFEST.urls;
     let hints = format!("<{}>; rel=preload; as=style", urls["/style.css"]);
     assert!(!css.headers().contains_key(header::LINK));
-    for location in ["/", "/?view=session", "/?view=diff", "/?view=file"] {
+    for (location, entry_attr) in [
+        ("/", "data-after-css"),
+        ("/?open=browser", "data-after-css"),
+        ("/?open=one&open=two", "data-after-css"),
+        ("/?thread=example", "src"),
+        ("/?open=browser&thread=example&side=chat", "src"),
+        ("/?view=other", "src"),
+        ("/?view=session", "src"),
+        ("/?view=diff", "src"),
+        ("/?view=file", "src"),
+    ] {
         let response = static_asset(location.parse()?, HeaderMap::new()).await;
         assert_eq!(response.headers()[header::LINK], hints.as_str());
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
         let html = std::str::from_utf8(&bytes)?;
         assert!(html.contains(&meta));
+        assert!(html.contains(&format!(
+            r#"<script id="browser-app" type="module" {entry_attr}="{}"></script>"#,
+            urls["/app.js"]
+        )));
         assert!(html.contains(&format!(
             r#"<meta name="codex-pinned-section" content="{PINNED_THREAD_SECTION_ID}" />"#
         )));
@@ -1042,7 +1056,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         .split_once("</script>")
         .context("import map end")?;
     let app = format!(
-        r#"<script id="browser-app" type="module" src="{}"></script>"#,
+        r#"<script id="browser-app" type="module" data-after-css="{}"></script>"#,
         ASSET_MANIFEST.urls["/app.js"]
     );
     let preloads = entry
@@ -1367,7 +1381,13 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
 
 #[tokio::test]
 async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> anyhow::Result<()> {
-    let documents = ["/", "/?view=session", "/?view=diff", "/?view=file"];
+    let documents = [
+        "/",
+        "/?view=session",
+        "/?view=diff",
+        "/?view=file",
+        "/?thread=example",
+    ];
     let mut assets = JS_MODULES
         .iter()
         .copied()

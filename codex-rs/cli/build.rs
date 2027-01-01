@@ -147,6 +147,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
     let mut pages = BTreeMap::new();
     for (file, attributes, panels) in [
         ("catalog.html", "", &[][..]),
+        ("workspace.html", "", &[][..]),
         ("session.html", "data-session-window ", &[][..]),
         (
             "diff.html",
@@ -160,6 +161,13 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
         ),
     ] {
         let mut page = html.replacen("<html ", &format!("<html {attributes}"), 1);
+        if file == "catalog.html" {
+            page = page.replacen(
+                r#"<script id="browser-app" type="module" src="#,
+                r#"<script id="browser-app" type="module" data-after-css="#,
+                1,
+            );
+        }
         for panel in panels {
             page = page.replace(
                 "</head>",

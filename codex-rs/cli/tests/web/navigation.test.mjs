@@ -22,8 +22,8 @@ import {
 } from "../../src/agents_web/navigation.js";
 
 const boot = readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8");
-runInThisContext("(window, location) => { " + boot + "\nglobalThis.ccxBoot = ccxBoot; }")(
-  new EventTarget(), new URL("http://localhost/"),
+runInThisContext("(window, document, location) => { " + boot + "\nglobalThis.ccxBoot = ccxBoot; }")(
+  new EventTarget(), new EventTarget(), new URL("http://localhost/"),
 );
 
 test("earlier outline pages keep history order and prefer turns already loaded", () => {

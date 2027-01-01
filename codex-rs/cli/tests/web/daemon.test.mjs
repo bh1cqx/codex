@@ -44,7 +44,7 @@ const user = (id, text) => ({
 
 const boot = runInNewContext(
   readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8") + "\nccxBoot",
-  { URL, URLSearchParams, TextEncoder, location: new URL("http://localhost/"), window: new EventTarget() },
+  { URL, URLSearchParams, TextEncoder, location: new URL("http://localhost/"), window: new EventTarget(), document: new EventTarget() },
 );
 
 const { handshake } = boot;

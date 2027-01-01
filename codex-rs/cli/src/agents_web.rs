@@ -755,7 +755,7 @@ static STYLESHEET_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
     .expect("bundled asset URLs are valid header values")
 });
 
-static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
+static HTML_ASSETS: LazyLock<[StaticAsset; 5]> = LazyLock::new(|| {
     macro_rules! page {
         ($file:literal) => {
             bundled_asset!(include_str!(concat!(env!("OUT_DIR"), "/", $file)), $file)
@@ -766,6 +766,7 @@ static HTML_ASSETS: LazyLock<[StaticAsset; 4]> = LazyLock::new(|| {
         page!("session.html"),
         page!("diff.html"),
         page!("file.html"),
+        page!("workspace.html"),
     ]
 });
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -888,13 +889,18 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
     let terminal_style = path == "/style.css" && uri.query() == Some("panel=terminal");
     let (asset, content_type) = match bundled.or(module).unwrap_or(path) {
         "/" => {
-            let view = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-                .find(|(name, _)| name == "view");
-            let index = match view.as_ref().map(|(_, value)| value.as_ref()) {
-                Some("session") => 1,
-                Some("diff") => 2,
-                Some("file") => 3,
-                _ => 0,
+            let mut params =
+                url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes());
+            let index = if params.clone().all(|(name, _)| name == "open") {
+                0
+            } else {
+                let view = params.find(|(name, _)| name == "view");
+                match view.as_ref().map(|(_, value)| value.as_ref()) {
+                    Some("session") => 1,
+                    Some("diff") => 2,
+                    Some("file") => 3,
+                    _ => 4,
+                }
             };
             (&HTML_ASSETS[index], "text/html; charset=utf-8")
         }
