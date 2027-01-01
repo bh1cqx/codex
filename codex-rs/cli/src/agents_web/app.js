@@ -3215,6 +3215,9 @@ const filePreviewOptions = {
 };
 
 let viewerStyles;
+function finishViewerOpening() {
+  $("viewer-opening")?.remove();
+}
 function loadViewerStyles() {
   return viewerStyles ??= new Promise((resolve, reject) => {
     const link = document.createElement("link");
@@ -3258,7 +3261,7 @@ function loadFilePreview() {
       filePreviewRetries++;
       filePreviewLoading = undefined;
       throw error;
-    });
+    }).finally(finishViewerOpening);
   return filePreviewLoading;
 }
 
@@ -3716,7 +3719,7 @@ function loadDiffPanel() {
       .catch(error => {
         loadingDiffPanel = undefined;
         throw error;
-      });
+      }).finally(finishViewerOpening);
   }
   return loadingDiffPanel;
 }
@@ -23379,6 +23382,7 @@ function renderQueue() {
 }
 
 function showWindowStatus(message) {
+  finishViewerOpening();
   renderTurnStatus();
   $("conversation").hidden = true;
   $("notice").classList.remove("with-draft-recovery");

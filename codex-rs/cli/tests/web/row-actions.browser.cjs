@@ -38,8 +38,13 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
       let body = (await Promise.all(
         files.map((name) => fs.readFile(path.join(assets, name), "utf8")),
       )).join("\n");
-      if (file === "index.html" && url.searchParams.get("view") === "file")
-        body = body.replace('<script id="browser-app"', '<link id="file-window-style" rel="stylesheet" href="/file-preview.css"><script id="browser-app"');
+      if (file === "index.html") {
+        const view = url.searchParams.get("view");
+        if (view === "file" || view === "diff")
+          body = body.replace("<html ", `<html data-session-window data-${view}-window `);
+        if (view === "file")
+          body = body.replace('<script id="browser-app"', '<link id="file-window-style" rel="stylesheet" href="/file-preview.css"><script id="browser-app"');
+      }
       await route.fulfill({ contentType: type, body });
     });
     await page.routeWebSocket("**/rpc", (peer) => {

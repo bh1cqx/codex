@@ -6263,6 +6263,19 @@ approval-command[data-wrap] code {
 :root[data-file-window] :is(.appbar, #catalog, #conversation) {
   display: none;
 }
+#viewer-opening {
+  display: none;
+  margin: auto;
+  color: var(--muted);
+}
+@media (scripting: enabled) {
+  :root:is([data-file-window], [data-diff-window]) #viewer-opening {
+    display: block;
+  }
+}
+#boot-error[open] ~ #workspace #viewer-opening {
+  display: none;
+}
 :root[data-session-window] .appbar {
   min-height: 27px;
   padding-inline: max(14px, env(safe-area-inset-left))
