@@ -4,8 +4,9 @@ const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const [thread, other, child, mediumId] = [1, 2, 3, 4].map(n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0"));
 const root = { id: thread, name: "Notes ".repeat(55) + "Orchid [42]", cwd: "/studio/palettes",
-  preview: "Earlier ".repeat(75) + "Cobalt sample", updatedAt: 4, source: "cli", status: { type: "idle" } };
-const next = { ...root, id: other, name: "Mosaic satchel", cwd: "/studio/layout", preview: "", updatedAt: 3 };
+  preview: "Earlier ".repeat(75) + "Cobalt sample", updatedAt: 4, source: "cli", status: { type: "idle" }, gitInfo: { branch: "HEAD" } };
+const next = { ...root, id: other, name: "Mosaic satchel", cwd: "/studio/layout", preview: "", updatedAt: 3, model: "Orbit.7+[D]",
+  modelProvider: "Harbor [2]", gitInfo: { branch: "feature/" + "catalog/".repeat(8) + "İzmir.7+[D]" } };
 
 const medium = { ...root, id: mediumId, name: "Palette review\n" + "Palette review ".repeat(8) + "Amber ink" };
 
@@ -79,6 +80,25 @@ async function check(browser, width) {
     await search.fill("");
     await expect(title).toHaveText(original);
     await expect(list.locator("mark")).toHaveCount(0);
+    const nextRow = list.locator('.session-row[data-thread-id="' + other + '"]');
+    async function checkMetadata() {
+      for (const [label, query, found] of [
+        ["Branch", "İZMIR.7+[D]", "İzmir.7+[D]"], ["Model", "orbit.7", "Orbit.7"],
+        ["Provider", "harbor [2]", "Harbor [2]"], ["ID", other.slice(-9), other.slice(-9)],
+      ]) {
+        await search.fill(query);
+        const line = nextRow.locator(".snippet-line").filter({ has: page.locator("b", { hasText: label }) });
+        await expect(line.locator("mark")).toHaveText(found);
+        await expect(line.locator("mark")).toBeVisible();
+        await expect(list.locator(".session-row")).toHaveCount(1);
+        await expect(search).toBeFocused();
+      }
+    }
+    await checkMetadata();
+    await search.fill("HEAD");
+    await expect(list.locator(".session-row")).toHaveCount(0);
+    await search.fill("satchel");
+    await expect(nextRow.locator(".snippet mark")).toHaveCount(0);
     await search.fill("coBAlt");
     await expect(preview.locator("mark")).toHaveText("Cobalt");
     await expect(preview.locator("mark")).toBeVisible();
@@ -89,6 +109,7 @@ async function check(browser, width) {
     await expect(preview.locator("mark").first()).toHaveText("Cobalt");
     await expect(search).toBeFocused();
     await checkMedium();
+    await checkMetadata();
     assert.deepEqual(reads.flat().sort(), [thread, other, mediumId]);
     assert.deepEqual(opens, []);
   } finally { release(); await page.close(); }

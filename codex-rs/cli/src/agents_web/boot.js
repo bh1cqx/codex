@@ -708,6 +708,10 @@ const ccxBoot = (() => {
     return [start, end];
   }
 
+  function recordedGitBranch(gitInfo) {
+    const branch = gitInfo?.branch;
+    if (typeof branch === "string" && branch.trim() && branch !== "HEAD") return branch;
+  }
   function openingMatchParts(text, match, excerpt = true) {
     const found = match && match.exec(text);
     if (!found) return null;
@@ -1118,7 +1122,7 @@ const ccxBoot = (() => {
         const preview = typeof row.preview === "string" ? row.preview.trim() : "";
         const prompt = promptPreviewLabel(preview);
         const title = row.name || prompt || row.agentNickname || "Untitled session";
-        labels = { title, prompt, excerpt: prompt !== preview && prompt === title ? "" : catalogLabel(prompt) };
+        labels = { title, prompt, branch: recordedGitBranch(row.gitInfo), excerpt: prompt !== preview && prompt === title ? "" : catalogLabel(prompt) };
         searchLabels.set(row, labels);
       }
       return labels;
@@ -1137,6 +1141,7 @@ const ccxBoot = (() => {
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
       const displayedSides = new Map();
+      const contextMatches = match ? new Map() : null;
       const counts = { ...emptyOpeningCounts };
       for (const [page, group] of [[pinnedRows, pins], [recentRows, recent]]) {
         for (const row of page ?? []) {
@@ -1160,10 +1165,15 @@ const ccxBoot = (() => {
           if (openingFilter !== "all" && openingFilter !== bucket && !sideContext) continue;
           let rootMatch = !sideContext;
           if (match) {
-            const { title, prompt } = labelsFor(row);
+            const { title, prompt, branch } = labelsFor(row);
             const sideMatches = chats?.filter(chat => match.test(recentSideTitle(chat, siblings)));
-            const matchesRoot = [title, row.cwd, row.id, label, prompt, row.model, row.modelProvider, row.gitInfo?.branch]
-              .some(text => typeof text === "string" && match.test(text));
+            let matchesRoot = [title, row.cwd, label, prompt].some(text => typeof text === "string" && match.test(text));
+            if (!matchesRoot) {
+              const context = [["Branch", branch], ["Model", row.model], ["Provider", row.modelProvider], ["ID", row.id]]
+                .find(([, text]) => typeof text === "string" && match.test(text));
+              if (context) contextMatches.set(row.id, context);
+              matchesRoot = Boolean(context);
+            }
             if (!sideMatches?.length && !matchesRoot) continue;
             rootMatch &&= matchesRoot;
             if (sideMatches?.length) chats = sideMatches;
@@ -1218,9 +1228,16 @@ const ccxBoot = (() => {
           const directory = entry.querySelector(".row-project > bdi");
           const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
           renderCatalogMatch(directory, path, openingMatchParts(path, match));
-          entry.classList.toggle("no-preview", !excerpt);
+          const context = contextMatches?.get(row.id);
+          entry.classList.toggle("no-preview", !excerpt && !context);
           const snippet = entry.querySelector(".snippet-line.user bdi");
-          const previewParts = excerpt && prompt !== fullTitle && openingMatchParts(prompt, match);
+          const kind = context?.[0];
+          if (entry.openingMatchField !== kind) {
+            snippet.previousElementSibling.textContent = kind || "";
+            entry.openingMatchField = kind;
+          }
+          const previewParts = context ? openingMatchParts(context[1], match)
+            : excerpt && prompt !== fullTitle && openingMatchParts(prompt, match);
           if (previewParts) {
             snippet.removeAttribute("data-excerpt");
             renderCatalogMatch(snippet, "", previewParts);
@@ -1577,6 +1594,7 @@ const ccxBoot = (() => {
       earlyPreferences = null;
     },
     applyFonts, FONT_ROLES, MIN_FONT_SIZE, MAX_FONT_SIZE, validFontSize, rememberTheme, validTheme, reportedStatus, catalogNeedsInput,
+    recordedGitBranch,
     get openingCatalogRows() { return openingCatalogRows; },
     get hasOpeningSides() { return earlySides.size > 0; },
     get openingQuery() { return openingQuery; },

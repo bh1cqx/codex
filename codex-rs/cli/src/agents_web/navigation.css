@@ -842,8 +842,8 @@
   display: none;
 }
 #session-list .opening-excerpt .user:has(mark) { visibility: visible; }
-.opening-excerpt .user:has(mark) b::before { content: "Preview"; }
-.opening-excerpt .user b::before { content: "You"; }
+.opening-excerpt .user:has(mark) b:empty::before { content: "Preview"; }
+.opening-excerpt .user b:empty::before { content: "You"; }
 .opening-excerpt .agent b::before { content: "Codex"; }
 .opening-excerpt .user bdi::before { content: attr(data-excerpt); }
 #session-list[data-boot-rows] .no-preview > :where(.session-face) .snippet {

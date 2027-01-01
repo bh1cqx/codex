@@ -2778,9 +2778,7 @@ export function sessionQuestion(thread, match, state) {
 }
 
 export function recordedGitBranch(gitInfo) {
-  const branch = gitInfo?.branch;
-  if (typeof branch === "string" && branch.trim() && branch !== "HEAD")
-    return branch;
+  return ccxBoot.recordedGitBranch(gitInfo);
 }
 
 export function recordedBranchBadge(branchName) {
