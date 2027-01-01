@@ -104,7 +104,7 @@ impl SessionActivityOptions {
 }
 
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("side_projection").args(["ids","count"])))]
+#[command(group(clap::ArgGroup::new("side_projection").args(["ids","count","links"])))]
 pub(crate) struct SideChatListOptions {
     #[command(flatten)]
     activity: SessionActivityOptions,
@@ -133,11 +133,11 @@ pub(crate) struct SideChatListOptions {
     #[arg(long, conflicts_with = "jsonl")]
     json: bool,
 
-    /// Write one JSON string per ID, or the count as one JSON integer.
+    /// Write one JSON string per ID or link, or the count as one JSON integer.
     #[arg(long, requires = "side_projection")]
     jsonl: bool,
 
-    /// Include all matches with --ids or --count.
+    /// Include all matching IDs, links, or counts.
     #[arg(long, requires = "side_projection", conflicts_with = "limit")]
     all: bool,
 }
@@ -148,43 +148,38 @@ pub(crate) async fn side_chats(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let (parent, _) = target.resolve()?;
-    if list.ids {
+    if list.ids || list.links.is_some() {
         let limit = list
             .limit
             .map(NonZeroUsize::get)
-            .or_else(|| (!list.all).then_some(25));
+            .or_else(|| (list.ids && !list.all).then_some(25));
         let stdout = std::io::stdout();
-        if list.json {
-            let mut array = JsonRows::default();
-            codex_tui::visit_saved_side_chat_ids(
-                parent,
-                list.activity.filter(),
-                limit,
-                options,
-                |id| {
-                    array.push(&id, serde_json::ser::CompactFormatter)?;
-                    Ok(ControlFlow::Continue(()))
-                },
-            )
-            .await
-            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-            return Ok(finish_output(array.finish(stdout.lock()))?);
-        }
-        return codex_tui::visit_saved_side_chat_ids(
+        let mut array = JsonRows::default();
+        codex_tui::visit_saved_side_chat_targets(
             parent,
             list.activity.filter(),
             limit,
             options,
-            |id| {
-                stream_result(if list.jsonl {
-                    write_json_line(stdout.lock(), &id)
+            |parent, child| {
+                let value = side_chat_value(list.links.as_ref(), parent, child)?;
+                if list.json {
+                    array.push(&value, serde_json::ser::CompactFormatter)?;
+                    Ok(ControlFlow::Continue(()))
                 } else {
-                    writeln!(stdout.lock(), "{id}")
-                })
+                    stream_result(if list.jsonl {
+                        write_json_line(stdout.lock(), &value)
+                    } else {
+                        writeln!(stdout.lock(), "{value}")
+                    })
+                }
             },
         )
         .await
-        .map_err(|err| anyhow::anyhow!("{err:#}"));
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        if list.json {
+            finish_output(array.finish(stdout.lock()))?;
+        }
+        return Ok(());
     }
     if list.count {
         let count = codex_tui::count_saved_side_chats(
@@ -200,7 +195,7 @@ pub(crate) async fn side_chats(
             &count,
         ))?);
     }
-    let (parent, rows) = codex_tui::list_saved_side_chats_by_activity(
+    let (_, rows) = codex_tui::list_saved_side_chats_by_activity(
         parent,
         list.activity.filter(),
         list.limit.map(NonZeroUsize::get),
@@ -208,15 +203,6 @@ pub(crate) async fn side_chats(
     )
     .await
     .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    if let Some(page) = list.links {
-        return Ok(finish_output(write_side_chat_links(
-            std::io::stdout().lock(),
-            &rows,
-            &page,
-            parent,
-            list.json,
-        ))?);
-    }
     finish_output(write_rows(
         std::io::stdout().lock(),
         &rows,
@@ -227,29 +213,21 @@ pub(crate) async fn side_chats(
     Ok(())
 }
 
-fn write_side_chat_links(
-    mut out: impl Write,
-    rows: &[SavedSessionRow],
-    page: &Url,
+fn side_chat_value(
+    page: Option<&Url>,
     parent: ThreadId,
-    json: bool,
-) -> std::io::Result<()> {
-    let mut links = JsonRows::default();
-    for row in rows {
-        let child = ThreadId::from_string(&row.id)
-            .ok()
-            .filter(|id| *id != parent)
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid side-chat ID.")
-            })?;
-        let url = session_link::session_url(page, parent, Some(child));
-        if json {
-            links.push(url.as_str(), serde_json::ser::CompactFormatter)?;
-        } else {
-            writeln!(out, "{url}")?;
+    child: ThreadId,
+) -> std::io::Result<String> {
+    if let Some(page) = page {
+        if parent == child {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid side-chat ID.",
+            ));
         }
+        return Ok(session_link::session_url(page, parent, Some(child)).into());
     }
-    if json { links.finish(out) } else { out.flush() }
+    Ok(child.to_string())
 }
 
 #[derive(Debug, Args)]
@@ -903,6 +881,7 @@ mod tests {
         };
         assert!(count.list.count);
         assert!(parse(&["--count", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["--links", "https://ccx.example/desk", "--jsonl"]).is_ok());
         assert!(parse(&["--ids", "--all", "--jsonl"]).is_ok());
         for flag in ["--count", "--show-status"] {
             assert!(parse(&["--ids", flag]).is_err());
@@ -943,36 +922,15 @@ mod tests {
         let first = ThreadId::new();
         let second = ThreadId::new();
         let page = session_link::page_address("https://ccx.example/desk/?view=file#token=sample")?;
-        let row = |id: ThreadId| SavedSessionRow {
-            id: id.to_string(),
-            name: None,
-            preview: String::new(),
-            snippet: None,
-            created_at: 0,
-            updated_at: 0,
-            cwd: String::new(),
-            git_branch: None,
-            status: ThreadStatus::Idle,
-            source: SessionSource::Cli,
-        };
-        let expected = [first, second]
-            .map(|id| format!("https://ccx.example/desk/?thread={parent}&side={id}"));
-        let mut rows = [row(first), row(second)];
-        let mut out = Vec::new();
-        write_side_chat_links(&mut out, &rows, &page, parent, false)?;
+        let links =
+            [first, second].map(|child| side_chat_value(Some(&page), parent, child).unwrap());
         assert_eq!(
-            std::str::from_utf8(&out)?.lines().collect::<Vec<_>>(),
-            expected
+            links,
+            [first, second]
+                .map(|child| format!("https://ccx.example/desk/?thread={parent}&side={child}"))
         );
-        out.clear();
-        write_side_chat_links(&mut out, &rows, &page, parent, true)?;
-        assert_eq!(serde_json::from_slice::<Vec<String>>(&out)?, expected);
-        for id in [parent.to_string(), "invalid".to_string()] {
-            out.clear();
-            rows[1].id = id;
-            assert!(write_side_chat_links(&mut out, &rows, &page, parent, true).is_err());
-            assert!(out.is_empty());
-        }
+        assert!(side_chat_value(Some(&page), parent, parent).is_err());
+        assert_eq!(side_chat_value(None, parent, first)?, first.to_string());
         Ok(())
     }
 

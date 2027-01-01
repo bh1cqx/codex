@@ -159,6 +159,17 @@ pub async fn visit_saved_side_chat_ids<'a>(
     options: SessionArchiveCommandOptions,
     mut visit: impl FnMut(ThreadId) -> std::io::Result<std::ops::ControlFlow<()>>,
 ) -> Result<()> {
+    visit_saved_side_chat_targets(parent, activity, limit, options, |_, child| visit(child)).await
+}
+
+/// Visit each child with the verified parent that owns it.
+pub async fn visit_saved_side_chat_targets<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(ThreadId, ThreadId) -> std::io::Result<std::ops::ControlFlow<()>>,
+) -> Result<()> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
     let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
         return Ok(());
@@ -208,7 +219,7 @@ pub async fn visit_saved_side_chat_ids<'a>(
             let before = seen.len();
             for id in page_ids {
                 if seen.insert(id) {
-                    if visit(id)?.is_break() || seen.len() == maximum {
+                    if visit(parent, id)?.is_break() || seen.len() == maximum {
                         return Ok(());
                     }
                 }
@@ -220,7 +231,7 @@ pub async fn visit_saved_side_chat_ids<'a>(
             native.cursor = Some(cursor);
         }
     }
-    let parent = parent.to_string();
+    let parent_text = parent.to_string();
     server
         .visit_attached_threads(
             query,
@@ -230,7 +241,7 @@ pub async fn visit_saved_side_chat_ids<'a>(
                 let ids = verified_side_chat_rows(
                     server,
                     children,
-                    &parent,
+                    &parent_text,
                     activity,
                     remaining,
                     |row| row.id,
@@ -243,7 +254,7 @@ pub async fn visit_saved_side_chat_ids<'a>(
                     })
                     .collect()
             },
-            |id| Ok(visit(id)?),
+            |id| Ok(visit(parent, id)?),
         )
         .await
 }
