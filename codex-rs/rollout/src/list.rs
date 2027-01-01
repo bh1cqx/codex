@@ -1295,8 +1295,16 @@ async fn latest_rollout_branch(path: &Path, id: ThreadId) -> io::Result<Option<S
 /// Read the SessionMetaLine from the head of a rollout file for reuse by
 /// callers that need the session metadata (e.g. to derive a cwd for config).
 pub async fn read_session_meta_line(path: &Path) -> io::Result<SessionMetaLine> {
-    let lines = compression::open_rollout_line_reader(path).await?;
-    read_session_meta_from_lines(path, lines).await
+    let header_path = path.to_owned();
+    compression::read_rollout_lines(path, move |lines| {
+        for line in lines {
+            if let Some(header) = session_meta_from_head_line(&header_path, &line?)? {
+                return Ok(header);
+            }
+        }
+        Err(missing_session_meta(&header_path))
+    })
+    .await
 }
 
 /// Reads the session header using the supplied rollout reader and its decoded-byte limit.
