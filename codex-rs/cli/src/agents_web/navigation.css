@@ -841,6 +841,8 @@
 #session-list[data-boot-rows] :is(.row-pin, .row-more) {
   display: none;
 }
+#session-list .opening-excerpt .user:has(mark) { visibility: visible; }
+.opening-excerpt .user:has(mark) b::before { content: "Preview"; }
 .opening-excerpt .user b::before { content: "You"; }
 .opening-excerpt .agent b::before { content: "Codex"; }
 .opening-excerpt .user bdi::before { content: attr(data-excerpt); }

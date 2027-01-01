@@ -7544,7 +7544,8 @@ function updateCatalogRowSearch(node, thread, search) {
   let prompt = caption || thread.latestPrompt;
   if (rawMatch) prompt = filePrompt;
   else if (filePrompt && caption === search.fullTitle) prompt = "";
-  const matchedPreview = pathExcerpt || savedMatch || (match && (
+  const previewMatch = search.preview && catalogMatchParts(search.preview, match, true);
+  const matchedPreview = pathExcerpt || savedMatch || previewMatch || (match && (
     match.test(thread.id) || fields.some(([, text]) => text && match.test(text)) ||
     [prompt, thread.lastMessage, search.question,
       attachmentName, operation].some(text => text && match.test(text))
@@ -7659,17 +7660,16 @@ function updateCatalogRowSearch(node, thread, search) {
     else lines.replaceChildren(id);
   }
   if (
-    savedMatch === "title" &&
+    (savedMatch === "title" || previewMatch) &&
     !titleMatches &&
     !pathMatch &&
     !failureMatches &&
     !lines.querySelector("mark")
   ) {
-    const parts = catalogMatchParts(search.preview, match, true);
     const line = el("span", "snippet-line");
-    if (parts) {
+    if (previewMatch) {
       const preview = el("bdi");
-      appendSearchMatch(preview, parts);
+      appendSearchMatch(preview, previewMatch);
       line.append(el("b", "", "Preview"), preview);
     } else line.textContent = "Saved title matched";
     lines.prepend(line);
@@ -9752,13 +9752,13 @@ function renderCatalog(calendarChanged = false) {
     const title = (child && agentName(thread)) || threadTitle(thread);
     const rowMatch = outsideSearch ? null : match;
     const longTitle = title.length > ccxBoot.catalogLabelLength;
-    const titleParts = rowMatch ? catalogMatchParts(title, rowMatch, true) : null;
+    const titleParts = rowMatch ? catalogMatchParts(title, rowMatch, longTitle) : null;
     const search = {
       match: rowMatch,
       title: longTitle && titleParts ? titleParts.join("") : ccxBoot.catalogLabel(title),
       fullTitle: title,
       titleParts,
-      preview: savedMatch === "title" && thread.preview,
+      preview: rowMatch && typeof thread.preview === "string" && ccxBoot.promptPreviewLabel(thread.preview),
       operation,
       ...catalogSnippet(thread, key, draft, lastTurnFailed, match, title),
       directoryLabel: rowDirectorySuffixes.get(thread.cwd),

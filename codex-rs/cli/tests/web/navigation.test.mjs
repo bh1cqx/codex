@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { runInThisContext } from "node:vm";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -18,6 +20,11 @@ import {
   validTurnLinkId,
   sessionSearchPattern,
 } from "../../src/agents_web/navigation.js";
+
+const boot = readFileSync(new URL("../../src/agents_web/boot.js", import.meta.url), "utf8");
+runInThisContext("(window, location) => { " + boot + "\nglobalThis.ccxBoot = ccxBoot; }")(
+  new EventTarget(), new URL("http://localhost/"),
+);
 
 test("earlier outline pages keep history order and prefer turns already loaded", () => {
   const turn = id => ({ id, items: [] });

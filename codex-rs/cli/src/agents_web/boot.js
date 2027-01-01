@@ -598,6 +598,63 @@ const ccxBoot = (() => {
   function catalogLabel(text) {
     return text.length <= catalogLabelLength ? text : labelPrefix(text, catalogLabelLength - 1).trimEnd() + "…";
   }
+  function excerptBounds(source, start, end) {
+    const { text } = source;
+    const touchesCluster = (offset) =>
+      offset > 0 &&
+      offset < text.length &&
+      /[^\x20-\x7E]/.test(text.slice(offset - 1, offset + 1));
+    if (touchesCluster(start) || touchesCluster(end)) {
+      if (typeof Intl.Segmenter !== "function") {
+        while (touchesCluster(start)) start--;
+        while (touchesCluster(end)) end++;
+      } else {
+        titleGraphemes ??= new Intl.Segmenter();
+        const clusters = source.clusters ??= titleGraphemes.segment(text);
+        if (start) start = clusters.containing(start).index;
+        if (end < text.length) {
+          const last = clusters.containing(end - 1);
+          end = last.index + last.segment.length;
+        }
+      }
+    }
+    return [start, end];
+  }
+
+  function openingMatchParts(text, match, excerpt = true) {
+    const found = match && match.exec(text);
+    if (!found) return null;
+    const index = found.index, after = index + found[0].length;
+    return matchSlice(text, index, after, excerpt ? Math.max(0, index - 6) : 0,
+      excerpt ? Math.min(text.length, after + 120) : text.length).parts;
+  }
+  function matchSlice(text, index, after, start, end) {
+    [start, end] = excerptBounds({ text }, start, end);
+    return { start, parts: [(start ? "…" : "") + text.slice(start, index),
+      text.slice(index, after), text.slice(after, end)] };
+  }
+  function renderCatalogMatch(parent, text, parts) {
+    if (!parts) {
+      if (parent.firstElementChild || parent.textContent !== text) parent.textContent = text;
+      return false;
+    }
+    const mark = parent.firstElementChild;
+    if (mark?.tagName === "MARK" && parent.childNodes.length === 3 &&
+        parent.firstChild.nodeType === Node.TEXT_NODE && parent.lastChild.nodeType === Node.TEXT_NODE) {
+      if (parent.firstChild.data !== parts[0]) parent.firstChild.data = parts[0];
+      if (mark.textContent !== parts[1]) mark.textContent = parts[1];
+      if (parent.lastChild.data !== parts[2]) parent.lastChild.data = parts[2];
+    } else {
+      parent.replaceChildren();
+      appendSearchMatch(parent, parts);
+    }
+    return true;
+  }
+  function appendSearchMatch(node, [before, match, after]) {
+    const mark = document.createElement("mark");
+    mark.textContent = match;
+    node.append(before, mark, after);
+  }
   function setCatalogTitleHover(entry, label) {
     const target = label ?? entry.hoveredTitle;
     entry.hoveredTitle = label;
@@ -738,7 +795,7 @@ const ccxBoot = (() => {
       badge.textContent = status === "working" ? "Active" : "Idle";
     }
   }
-  function paintOpeningSides(entry, parent, chats) {
+  function paintOpeningSides(entry, parent, chats, match) {
     if (!chats?.length) {
       entry.openingSides?.remove();
       entry.openingSides = undefined;
@@ -757,9 +814,10 @@ const ccxBoot = (() => {
       const li = found ?? document.getElementById("opening-catalog-side").content.firstElementChild.cloneNode(true);
       const button = li.firstElementChild;
       const label = recentSideTitle(chat, earlySides.get(parent));
-      if (button.title !== label) {
-        button.querySelector("bdi").textContent = label;
+      if (button.title !== label || button.openingMatch !== match) {
         button.title = label;
+        button.openingMatch = match;
+        renderCatalogMatch(button.querySelector("bdi"), label, openingMatchParts(label, match, label.length > catalogLabelLength));
       }
       paintSideBadge(button.lastElementChild, chat);
       if (!found) {
@@ -879,14 +937,15 @@ const ccxBoot = (() => {
     empty.hidden = false;
     if (focused) document.getElementById("catalog-title").focus({ preventScroll: true });
   }
-  function paintOpeningStatus(entry, status) {
+  function paintOpeningStatus(entry, status, match = entry.openingTitle?.match) {
     const row = entry.querySelector(".session-row");
     const pill = row.lastElementChild;
     const [key, label] = reportedStatus(knownStatus(status) ? status : null, false, entry.openingNeedsInput);
-    if (pill.dataset.status === key) return;
+    if (pill.dataset.status === key && pill.statusMatch === match) return;
     pill.dataset.status = key;
-    pill.textContent = label;
+    renderCatalogMatch(pill, label, openingMatchParts(label, match, false));
     pill.statusLabel = label;
+    pill.statusMatch = match;
     if (key === "approval" || key === "input") row.dataset.attention = key;
     else delete row.dataset.attention;
   }
@@ -965,13 +1024,28 @@ const ccxBoot = (() => {
                  sessionStorage.getItem("codex-web-catalog-view"))) return;
     } catch { if (type === "reload") return; }
     const pinnedSection = catalog[1].params.sectionId;
+    const searchLabels = new WeakMap();
+    function labelsFor(row) {
+      let labels = searchLabels.get(row);
+      if (!labels) {
+        const preview = typeof row.preview === "string" ? row.preview.trim() : "";
+        const prompt = promptPreviewLabel(preview);
+        const title = row.name || prompt || row.agentNickname || "Untitled session";
+        labels = { title, prompt, excerpt: prompt !== preview && prompt === title ? "" : catalogLabel(prompt) };
+        searchLabels.set(row, labels);
+      }
+      return labels;
+    }
+    let match;
     const refresh = watchOpening("session-list", () => {
       const list = document.getElementById("session-list");
       if (!list || (list.childElementCount && !list.hasAttribute("data-boot-rows"))) return;
       if (document.getElementById("grouping").value !== "recent") return hideCatalog();
       const query = (composingQuery ?? document.getElementById("query").value).trim();
-      openingQuery = query;
-      const match = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+      if (openingQuery !== query) {
+        openingQuery = query;
+        match = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+      }
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const existing = new Map(Array.from(list.children, entry => [entry.openingKey, entry]));
       const seen = new Set(), pins = [], recent = [];
@@ -999,10 +1073,9 @@ const ccxBoot = (() => {
           if (openingFilter !== "all" && openingFilter !== bucket && !sideContext) continue;
           let rootMatch = !sideContext;
           if (match) {
-            const preview = typeof row.preview === "string" ? promptPreviewLabel(row.preview) : "";
-            const title = row.name || preview || row.agentNickname || "Untitled session";
+            const { title, prompt } = labelsFor(row);
             const sideMatches = chats?.filter(chat => match.test(recentSideTitle(chat, siblings)));
-            const matchesRoot = [title, row.cwd, row.id, label, preview, row.model, row.modelProvider, row.gitInfo?.branch]
+            const matchesRoot = [title, row.cwd, row.id, label, prompt, row.model, row.modelProvider, row.gitInfo?.branch]
               .some(text => typeof text === "string" && match.test(text));
             if (!sideMatches?.length && !matchesRoot) continue;
             rootMatch &&= matchesRoot;
@@ -1045,27 +1118,32 @@ const ccxBoot = (() => {
           const entry = existing.get(row.id) ?? catalogEntry(list, row.id);
           openingCatalogRows.set(row.id, entry);
           entry.openingNeedsInput = catalogNeedsInput(row);
-          paintOpeningStatus(entry, openingStatuses?.get(row.id) ?? row.status);
+          paintOpeningStatus(entry, openingStatuses?.get(row.id) ?? row.status, match);
           const title = entry.querySelector(".row-title > bdi");
-          const preview = typeof row.preview === "string" ? row.preview.trim() : "";
-          const prompt = promptPreviewLabel(preview);
-          const fullTitle = row.name || prompt || row.agentNickname || "Untitled session";
-          if (entry.openingTitle?.fullTitle !== fullTitle) {
-            const label = catalogLabel(fullTitle);
-            entry.openingTitle = { title: label, fullTitle };
-            if (title.textContent !== label) title.textContent = label;
+          const { title: fullTitle, prompt, excerpt } = labelsFor(row);
+          if (entry.openingTitle?.fullTitle !== fullTitle || entry.openingTitle.match !== match) {
+            const parts = openingMatchParts(fullTitle, match, fullTitle.length > catalogLabelLength);
+            const label = parts && fullTitle.length > catalogLabelLength ? parts.join("") : catalogLabel(fullTitle);
+            entry.openingTitle = { title: label, fullTitle, match };
+            renderCatalogMatch(title, label, parts);
             title.parentElement.title = entry.hoveredTitle ? fullTitle : label;
           }
           const directory = entry.querySelector(".row-project > bdi");
           const path = typeof row.cwd === "string" && row.cwd || "\u00a0";
-          if (directory.textContent !== path) directory.textContent = path;
-          const excerpt = prompt !== preview && prompt === fullTitle ? "" : catalogLabel(prompt);
+          renderCatalogMatch(directory, path, openingMatchParts(path, match));
           entry.classList.toggle("no-preview", !excerpt);
           const snippet = entry.querySelector(".snippet-line.user bdi");
-          if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
+          const previewParts = excerpt && prompt !== fullTitle && openingMatchParts(prompt, match);
+          if (previewParts) {
+            snippet.removeAttribute("data-excerpt");
+            renderCatalogMatch(snippet, "", previewParts);
+          } else {
+            if (snippet.firstChild) snippet.replaceChildren();
+            if (snippet.dataset.excerpt !== excerpt) snippet.dataset.excerpt = excerpt;
+          }
           const side = displayedSides.get(row.id);
           entry.querySelector(".session-row").toggleAttribute("data-query-result", side?.rootMatch !== false);
-          paintOpeningSides(entry, row.id, side?.chats);
+          paintOpeningSides(entry, row.id, side?.chats, match);
           place(row.id, entry);
         }
       }
@@ -1425,7 +1503,7 @@ const ccxBoot = (() => {
     appendOpeningExcerpt,
     handleCatalogPress(open, sync) { openCatalogRow = open; syncOpeningSelection = sync; },
     handshake, catalogLabel, catalogLabelLength, labelPrefix, promptFileReference, promptPreviewLabel,
-    watchCatalogTitles, setCatalogTitleHover,
+    watchCatalogTitles, setCatalogTitleHover, renderCatalogMatch, appendSearchMatch, matchSlice, excerptBounds,
     finishPreview() { if (!pending && previewShown) clearPreview(); },
     holdCatalogFocus(id, current) {
       catalogFocus = { id, current };
