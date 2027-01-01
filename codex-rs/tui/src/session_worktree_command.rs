@@ -10,8 +10,10 @@ use crate::app_server_session::is_method_not_found;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
+use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SessionWorktree;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadLatestCommandCwdParams;
@@ -89,28 +91,11 @@ pub async fn session_worktree<'a>(
         metadata = Some(thread);
         id
     };
-    let request = ClientRequest::ThreadWorktreeRead {
-        request_id: server.next_request_id(),
-        params: ThreadWorktreeReadParams {
-            thread_id: id,
-            current_account_only: None,
-        },
-    };
-    match server
-        .request_handle()
-        .request_typed::<ThreadWorktreeReadResponse>(request)
-        .await
-    {
-        Ok(result) => {
-            if let Some(worktree) = &result.worktree {
-                ensure!(
-                    worktree.path.to_inferred_path_uri().is_some(),
-                    "The daemon returned an invalid worktree path."
-                );
-            }
-            return Ok(SessionWorktreeLookup::Verified(result.worktree));
-        }
-        Err(err) if is_method_not_found(&err) => {
+    let handle = server.request_handle();
+    let request = server.next_request_id();
+    match verified_worktree(&handle, request, id).await {
+        Ok(worktree) => return Ok(SessionWorktreeLookup::Verified(worktree)),
+        Err(err) if err.downcast_ref().is_some_and(is_method_not_found) => {
             ensure!(
                 !remote,
                 "This daemon cannot verify remote Git worktrees. Update the daemon or run ccx worktree on its host."
@@ -152,6 +137,30 @@ pub async fn session_worktree<'a>(
         cwd: cwd.to_owned(),
         command,
     })
+}
+
+pub(crate) async fn verified_worktree(
+    handle: &AppServerRequestHandle,
+    request_id: RequestId,
+    thread_id: String,
+) -> Result<Option<SessionWorktree>> {
+    let request = ClientRequest::ThreadWorktreeRead {
+        request_id,
+        params: ThreadWorktreeReadParams {
+            thread_id,
+            current_account_only: None,
+        },
+    };
+    let result = handle
+        .request_typed::<ThreadWorktreeReadResponse>(request)
+        .await?;
+    if let Some(worktree) = &result.worktree {
+        ensure!(
+            worktree.path.to_inferred_path_uri().is_some(),
+            "The daemon returned an invalid worktree path."
+        );
+    }
+    Ok(result.worktree)
 }
 
 async fn read_command_cwd(

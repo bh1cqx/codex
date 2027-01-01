@@ -283,6 +283,11 @@ impl ThreadView {
     fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
         let mut output = HistoryOutput::for_view(tui, self);
         match event {
+            AppEvent::WorktreeRead { request_id, cell } => {
+                if self.chat_widget.accept_worktree_read(request_id) {
+                    self.insert_history_cell(&mut output, Box::new(cell));
+                }
+            }
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::CommitRealtimeTranscriptHistory => {
                 for cell in self.chat_widget.take_realtime_transcript_history() {

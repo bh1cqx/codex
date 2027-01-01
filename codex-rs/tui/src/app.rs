@@ -237,6 +237,7 @@ mod config_persistence;
 pub(crate) mod config_toggles;
 mod connector_mentions;
 mod conversation_workspace;
+mod current_worktree;
 mod daemon_menu;
 mod daybreak;
 mod dots;

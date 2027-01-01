@@ -134,7 +134,7 @@ impl SlashCommand {
             SlashCommand::Warnings => "view retained warnings and diagnostic details",
             SlashCommand::Status => "show current session configuration and token usage",
             SlashCommand::Cd => "change the current working directory",
-            SlashCommand::Pwd => "show the current working directory",
+            SlashCommand::Pwd => "show the current working directory and Git worktree",
             SlashCommand::Usage if crate::analytics::member_usage_hidden() => {
                 "use a usage limit reset"
             }

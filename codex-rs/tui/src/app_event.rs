@@ -1183,6 +1183,12 @@ pub(crate) enum AppEvent {
         result: Result<ConnectorsSnapshot, String>,
     },
 
+    ReadWorktree(ThreadId),
+    WorktreeRead {
+        request_id: uuid::Uuid,
+        cell: crate::history_cell::PlainHistoryCell,
+    },
+
     StagePromptFile {
         thread_id: ThreadId,
         path: PathBuf,

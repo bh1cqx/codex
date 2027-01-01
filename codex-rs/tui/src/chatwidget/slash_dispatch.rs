@@ -696,6 +696,9 @@ impl ChatWidget {
                     ),
                     /*hint*/ None,
                 );
+                if let Some(thread_id) = self.thread_id() {
+                    self.app_event_tx.send(AppEvent::ReadWorktree(thread_id));
+                }
             }
             SlashCommand::Usage => {
                 if self.ensure_usage_command_available() {

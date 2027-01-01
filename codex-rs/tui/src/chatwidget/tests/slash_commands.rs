@@ -4237,6 +4237,20 @@ async fn slash_app_without_thread_id_shows_starting_error() {
 }
 
 #[tokio::test]
+async fn slash_pwd_accepts_only_the_latest_worktree_read_once() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let older = uuid::Uuid::from_u128(1);
+    let newer = uuid::Uuid::from_u128(2);
+    chat.worktree_read_id = Some(older);
+    chat.worktree_read_id = Some(newer);
+
+    assert!(!chat.accept_worktree_read(older));
+    assert!(chat.accept_worktree_read(newer));
+    assert!(!chat.accept_worktree_read(older));
+    assert!(!chat.accept_worktree_read(newer));
+}
+
+#[tokio::test]
 async fn slash_pwd_and_cwd_alias_display_current_working_directory_from_composer() {
     let mut output = Vec::new();
     for (command, side) in [("/pwd", false), ("/cwd", true), ("/pwd x", false)] {

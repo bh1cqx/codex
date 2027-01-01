@@ -635,6 +635,12 @@ impl App {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
             }
+            AppEvent::ReadWorktree(thread_id) => self.show_current_worktree(app_server, thread_id),
+            AppEvent::WorktreeRead { request_id, cell } => {
+                if self.chat_widget.accept_worktree_read(request_id) {
+                    self.insert_history_cell(tui, Box::new(cell));
+                }
+            }
             AppEvent::StagePromptFile { thread_id, path } => {
                 self.start_prompt_file_upload(app_server, thread_id, path);
             }
