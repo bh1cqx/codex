@@ -102,10 +102,11 @@ async function ordinaryFiles(browser, binary) {
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args) {
         const request = put.apply(this, args);
-        if (this.name === "files" && !window.releaseDraftWrites) {
-          let held = true;
-          window.releaseDraftWrites = () => { held = false; };
-          const keepOpen = () => { if (held) this.count().onsuccess = keepOpen; };
+        if (this.name === "files" && !window.draftWritesReleased) {
+          window.releaseDraftWrites = () => { window.draftWritesReleased = true; };
+          const keepOpen = () => {
+            if (!window.draftWritesReleased) this.count().onsuccess = keepOpen;
+          };
           keepOpen();
         }
         return request;
