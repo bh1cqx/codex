@@ -23,9 +23,17 @@ threads[2].cwd = "/workspace/Cedar [v2]";
 threads[58].name = "Orchid compactor";
 const ids = threads.map(({ id }) => id);
 
-function catalog(searches, resumes, appearance = {}, onPeer, onSearch) {
+function catalog(searches, resumes, appearance = {}, onNotificationSender, onSearch) {
+  const savedThreads = threads.map(thread => ({ ...thread }));
   return fixture(ids, ({ peer, id, method, params }) => {
-    onPeer?.(peer);
+    onNotificationSender?.((method, params) => {
+      if (method === "thread/name/updated") {
+        const thread = savedThreads.find(({ id }) => id === params.threadId);
+        assert(thread);
+        thread.name = params.threadName;
+      }
+      peer.send(JSON.stringify({ method, params }));
+    });
     if (method === "thread/resume") resumes.push(params.threadId);
     const send = (result) => {
       peer.send(JSON.stringify({ id, result }));
@@ -44,7 +52,7 @@ function catalog(searches, resumes, appearance = {}, onPeer, onSearch) {
       const rows =
         params.sectionId || params.archived || params.sourceKinds?.length
           ? []
-          : threads.filter(
+          : savedThreads.filter(
               (t) =>
                 (!params.cwd || params.cwd === t.cwd) &&
                 (!params.includedThreadIds ||
@@ -74,7 +82,7 @@ function catalog(searches, resumes, appearance = {}, onPeer, onSearch) {
       });
     if (method === "thread/resume" || method === "thread/read")
       return send({
-        thread: threads.find((row) => row.id === params.threadId),
+        thread: savedThreads.find((row) => row.id === params.threadId),
         initialTurnsPage: { data: [], nextCursor: null },
       });
     if (method === "thread/search") {
@@ -87,7 +95,7 @@ function catalog(searches, resumes, appearance = {}, onPeer, onSearch) {
         return true;
       }
       return send({
-        data: threads
+        data: savedThreads
           .filter((row) =>
             row.name.toLowerCase().includes(params.searchTerm.toLowerCase()),
           )
@@ -474,8 +482,8 @@ async function verifyLiveResultActivation(browser, width) {
   });
   try {
     const resumes = [];
-    let peer;
-    await catalog([], resumes, {}, (socket) => { peer = socket; })(page);
+    let announce;
+    await catalog([], resumes, {}, (send) => { announce = send; })(page);
     await page.goto(origin + "/#token=test");
     const field = page.locator("#query");
     await field.fill("Export batch");
@@ -501,9 +509,9 @@ async function verifyLiveResultActivation(browser, width) {
         held.forEach(schedule);
       };
     });
-    peer.send(JSON.stringify({ method: "thread/name/updated", params: {
+    announce("thread/name/updated", {
       threadId: id, threadName: "Completed ledger review",
-    } }));
+    });
     await page.waitForFunction(() => window.hasCatalogFrame(), null, { polling: 10 });
     if (phone) await page.touchscreen.tap(point.x, point.y);
     else await page.keyboard.press("Enter");
@@ -541,8 +549,8 @@ async function verify(browser, width) {
   const dialog = page.locator("#navigator[open]");
   try {
     let announce, onSearch;
-    await catalog(searches, resumes, {}, (peer) => {
-      announce = (method, params) => peer.send(JSON.stringify({ method, params }));
+    await catalog(searches, resumes, {}, (send) => {
+      announce = send;
     }, (term) => onSearch?.(term))(page);
     await page.goto(origin + "/#token=test");
     await row(1).locator(".snippet-line.agent").waitFor();
