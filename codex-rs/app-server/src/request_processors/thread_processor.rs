@@ -919,14 +919,14 @@ impl ThreadRequestProcessor {
         app_server_client_name: Option<String>,
         app_server_client_version: Option<String>,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let (response, thread_id) = self
-            .thread_revert_response(
-                &request_id,
-                params,
-                app_server_client_name,
-                app_server_client_version,
-            )
-            .await?;
+        // Keep checkpoint reconstruction out of the shared request dispatcher's poll frame.
+        let (response, thread_id) = Box::pin(self.thread_revert_response(
+            &request_id,
+            params,
+            app_server_client_name,
+            app_server_client_version,
+        ))
+        .await?;
         self.outgoing.send_response(request_id, response).await;
         self.outgoing
             .send_server_notification(ServerNotification::ThreadReverted(
