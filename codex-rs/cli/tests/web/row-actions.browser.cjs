@@ -35,14 +35,12 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
       }[path.extname(file)];
       if (!type || path.basename(file) !== file) return route.abort();
       const files = file === "style.css" ? stylesheets(url) : [file];
-      await route.fulfill({
-        contentType: type,
-        body: (
-          await Promise.all(
-            files.map((name) => fs.readFile(path.join(assets, name), "utf8")),
-          )
-        ).join("\n"),
-      });
+      let body = (await Promise.all(
+        files.map((name) => fs.readFile(path.join(assets, name), "utf8")),
+      )).join("\n");
+      if (file === "index.html" && url.searchParams.get("view") === "file")
+        body = body.replace('<script id="browser-app"', '<link id="file-window-style" rel="stylesheet" href="/file-preview.css"><script id="browser-app"');
+      await route.fulfill({ contentType: type, body });
     });
     await page.routeWebSocket("**/rpc", (peer) => {
       peer.onMessage((message) => {

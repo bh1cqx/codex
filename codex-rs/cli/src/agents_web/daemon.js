@@ -1684,6 +1684,7 @@ export function createAgentClient({
   directThreadId = null,
   initialSideId = null,
   filePreviewOnly = false,
+  verifyDirectSession = !filePreviewOnly,
   retrySessionWriter = !filePreviewOnly,
   restoringEarlierTurn,
   linkedTurn,
@@ -9924,7 +9925,7 @@ export function createAgentClient({
     }
     if (decisionCheck?.run) stopDecisionCheck();
     if (unreadCheck?.run) stopUnreadSearch();
-    scopedDirect = id && !sideId && direct && !filePreviewOnly ? id : null;
+    scopedDirect = id && !sideId && direct && verifyDirectSession ? id : null;
     directAccount = null;
     const previous =
       daemonVersion &&

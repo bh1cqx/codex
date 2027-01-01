@@ -41,6 +41,7 @@ async function verify(browser, phone) {
     isMobile: phone,
   });
   const reads = [],
+    sessionReads = [],
     pages = [],
     writes = [],
     errors = [];
@@ -57,6 +58,7 @@ async function verify(browser, phone) {
       const reply = (result) => peer.send(JSON.stringify({ id, result }));
       const reject = (message) =>
         peer.send(JSON.stringify({ id, error: { code: -32000, message } }));
+      if (method === "web/session/opening" || method === "thread/resume") sessionReads.push({ method, params });
       if (method === "thread/resume" || method === "thread/read") {
         reply({
           thread: {
@@ -292,6 +294,7 @@ async function verify(browser, phone) {
     paginatedHistory = true;
     const historyReads = pages.length;
     const detached = await ctx.newPage();
+    const readCount = sessionReads.length;
     await detached.goto(popup.href);
     await detached
       .locator(".diff-file")
@@ -310,7 +313,19 @@ async function verify(browser, phone) {
         ),
     );
     assert.equal(pages.length, historyReads);
+    const checkoutReads = sessionReads.slice(readCount);
+    assert.deepEqual(checkoutReads.map(read => read.method),
+      ["web/session/opening", "thread/resume", "web/session/opening", "thread/resume"]);
+    assert(checkoutReads.filter(read => read.method === "thread/resume")
+      .every(({ params }) => params.excludeTurns && !params.initialTurnsPage));
     paginatedHistory = false;
+    await openDiffControl(detached, "options");
+    await detached.locator("#diff-source").selectOption("");
+    await detached.locator(".diff-file").filter({ hasText: "session edit" }).waitFor();
+    assert(sessionReads.at(-1).params.initialTurnsPage);
+    await openDiffControl(detached, "options");
+    await detached.locator("#diff-source").selectOption(linked);
+    await detached.locator(".diff-file").filter({ hasText: "linked edit" }).waitFor();
     await detached.locator('.diff-file [data-new-line="1"]').click();
     await detached.locator("#diff-ask").click();
     const draft = detached.locator("#message");

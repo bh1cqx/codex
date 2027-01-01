@@ -301,8 +301,8 @@ let workspaceTerminal = installWorkspaceTerminal({
 });
 function previewWithoutHistory(params) {
   return (
-    fileWindow &&
-    (!singleThreadId || !params.has("diff") || params.has("worktree"))
+    (fileWindow && (!singleThreadId || !params.has("diff"))) ||
+    ((fileWindow || diffWindow) && params.has("worktree"))
   );
 }
 const filePreviewOnly = previewWithoutHistory(launchParams);
@@ -410,6 +410,7 @@ const client = createAgentClient({
   singleThreadId,
   directThreadId: singleThreadId,
   filePreviewOnly,
+  verifyDirectSession: !filePreviewOnly || diffWindow,
   retrySessionWriter: !fileWindow && !diffWindow,
   restoringEarlierTurn: id => pendingReading?.owner.id === id && pendingReading.saved.beforeLatest,
   linkedTurn(id, parent) {
@@ -3234,7 +3235,10 @@ function loadFilePreview() {
   const module = filePreviewRetries
     ? import(`/file-preview.js?retry=${filePreviewRetries}`)
     : import("./file-preview.js");
-  filePreviewLoading = Promise.all([module, loadViewerStyles()])
+  const styles = $("file-window-style") && ccxBoot.fileWindowStyles
+    ? ccxBoot.fileWindowStyles.then(loaded => loaded || loadViewerStyles())
+    : loadViewerStyles();
+  filePreviewLoading = Promise.all([module, styles])
     .then(async ([viewer]) => {
       const panel = $("file-preview");
       // A rollback can serve an older viewer that expects controls in the document.

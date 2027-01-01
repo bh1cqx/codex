@@ -953,6 +953,10 @@ async function verify(browser, width, capture = async () => {}) {
       await heading.waitFor();
     }
     const detached = await ctx.newPage();
+    let combinedStyles = 0;
+    detached.on("request", request => {
+      if (request.url() === origin + "/style.css?panel=viewer") combinedStyles++;
+    });
     await detached.addInitScript(() => {
       window.detachedRequests = [];
       const send = WebSocket.prototype.send;
@@ -1015,6 +1019,22 @@ async function verify(browser, width, capture = async () => {}) {
     await guideHeading.waitFor();
     assert.equal(new URL(detached.url()).searchParams.get("file"), guide);
     assert(!new URL(detached.url()).searchParams.has("thread"));
+    assert.equal(combinedStyles, 0);
+    await detached.route(origin + "/file-preview.css", async route => {
+      await new Promise(resolve => setTimeout(resolve, 240));
+      const css = await fs.readFile(path.join(__dirname, "../../src/agents_web/file-preview.css"));
+      await route.fulfill({ contentType: "text/css", body: css });
+    }, { times: 1 });
+    await detached.goto(detached.url());
+    await guideHeading.waitFor();
+    assert.equal(combinedStyles, 0);
+    for (const [i, fail] of [route => route.fulfill({ status: 410 }), route => route.abort("failed")].entries()) {
+      await detached.route(origin + "/file-preview.css", fail, { times: 1 });
+      await detached.goto(detached.url());
+      await guideHeading.waitFor({ timeout: 8000 });
+      assert.equal(combinedStyles, i + 1);
+    }
+    assert.equal(await detached.locator("#file-preview").evaluate(el => getComputedStyle(el).display), "flex");
     const preferenceReads = () =>
       window.detachedRequests.filter((m) => m === "web/preferences/get").length;
     const initialReads = await detached.evaluate(preferenceReads);

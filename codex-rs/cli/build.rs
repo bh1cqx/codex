@@ -167,7 +167,13 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
                 1,
             );
         }
-        if !panels.is_empty() {
+        if file == "file.html" {
+            page = page.replacen(
+                r#"<script type="importmap">"#,
+                &format!(r#"<link id="file-window-style" rel="stylesheet" href="{}"><script type="importmap">"#, urls["/file-window.css"]),
+                1,
+            );
+        } else if !panels.is_empty() {
             page = page.replace(
                 "</head>",
                 r#"<link rel="preload" as="style" href="/style.css?panel=viewer"></head>"#,
@@ -210,6 +216,7 @@ fn main() -> io::Result<()> {
     for (name, files) in [
         ("style.css", STYLESHEETS),
         ("viewer.css", &["diff-panel.css", "file-preview.css"][..]),
+        ("file-window.css", &["file-preview.css"][..]),
         ("terminal.css", &["xterm.css", "terminal-panel.css"][..]),
     ] {
         let stylesheet = files
@@ -244,7 +251,7 @@ fn main() -> io::Result<()> {
     }
     declaration.push_str("}\n");
     write_if_changed(&out.join("web-modules.rs"), declaration.as_bytes())?;
-    for name in ["style.css", "terminal.css", "viewer.css"] {
+    for name in ["style.css", "terminal.css", "viewer.css", "file-window.css"] {
         modules.insert(name.into(), name.into());
     }
     let mut urls = BTreeMap::new();

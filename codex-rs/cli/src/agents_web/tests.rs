@@ -875,7 +875,14 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         )));
         assert_eq!(
             html.contains(r#"<link rel="preload" as="style" href="/style.css?panel=viewer">"#),
-            matches!(location, "/?view=diff" | "/?view=file")
+            location == "/?view=diff"
+        );
+        assert_eq!(
+            html.contains(&format!(
+                r#"<link id="file-window-style" rel="stylesheet" href="{}">"#,
+                urls["/file-window.css"]
+            )),
+            location == "/?view=file"
         );
         for url in [
             ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
@@ -1124,6 +1131,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         ("/style.css", STYLESHEET),
         ("/terminal.css", TERMINAL_STYLESHEET),
         ("/viewer.css", VIEWER_STYLESHEET),
+        ("/file-window.css", FILE_WINDOW_STYLESHEET),
     ]) {
         let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
         let name = path.trim_start_matches('/');
@@ -1158,6 +1166,9 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         );
         assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
     }
+    assert!(FILE_WINDOW_STYLESHEET.contains("#file-preview[open]"));
+    assert!(FILE_WINDOW_STYLESHEET.contains(".viewer-wrap"));
+    assert!(!FILE_WINDOW_STYLESHEET.contains(".diff-patch"));
     let viewer = get("/style.css?panel=viewer").send().await?;
     assert_eq!(viewer.text().await?, VIEWER_STYLESHEET);
     for selector in ["#file-preview[open]", ".diff-panel-header"] {
@@ -1414,6 +1425,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
             ("/style.css", STYLESHEET),
             ("/terminal.css", TERMINAL_STYLESHEET),
             ("/viewer.css", VIEWER_STYLESHEET),
+            ("/file-window.css", FILE_WINDOW_STYLESHEET),
         ])
         .map(|(path, plain)| (ASSET_MANIFEST.urls[path].as_str(), plain.as_bytes()))
         .collect::<Vec<_>>();

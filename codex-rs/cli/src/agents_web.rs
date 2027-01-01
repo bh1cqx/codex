@@ -654,6 +654,7 @@ const BOOT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/boot.js"));
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
 const VIEWER_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/viewer.css"));
+const FILE_WINDOW_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/file-window.css"));
 const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/terminal.css"));
 
 macro_rules! bundled_asset {
@@ -695,6 +696,8 @@ include!(concat!(env!("OUT_DIR"), "/web-modules.rs"));
 static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| bundled_asset!(STYLESHEET, "style.css"));
 static VIEWER_CSS_ASSET: LazyLock<StaticAsset> =
     LazyLock::new(|| bundled_asset!(VIEWER_STYLESHEET, "viewer.css"));
+static FILE_WINDOW_CSS_ASSET: LazyLock<StaticAsset> =
+    LazyLock::new(|| bundled_asset!(FILE_WINDOW_STYLESHEET, "file-window.css"));
 static TERMINAL_CSS_ASSET: LazyLock<StaticAsset> =
     LazyLock::new(|| bundled_asset!(TERMINAL_STYLESHEET, "terminal.css"));
 
@@ -710,6 +713,10 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         (
             "/style.css",
             include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256")),
+        ),
+        (
+            "/file-window.css",
+            include_str!(concat!(env!("OUT_DIR"), "/file-window.css.sha256")),
         ),
         (
             "/viewer.css",
@@ -916,6 +923,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             (&HTML_ASSETS[index], "text/html; charset=utf-8")
         }
         "/viewer.css" => (&*VIEWER_CSS_ASSET, "text/css; charset=utf-8"),
+        "/file-window.css" => (&*FILE_WINDOW_CSS_ASSET, "text/css; charset=utf-8"),
         "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
         "/terminal.css" => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
         path => match JS_ASSETS.get(path) {

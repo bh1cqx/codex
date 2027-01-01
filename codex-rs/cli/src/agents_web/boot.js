@@ -183,6 +183,16 @@ const ccxBoot = (() => {
     }
   });
   const { params, view, thread } = initialRoute;
+  const fileWindowStyles = view === "file" && new Promise(resolve => {
+    const watch = new AbortController();
+    const settled = event => {
+      if (event.target.id !== "file-window-style") return;
+      watch.abort();
+      resolve(event.type === "load");
+    };
+    for (const type of ["load", "error"])
+      document.addEventListener(type, settled, { capture: true, signal: watch.signal });
+  });
   const fragmentToken = () => new URLSearchParams(location.hash.slice(1)).get("token");
   function readToken(fragment) {
     if (fragment !== null) return fragment;
@@ -1484,7 +1494,7 @@ const ccxBoot = (() => {
 
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
-    preferencesLoading, loadPreferencesEditor, watchControlIntent,
+    preferencesLoading, loadPreferencesEditor, watchControlIntent, fileWindowStyles,
     handlePreferences(open) {
       window.removeEventListener("click", openEarlyPreferences);
       document.getElementById("preferences").onclick = () => open();
@@ -1582,7 +1592,7 @@ const ccxBoot = (() => {
     hints.replaceWith(hints.content);
   }
   function finishSheet(event) {
-    if (!event.target.matches?.(sheetSelector)) return;
+    if (event.target !== document.querySelector(sheetSelector)) return;
     document.removeEventListener("load", finishSheet, true);
     document.removeEventListener("error", finishSheet, true);
     sheetSettled = true;

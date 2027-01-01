@@ -192,25 +192,6 @@
     padding-bottom: 4px;
   }
 }
-.viewer-wrap {
-  flex: none;
-  white-space: nowrap;
-}
-.viewer-wrap[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--selected);
-  border-color: var(--accent);
-}
-@media (max-width: 760px) {
-  .viewer-wrap {
-    min-width: 44px;
-    min-height: 44px;
-    padding-inline: 0;
-  }
-  .viewer-wrap span {
-    display: none;
-  }
-}
 #diff-popout,
 #diff-close {
   flex: none;
