@@ -864,7 +864,7 @@ mod tests {
         else {
             panic!("expected side chats")
         };
-        assert!(parse(&["--working", "--idle"]).is_err());
+        assert!(parse(&["Parent", "--working", "--idle"]).is_err());
         let Some(Subcommand::SideChats(count)) = parse(&[
             "--from-link",
             link,
@@ -880,20 +880,21 @@ mod tests {
             panic!("expected side-chat count")
         };
         assert!(count.list.count);
-        assert!(parse(&["--count", "--all", "--jsonl"]).is_ok());
-        assert!(parse(&["--links", "https://ccx.example/desk", "--jsonl"]).is_ok());
-        assert!(parse(&["--ids", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["Parent", "--count", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["Parent", "--links", "https://ccx.example/desk", "--jsonl"]).is_ok());
+        assert!(parse(&["Parent", "--ids", "--all", "--jsonl"]).is_ok());
         for flag in ["--count", "--show-status"] {
-            assert!(parse(&["--ids", flag]).is_err());
+            assert!(parse(&["Parent", "--ids", flag]).is_err());
         }
-        assert!(parse(&["--ids", "--links", "https://ccx.example"]).is_err());
-        assert!(parse(&["--ids", "--json", "--jsonl"]).is_err());
-        assert!(parse(&["--count", "--limit", "2", "--all"]).is_err());
+        assert!(parse(&["Parent", "--ids", "--links", "https://ccx.example"]).is_err());
+        assert!(parse(&["Parent", "--ids", "--json", "--jsonl"]).is_err());
+        assert!(parse(&["Parent", "--count", "--limit", "2", "--all"]).is_err());
         assert_eq!(count.list.limit.map(NonZeroUsize::get), Some(2));
-        assert!(parse(&["--count", "--show-status"]).is_err());
-        assert!(parse(&["--count", "--links", "https://ccx.example"]).is_err());
-        let Some(Subcommand::SideChats(idle)) =
-            parse(&["--idle", "--limit", "1"]).unwrap().subcommand
+        assert!(parse(&["Parent", "--count", "--show-status"]).is_err());
+        assert!(parse(&["Parent", "--count", "--links", "https://ccx.example"]).is_err());
+        let Some(Subcommand::SideChats(idle)) = parse(&["Parent", "--idle", "--limit", "1"])
+            .unwrap()
+            .subcommand
         else {
             panic!("expected side chats")
         };
