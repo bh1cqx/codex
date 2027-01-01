@@ -7312,11 +7312,12 @@ saved-image-loader:not([hidden]) {
 #font-families [data-font-role="session"] { font-family: var(--session-font-family, inherit); }
 #font-families [data-font-role="code"] { font-family: var(--code-font-family, var(--font-mono)); }
 .font-family-overrides {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px 12px;
   margin-top: 8px;
 }
+.font-family-overrides label { flex: 1 1 max-content; }
 @media (pointer: coarse) {
   #font-families :is(select, button) { min-height: 44px; }
 }

@@ -172,6 +172,14 @@ async function verify(browser) {
     await restore();
     await pop.goto(origin + "/#token=test");
     const other = await open(pop);
+    const codeFont = other.getByRole("combobox", { name: "Code", exact: true });
+    assert(await codeFont.evaluate(select => {
+      const width = select.offsetWidth;
+      select.style.width = "max-content";
+      const fits = select.offsetWidth <= width;
+      select.style.removeProperty("width");
+      return fits;
+    }), "The code font control has room for its options on a phone");
     await other.getByRole("combobox", { name: "Mobile font size", exact: true }).selectOption("18");
     await other.getByRole("button", { name: "Save", exact: true }).click();
     await expect(editor.getByRole("combobox", { name: "Mobile font size", exact: true })).toHaveValue("18");
