@@ -79,7 +79,38 @@ const ccxBoot = (() => {
     }
   } catch {}
   let earlyPreferences, preferenceLoad, preferenceRetries = 0;
+  const preferenceButtons = "#preferences, #session-preferences";
+  function warmPreferences(button) {
+    if (!document.hidden && !navigator.connection?.saveData && !button.disabled &&
+        !button.closest("[hidden], [inert]") && button.getClientRects().length) {
+      loadPreferencesEditor().catch(() => {});
+    }
+  }
+  function focusPreferences(event) {
+    if (event.target.matches?.(preferenceButtons) && event.target.matches(":focus-visible")) {
+      warmPreferences(event.target);
+    }
+  }
+  function watchPreferencesHover(event) {
+    if (!(event.pointerType === "mouse" || event.pointerType === "pen") || event.buttons) return;
+    const button = event.target.closest?.(preferenceButtons);
+    if (!button || button.contains(event.relatedTarget)) return;
+    let timer;
+    // Paint alone can place the trigger under a stationary pointer.
+    const moved = () => {
+      timer = setTimeout(() => { if (button.matches(":hover")) warmPreferences(button); }, 120);
+    };
+    button.addEventListener("pointermove", moved, { once: true });
+    button.addEventListener("pointerleave", () => {
+      button.removeEventListener("pointermove", moved);
+      clearTimeout(timer);
+    }, { once: true });
+  }
+  window.addEventListener("focusin", focusPreferences);
+  window.addEventListener("pointerover", watchPreferencesHover);
   function loadPreferencesEditor() {
+    window.removeEventListener("focusin", focusPreferences);
+    window.removeEventListener("pointerover", watchPreferencesHover);
     if (!preferenceLoad) {
       const read = preferenceRetries ? import(`/preferences.js?retry=${preferenceRetries}`) : import("/preferences.js");
       preferenceLoad = read.catch(error => {

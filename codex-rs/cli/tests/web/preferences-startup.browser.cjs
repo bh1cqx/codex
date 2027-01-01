@@ -14,6 +14,9 @@ async function check(browser, mode) {
   host.replaceOnDisk({ ...host.current, fontFamilies: { title: "georgia" } });
   try {
     await fixture([], host.handle)(page);
+    if (mode === "data-saver") await page.addInitScript(() => {
+      Object.defineProperty(navigator, "connection", { value: { saveData: true } });
+    });
     await page.route("**/app.js", async route => { await app; await route.fallback(); });
     if (mode === "header") {
       const html = await readFile(path.join(__dirname, "../../src/agents_web/index.html"), "utf8");
@@ -38,7 +41,30 @@ async function check(browser, mode) {
       assert.equal(reads, 0);
       return;
     }
-    await button.press("Enter");
+    if (["focus", "hover", "flyover", "data-saver"].includes(mode)) {
+      await page.clock.install();
+      const hover = () => button.locator("svg").hover();
+      if (mode === "focus") {
+        await page.locator("#switch-session").focus();
+        await page.keyboard.press("Tab");
+        await expect(button).toBeFocused();
+      } else {
+        await hover();
+        if (mode === "flyover") await page.mouse.move(1, 1);
+        await page.clock.runFor(250);
+      }
+      if (mode === "data-saver" || mode === "flyover") {
+        assert.equal(reads, 0);
+        if (mode === "flyover") {
+          await hover();
+          await page.clock.runFor(250);
+        }
+      }
+      if (mode !== "data-saver") await expect.poll(() => reads).toBe(1);
+      await expect(editor).toBeHidden();
+      if (mode === "focus") await page.keyboard.press("Enter");
+      else await button.click();
+    } else await button.press("Enter");
     await expect(editor.getByRole("status")).toHaveText("Loading preferences…");
     await expect.poll(() => reads).toBe(1);
     if (mode === "header") {
@@ -81,6 +107,6 @@ async function check(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {});
   try {
-    for (const mode of ["unused", "header", "open", "cancel", "retry"]) await check(browser, mode);
+    for (const mode of ["unused", "header", "open", "cancel", "retry", "focus", "hover", "flyover", "data-saver"]) await check(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
