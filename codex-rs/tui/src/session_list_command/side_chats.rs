@@ -108,12 +108,14 @@ pub async fn count_saved_side_chats<'a>(
     options: SessionArchiveCommandOptions,
 ) -> Result<usize> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
-    let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
+    let use_projection = crate::session_export_command::same_history_build(&server)
+        && limit.is_none_or(|n| u32::try_from(n).is_ok());
+    let Some(query) =
+        side_chat_query(&mut server, parent, linked_side, activity, use_projection).await?
+    else {
         return Ok(0);
     };
-    if crate::session_export_command::same_history_build(&server)
-        && limit.is_none_or(|n| u32::try_from(n).is_ok())
-    {
+    if use_projection {
         let mut native = query.clone();
         native.limit = limit.map(|n| n as u32);
         let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatCount {
@@ -133,7 +135,11 @@ pub async fn count_saved_side_chats<'a>(
                 );
                 return Ok(count);
             }
-            Err(err) if super::compact_method_unavailable(&err) => {}
+            Err(err) if super::compact_method_unavailable(&err) => {
+                if linked_side.is_none() {
+                    check_active_link_target(&mut server, parent, None).await?;
+                }
+            }
             Err(err) => return Err(err).wrap_err("Could not count saved side chats."),
         }
     }
@@ -194,14 +200,17 @@ pub async fn visit_saved_side_chat_targets<'a>(
     mut visit: impl FnMut(ThreadId, ThreadId) -> std::io::Result<std::ops::ControlFlow<()>>,
 ) -> Result<()> {
     let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
-    let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
+    let maximum = limit.unwrap_or(usize::MAX);
+    let use_projection = maximum > 0 && crate::session_export_command::same_history_build(&server);
+    let Some(query) =
+        side_chat_query(&mut server, parent, linked_side, activity, use_projection).await?
+    else {
         return Ok(());
     };
-    let maximum = limit.unwrap_or(usize::MAX);
     if maximum == 0 {
         return Ok(());
     }
-    if crate::session_export_command::same_history_build(&server) {
+    if use_projection {
         use codex_app_server_protocol::ThreadSavedIdsResponse;
         let mut native = query.clone();
         let mut seen = std::collections::HashSet::new();
@@ -220,7 +229,12 @@ pub async fn visit_saved_side_chat_targets<'a>(
                 .await
             {
                 Ok(page) => page,
-                Err(err) if cursors.is_empty() && super::compact_method_unavailable(&err) => break,
+                Err(err) if cursors.is_empty() && super::compact_method_unavailable(&err) => {
+                    if linked_side.is_none() {
+                        check_active_link_target(&mut server, parent, None).await?;
+                    }
+                    break;
+                }
                 Err(err) => return Err(err).wrap_err("Could not read saved side chat IDs."),
             };
             color_eyre::eyre::ensure!(
@@ -305,8 +319,13 @@ async fn side_chat_query(
     parent: ThreadId,
     linked_side: Option<ThreadId>,
     activity: Option<SavedSessionActivity>,
+    use_projection: bool,
 ) -> Result<Option<codex_app_server_protocol::ThreadListParams>> {
-    check_active_link_target(server, parent, linked_side).await?;
+    // The native ID and count requests verify their parent before returning results.
+    let deferred_parent = use_projection && linked_side.is_none();
+    if !deferred_parent {
+        check_active_link_target(server, parent, linked_side).await?;
+    }
     if let Some(side) = linked_side {
         let thread = server.read_target_metadata(side).await?;
         color_eyre::eyre::ensure!(
@@ -327,6 +346,9 @@ async fn side_chat_query(
             .as_ref()
             .is_some_and(Vec::is_empty)
         {
+            if deferred_parent {
+                check_active_link_target(server, parent, None).await?;
+            }
             return Ok(None);
         }
     }
@@ -341,7 +363,15 @@ async fn visit_side_chat_rows(
     limit: Option<usize>,
     mut visit: impl FnMut(SavedSessionRow) -> std::io::Result<std::ops::ControlFlow<()>>,
 ) -> Result<()> {
-    let Some(query) = side_chat_query(server, parent, linked_side, activity).await? else {
+    let Some(query) = side_chat_query(
+        server,
+        parent,
+        linked_side,
+        activity,
+        /*use_projection*/ false,
+    )
+    .await?
+    else {
         return Ok(());
     };
     let parent = parent.to_string();
@@ -418,6 +448,59 @@ mod tests {
     use codex_app_server_protocol::ClientRequest;
     use codex_app_server_protocol::JSONRPCErrorError;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn side_chat_projections_check_the_parent_before_emitting_results() -> Result<()> {
+        let home = tempfile::TempDir::new()?;
+        let config = crate::legacy_core::config::ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .build()
+            .await?;
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::InProcess(crate::tests::start_test_embedded_app_server(config).await?),
+            ThreadParamsMode::Embedded,
+        );
+        let parent = ThreadId::new();
+        let query = side_chat_query(&mut server, parent, None, None, true)
+            .await?
+            .expect("native queries defer the parent check");
+        for request in [
+            ClientRequest::ThreadListSideChatIds {
+                request_id: server.next_request_id(),
+                params: side_activity_params(query.clone(), None),
+            },
+            ClientRequest::ThreadListSideChatCount {
+                request_id: server.next_request_id(),
+                params: side_activity_params(query, None),
+            },
+        ] {
+            let error = server
+                .request_handle()
+                .request_typed::<serde_json::Value>(request)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("active Command Center catalog"),
+                "{error}"
+            );
+        }
+        let error = side_chat_query(
+            &mut server,
+            parent,
+            None,
+            Some(SavedSessionActivity::Idle),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("active Command Center catalog"),
+            "{error}"
+        );
+        server.shutdown().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn working_filter_skips_idle_siblings_and_rechecks_older_rows() -> Result<()> {
