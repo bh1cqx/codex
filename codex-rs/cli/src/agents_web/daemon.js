@@ -202,6 +202,7 @@ export const RECENT_DIRECTORY_LIMIT = 8;
 const HISTORY = { limit: 8, itemsView: "full", sortDirection: "desc" };
 const READING_PAGE_CONCURRENCY = 3;
 const INITIAL_HISTORY = { ...HISTORY, limit: 1 };
+const INITIAL_HISTORY_ITEM_BUDGET = 64;
 export const ACTIVE_WRITER_NOTICE = "Opened read-only. Another process has this session open.";
 function serverDraining(error) {
   return error.code === -32600 && (error.data == null
@@ -9568,7 +9569,9 @@ export function createAgentClient({
           changed();
           refreshRecentSides(true);
           const remaining = HISTORY.limit - page.data.length;
-          if (!earlier && ((olderCursor && remaining > 0) || checkLegacyTail)) {
+          const prefetchOlder = olderCursor && remaining > 0 &&
+            (thread.historyMode !== "paginated" || recent.length !== 1 || latest.items.length < INITIAL_HISTORY_ITEM_BUDGET);
+          if (!earlier && (prefetchOlder || checkLegacyTail)) {
             const cursor = olderCursor;
             initialHistory = new Promise((done) => {
               scheduleHistory(() => {

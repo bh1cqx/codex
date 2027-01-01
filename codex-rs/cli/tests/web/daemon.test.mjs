@@ -7743,6 +7743,31 @@ test("an active legacy page without a cursor still recovers earlier instances of
   assert.equal(client.state.hasOlderTurns,false);
 });
 
+test("a long opening turn leaves earlier paginated history available on demand", async t => {
+  const items = Array.from({ length: 80 }, (_, i) => assistant(`reply-${i}`, "An update"));
+  const older = [];
+  const { client } = await fixture(t, (peer, req) => {
+    if (req.method === "thread/resume") peer.respond(req, {
+      thread: row("one", 1, { historyMode: "paginated" }),
+      initialTurnsPage: page([turn("active", items, "inProgress")], "before-active"),
+    });
+    else if (req.method === "thread/turns/list" && req.params.cursor === "before-active") {
+      older.push(req.params.cursor);
+      peer.respond(req, page([turn("previous")]));
+    } else return false;
+    return true;
+  });
+  await client.openThread("one");
+  await client.initialHistory;
+  assert.deepEqual(older, []);
+  assert.equal(client.state.hasOlderTurns, true);
+  assert.equal(client.state.turns[0].items.length, items.length);
+  await client.loadOlderTurns();
+  assert.deepEqual(older, ["before-active"]);
+  assert.deepEqual(client.state.turns.map(t => t.id), ["previous", "active"]);
+  assert.equal(client.state.hasOlderTurns, false);
+});
+
 test("only equal full build stamps skip active legacy full-history verification", async t => {
   const revision = "a".repeat(40);
   for (const [daemon, web, expectedReads] of [
