@@ -128,6 +128,7 @@ pub(crate) enum ThreadListDelivery {
     SavedIds,
     SavedCount,
     SideCount(Option<codex_app_server_protocol::SideChatCountStatus>),
+    SideIds(Option<codex_app_server_protocol::SideChatCountStatus>),
 }
 
 #[derive(Clone, Copy)]
@@ -3738,18 +3739,20 @@ impl ThreadRequestProcessor {
         params: ThreadListParams,
         delivery: ThreadListDelivery,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        if matches!(delivery, ThreadListDelivery::SideCount(_))
-            && (!params.current_account_only
-                || params.archived != Some(false)
-                || !params.use_state_db_only
-                || params.cursor.is_some()
-                || !matches!(
-                    &params.attached_to_thread_id,
-                    Some(codex_app_server_protocol::ThreadListParentFilter::One(_))
-                ))
+        if matches!(
+            delivery,
+            ThreadListDelivery::SideCount(_) | ThreadListDelivery::SideIds(_)
+        ) && (!params.current_account_only
+            || params.archived != Some(false)
+            || !params.use_state_db_only
+            || (matches!(delivery, ThreadListDelivery::SideCount(_)) && params.cursor.is_some())
+            || !matches!(
+                &params.attached_to_thread_id,
+                Some(codex_app_server_protocol::ThreadListParentFilter::One(_))
+            ))
         {
             return Err(invalid_params(
-                "sideChatCount requires one active-account parent and an unarchived catalog query without a cursor",
+                "Side-chat projections require one active-account parent and an unarchived catalog query; sideChatCount does not accept a cursor",
             ));
         }
         let ThreadListParams {
@@ -3906,6 +3909,7 @@ impl ThreadRequestProcessor {
                 ThreadListDelivery::SavedIds
                     | ThreadListDelivery::SavedCount
                     | ThreadListDelivery::SideCount(_)
+                    | ThreadListDelivery::SideIds(_)
             ),
             git_branch,
             update_window: codex_state::ThreadUpdateWindow {
@@ -3929,7 +3933,9 @@ impl ThreadRequestProcessor {
             included_thread_ids,
             excluded_thread_ids,
         };
-        if let ThreadListDelivery::SideCount(status) = delivery {
+        if let ThreadListDelivery::SideCount(status) | ThreadListDelivery::SideIds(status) =
+            delivery
+        {
             let Some(StoreThreadRelationFilter::AttachedThreadsOf(parents)) =
                 &filters.relation_filter
             else {
@@ -3946,6 +3952,26 @@ impl ThreadRequestProcessor {
                 return Err(invalid_request(
                     "The parent must be in the active Command Center catalog.",
                 ));
+            }
+            if matches!(delivery, ThreadListDelivery::SideIds(_)) {
+                let size = limit
+                    .unwrap_or(THREAD_LIST_DEFAULT_LIMIT as u32)
+                    .clamp(1, ThreadSavedIdsResponse::MAX_LIST_LIMIT)
+                    as usize;
+                let (ids, next) = self
+                    .saved_side_id_page(
+                        parent,
+                        status,
+                        size,
+                        cursor,
+                        store_sort_key,
+                        sort_direction,
+                        &filters,
+                    )
+                    .await?;
+                return Ok(Some(ClientResponsePayload::ThreadListSideChatIds(
+                    saved_ids_page(ids, next, model_provider_filter_applied, false),
+                )));
             }
             let maximum = limit.map_or(usize::MAX, |n| n as usize);
             let count = self

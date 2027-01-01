@@ -93,18 +93,9 @@ pub async fn count_saved_side_chats<'a>(
     {
         let mut native = query.clone();
         native.limit = limit.map(|n| n as u32);
-        let status = activity.map(|filter| match filter {
-            SavedSessionActivity::Working => {
-                codex_app_server_protocol::SideChatCountStatus::Working
-            }
-            SavedSessionActivity::Idle => codex_app_server_protocol::SideChatCountStatus::Idle,
-        });
         let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatCount {
             request_id: server.next_request_id(),
-            params: codex_app_server_protocol::ThreadSideChatCountParams {
-                list: native,
-                status,
-            },
+            params: side_activity_params(native, activity),
         };
         match server
             .request_handle()
@@ -130,6 +121,96 @@ pub async fn count_saved_side_chats<'a>(
         })
         .await?
         .len())
+}
+
+fn side_activity_params(
+    list: codex_app_server_protocol::ThreadListParams,
+    activity: Option<SavedSessionActivity>,
+) -> codex_app_server_protocol::ThreadSideChatCountParams {
+    use codex_app_server_protocol::SideChatCountStatus;
+    let status = activity.map(|filter| match filter {
+        SavedSessionActivity::Working => SideChatCountStatus::Working,
+        SavedSessionActivity::Idle => SideChatCountStatus::Idle,
+    });
+    codex_app_server_protocol::ThreadSideChatCountParams { list, status }
+}
+
+/// Read side-chat IDs in the same catalog order as the verified list.
+pub async fn saved_side_chat_ids<'a>(
+    parent: impl Into<SavedSessionTarget<'a>>,
+    activity: Option<SavedSessionActivity>,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<ThreadId>> {
+    let (mut server, parent, linked_side) = side_chat_server(parent, options).await?;
+    let Some(query) = side_chat_query(&mut server, parent, linked_side, activity).await? else {
+        return Ok(Vec::new());
+    };
+    let maximum = limit.unwrap_or(usize::MAX);
+    if crate::session_export_command::same_history_build(&server) {
+        use codex_app_server_protocol::ThreadSavedIdsResponse;
+        let mut native = query.clone();
+        let mut ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut skipped = 0;
+        while ids.len() < maximum {
+            let size = (maximum - ids.len()).saturating_add(skipped).min(100);
+            native.limit = Some(size as u32);
+            let request = codex_app_server_protocol::ClientRequest::ThreadListSideChatIds {
+                request_id: server.next_request_id(),
+                params: side_activity_params(native.clone(), activity),
+            };
+            let page = match server
+                .request_handle()
+                .request_typed::<ThreadSavedIdsResponse>(request)
+                .await
+            {
+                Ok(page) => page,
+                Err(err) if cursors.is_empty() && super::compact_method_unavailable(&err) => break,
+                Err(err) => return Err(err).wrap_err("Could not read saved side chat IDs."),
+            };
+            color_eyre::eyre::ensure!(
+                page.ids.len() <= size,
+                "The server exceeded the side chat ID page size."
+            );
+            let before = ids.len();
+            for id in page.ids {
+                let id = ThreadId::from_string(&id)
+                    .wrap_err("The server returned an invalid side chat ID.")?;
+                if seen.insert(id) {
+                    ids.push(id);
+                    if ids.len() == maximum {
+                        return Ok(ids);
+                    }
+                }
+            }
+            skipped = if before == ids.len() { size } else { 0 };
+            let Some(cursor) = page.next_cursor else {
+                return Ok(ids);
+            };
+            color_eyre::eyre::ensure!(
+                !cursor.is_empty() && cursors.insert(cursor.clone()),
+                "The server returned an empty or repeated side chat ID cursor."
+            );
+            native.cursor = Some(cursor);
+        }
+        if maximum == 0 {
+            return Ok(ids);
+        }
+    }
+    let parent = parent.to_string();
+    let ids = server
+        .collect_attached_threads(query, false, limit, async |server, children, remaining| {
+            verified_side_chat_rows(server, children, &parent, activity, remaining, |row| row.id)
+                .await
+        })
+        .await?;
+    ids.into_iter()
+        .map(|id| {
+            ThreadId::from_string(&id).wrap_err("The server returned an invalid side chat ID.")
+        })
+        .collect()
 }
 
 async fn side_chat_server<'a>(

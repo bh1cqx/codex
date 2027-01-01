@@ -104,6 +104,7 @@ impl SessionActivityOptions {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("side_projection").args(["ids","count"])))]
 pub(crate) struct SideChatListOptions {
     #[command(flatten)]
     activity: SessionActivityOptions,
@@ -111,6 +112,10 @@ pub(crate) struct SideChatListOptions {
     /// Include the selected daemon's status in redirected tables (shown automatically in a terminal).
     #[arg(long, conflicts_with_all = ["links", "json"])]
     show_status: bool,
+
+    /// Print only verified side-chat UUIDs, one per line. Use --json for an array.
+    #[arg(long, conflicts_with_all = ["count", "links", "show_status"])]
+    ids: bool,
 
     /// Print the number of matching side chats as a single integer.
     #[arg(long, conflicts_with_all = ["links", "show_status"])]
@@ -128,12 +133,12 @@ pub(crate) struct SideChatListOptions {
     #[arg(long, conflicts_with = "jsonl")]
     json: bool,
 
-    /// Write the count as a single JSON line.
-    #[arg(long, requires = "count")]
+    /// Write one JSON string per ID, or the count as one JSON integer.
+    #[arg(long, requires = "side_projection")]
     jsonl: bool,
 
-    /// Count all matches (the default with --count).
-    #[arg(long, requires = "count", conflicts_with = "limit")]
+    /// Include all matches with --ids or --count.
+    #[arg(long, requires = "side_projection", conflicts_with = "limit")]
     all: bool,
 }
 
@@ -143,6 +148,31 @@ pub(crate) async fn side_chats(
     options: SessionArchiveCommandOptions,
 ) -> anyhow::Result<()> {
     let (parent, _) = target.resolve()?;
+    if list.ids {
+        let limit = list
+            .limit
+            .map(NonZeroUsize::get)
+            .or_else(|| (!list.all).then_some(25));
+        let ids = codex_tui::saved_side_chat_ids(parent, list.activity.filter(), limit, options)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        let write = || -> std::io::Result<()> {
+            if list.json {
+                return write_json_line(&mut out, &ids);
+            }
+            for id in ids {
+                if list.jsonl {
+                    serde_json::to_writer(&mut out, &id)?;
+                    writeln!(out)?;
+                } else {
+                    writeln!(out, "{id}")?;
+                }
+            }
+            out.flush()
+        };
+        return Ok(finish_output(write())?);
+    }
     if list.count {
         let count = codex_tui::count_saved_side_chats(
             parent,
@@ -860,6 +890,12 @@ mod tests {
         };
         assert!(count.list.count);
         assert!(parse(&["--count", "--all", "--jsonl"]).is_ok());
+        assert!(parse(&["--ids", "--all", "--jsonl"]).is_ok());
+        for flag in ["--count", "--show-status"] {
+            assert!(parse(&["--ids", flag]).is_err());
+        }
+        assert!(parse(&["--ids", "--links", "https://ccx.example"]).is_err());
+        assert!(parse(&["--ids", "--json", "--jsonl"]).is_err());
         assert!(parse(&["--count", "--limit", "2", "--all"]).is_err());
         assert_eq!(count.list.limit.map(NonZeroUsize::get), Some(2));
         assert!(parse(&["--count", "--show-status"]).is_err());

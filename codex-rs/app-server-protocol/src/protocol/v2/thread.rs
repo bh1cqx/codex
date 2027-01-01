@@ -2143,7 +2143,7 @@ pub struct ThreadSavedCountResponse {
     pub count: u64,
 }
 
-/// A forward catalog page containing only persisted, unattached root session IDs.
+/// A forward catalog page of saved session IDs in the requested scope.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

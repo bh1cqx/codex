@@ -950,6 +950,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadSavedIdsResponse,
     },
+    #[experimental("thread/list/sideChatIds")]
+    /// List one bounded page of verified side-chat IDs under the selected parent.
+    ThreadListSideChatIds => "thread/list/sideChatIds" {
+        params: v2::ThreadSideChatCountParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedIdsResponse,
+    },
     #[experimental("thread/list/sideChatCount")]
     /// Count active-catalog side chats of one parent, optionally filtering live status.
     ThreadListSideChatCount => "thread/list/sideChatCount" {
