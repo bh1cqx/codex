@@ -873,6 +873,10 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
         assert!(html.contains(&format!(
             r#"<meta name="codex-pinned-section" content="{PINNED_THREAD_SECTION_ID}" />"#
         )));
+        assert_eq!(
+            html.contains(r#"<link rel="preload" as="style" href="/style.css?panel=viewer">"#),
+            matches!(location, "/?view=diff" | "/?view=file")
+        );
         for url in [
             ASSET_MANIFEST.urls["/diff-panel.js"].as_str(),
             "/patch-view.js",
@@ -1119,6 +1123,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     for (path, body) in JS_MODULES.iter().copied().chain([
         ("/style.css", STYLESHEET),
         ("/terminal.css", TERMINAL_STYLESHEET),
+        ("/viewer.css", VIEWER_STYLESHEET),
     ]) {
         let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
         let name = path.trim_start_matches('/');
@@ -1152,6 +1157,19 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
             "private, max-age=31536000, immutable"
         );
         assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
+    }
+    let viewer = get("/style.css?panel=viewer").send().await?;
+    assert_eq!(viewer.text().await?, VIEWER_STYLESHEET);
+    for selector in ["#file-preview[open]", ".diff-panel-header"] {
+        assert!(VIEWER_STYLESHEET.contains(selector));
+        assert!(!STYLESHEET.contains(selector));
+    }
+    for selector in [
+        "#recorded-image[open]",
+        ".attachment-opener",
+        ".tool-token-deletion",
+    ] {
+        assert!(STYLESHEET.contains(selector));
     }
     assert!(!STYLESHEET.contains(".xterm .xterm-helpers"));
     let terminal = get("/style.css?panel=terminal").send().await?;
@@ -1354,6 +1372,7 @@ async fn gzip_decodes_to_each_original_asset_and_window() -> anyhow::Result<()> 
         "/?another=tab&view=session",
         "/style.css",
         "/style.css?panel=terminal",
+        "/style.css?panel=viewer",
     ];
     locations.extend(JS_MODULES.iter().map(|&(path, _)| path));
     for location in locations {
@@ -1394,6 +1413,7 @@ async fn bundled_encodings_use_the_original_asset_and_distinct_validators() -> a
         .chain([
             ("/style.css", STYLESHEET),
             ("/terminal.css", TERMINAL_STYLESHEET),
+            ("/viewer.css", VIEWER_STYLESHEET),
         ])
         .map(|(path, plain)| (ASSET_MANIFEST.urls[path].as_str(), plain.as_bytes()))
         .collect::<Vec<_>>();
@@ -1495,6 +1515,7 @@ async fn revalidates_documents_and_query_free_bundled_assets() -> anyhow::Result
         "/app.js",
         "/style.css",
         "/style.css?panel=terminal",
+        "/style.css?panel=viewer",
         ASSET_MANIFEST.urls["/app.js"].as_str(),
         ASSET_MANIFEST.urls["/style.css"].as_str(),
     ] {

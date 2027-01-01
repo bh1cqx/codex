@@ -29,7 +29,7 @@ async function inspect(browser, width) {
     await page.route(origin + "/viewer", (r) =>
       r.fulfill({
         contentType: "text/html",
-        body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css">${symbols}<button id="opener">Open</button>${modal}${menu}`,
+        body: `<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/style.css?panel=viewer">${symbols}<button id="opener">Open</button>${modal}${menu}`,
       }),
     );
     await page.goto(origin + "/viewer");

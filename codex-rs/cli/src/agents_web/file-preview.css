@@ -1,21 +1,3 @@
-#file-preview,
-#recorded-image {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  height: 100dvh;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    env(safe-area-inset-bottom) env(safe-area-inset-left);
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: var(--surface);
-  color: var(--ink);
-}
 #file-preview[open] {
   display: flex;
   flex-direction: column;
@@ -405,9 +387,6 @@
   border-inline-start: 2px solid var(--accent);
   pointer-events: none;
 }
-.tool-token-deletion {
-  color: var(--error);
-}
 .preview-empty {
   color: var(--muted);
 }
@@ -416,167 +395,8 @@
   padding: 0;
   background: var(--canvas);
 }
-.markdown-image-toggle {
-  display: inline-grid;
-  place-items: center;
-  margin-inline-start: 4px;
-  min-height: 24px;
-  padding: 0 5px;
-  border-radius: 4px;
-  color: var(--accent);
-  background: var(--subtle);
-  user-select: none;
-}
-.markdown-image-display {
-  display: block;
-  margin-block: 4px;
-  color: var(--muted);
-  font-size: 0.9em;
-  user-select: none;
-}
-.markdown-image-display img {
-  display: block;
-  max-inline-size: min(100%, 36rem);
-  max-block-size: 45dvh;
-  object-fit: contain;
-  border-radius: 4px;
-}
-@media (pointer: coarse) {
-  .markdown-image-toggle {
-    min-height: 44px;
-  }
-}
-.attachment-opener {
-  display: grid;
-  place-items: center;
-  min-width: 24px;
-  min-height: 24px;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: zoom-in;
-}
-.attachment-opener:has(saved-image-loader) {
-  position: relative;
-}
-.attachment-opener > img[width][height] {
-  height: auto;
-}
-.attachment-opener:has(saved-image-loader:not([hidden])) > img {
-  visibility: hidden;
-}
-saved-image-loader:not([hidden]) {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
-  background: var(--subtle);
-  color: var(--muted);
-}
-#recorded-image-area > img[hidden] {
-  display: none;
-}
-#recorded-image-state {
-  margin: auto;
-  padding: 1rem;
-}
-#recorded-image[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-}
-#recorded-image header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--line);
-}
-#recorded-image-title {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-size: var(--other-font-size, 16px);
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#recorded-image .image-step {
-  flex: none;
-  width: 32px;
-  padding-inline: 0;
-}
-#recorded-image .image-step[aria-disabled="true"] {
-  opacity: 0.5;
-}
-#recorded-image-prev svg {
-  transform: rotate(180deg);
-}
-.recorded-image-compact {
-  display: none;
-}
-@media (max-width: 640px) {
-  #recorded-image :is(h2, #recorded-image-close) > span:first-child {
-    display: none;
-  }
-  .recorded-image-compact {
-    display: inline;
-  }
-  #recorded-image .compact-zoom {
-    display: none;
-  }
-  #recorded-image:has(.image-step:not([hidden])) #recorded-image-size > span:first-child {
-    display: none;
-  }
-  #recorded-image:has(.image-step:not([hidden])) .compact-zoom {
-    display: inline;
-  }
-  #recorded-image-close {
-    min-width: 44px;
-    padding-inline: 0;
-    font-size: 24px;
-    line-height: 1;
-  }
-}
-#recorded-image-area {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  background: var(--canvas);
-}
-#recorded-image-area img,
-#file-preview-content > .preview-image {
-  flex: none;
-  margin: auto;
-}
-#recorded-image-area[data-actual-size] img,
-#file-preview-content[data-actual-size] > .preview-image {
-  max-width: none;
-  max-height: none;
-}
-@media (pointer: coarse) {
-  .attachment-opener,
-  #recorded-image button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
 .preview-audio {
   max-width: 100%;
-}
-.preview-image {
-  display: block;
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-  min-width: 0;
-  min-height: 0;
-  object-fit: contain;
 }
 #file-preview-folder-filter {
   flex: 1 1 8em;

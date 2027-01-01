@@ -397,23 +397,30 @@ async function verify(browser, width, capture = async () => {}) {
       } finally { await rolledBack.close(); }
     }
 
-    if (!mobile) {
+    for (const asset of mobile ? [] : ["module", "styles"]) {
       const retryPage = await ctx.newPage();
       try {
         let requests = 0, documents = 0;
         retryPage.on("domcontentloaded", () => documents++);
-        await retryPage.route("**/file-preview.js*", route => {
+        const routePattern = asset === "module" ? "**/file-preview.js*" : origin + "/style.css?panel=viewer";
+        await retryPage.route(routePattern, route => {
           if (++requests === 1)
-            return route.fulfill({ contentType: "text/javascript", body: "export {" });
+            return asset === "module"
+              ? route.fulfill({ contentType: "text/javascript", body: "export {" })
+              : route.abort();
           return route.fallback();
         });
         await retryPage.goto(`${origin}/?thread=${id}#token=test`);
         const link = retryPage.getByRole("link", { name: "report guide", exact: true });
+        await link.waitFor();
+        assert.equal(requests, 0);
         await link.press("Enter");
         await retryPage.locator("#notice:not([hidden])").waitFor();
+        assert.equal(await retryPage.locator("#file-preview").isVisible(), false);
         await link.press("Enter");
         await retryPage.getByRole("heading", { name: "Report guide", exact: true })
           .waitFor({ timeout: 8000 });
+        assert.equal(await retryPage.locator("#file-preview").evaluate(el => getComputedStyle(el).display), "flex");
         assert.equal(requests, 2);
         assert.equal(documents, 1);
       } finally {

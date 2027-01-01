@@ -653,6 +653,7 @@ const UI_REVISION: &str = include_str!(concat!(env!("OUT_DIR"), "/web-revision")
 const BOOT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/boot.js"));
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
+const VIEWER_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/viewer.css"));
 const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/terminal.css"));
 
 macro_rules! bundled_asset {
@@ -692,6 +693,8 @@ macro_rules! web_modules {
 include!(concat!(env!("OUT_DIR"), "/web-modules.rs"));
 
 static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| bundled_asset!(STYLESHEET, "style.css"));
+static VIEWER_CSS_ASSET: LazyLock<StaticAsset> =
+    LazyLock::new(|| bundled_asset!(VIEWER_STYLESHEET, "viewer.css"));
 static TERMINAL_CSS_ASSET: LazyLock<StaticAsset> =
     LazyLock::new(|| bundled_asset!(TERMINAL_STYLESHEET, "terminal.css"));
 
@@ -707,6 +710,10 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         (
             "/style.css",
             include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256")),
+        ),
+        (
+            "/viewer.css",
+            include_str!(concat!(env!("OUT_DIR"), "/viewer.css.sha256")),
         ),
         (
             "/terminal.css",
@@ -885,9 +892,13 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         _ if resource_details => Some("/resource-details.js"),
         _ => None,
     };
-    // Older servers return their complete stylesheet for this query.
-    let terminal_style = path == "/style.css" && uri.query() == Some("panel=terminal");
-    let (asset, content_type) = match bundled.or(module).unwrap_or(path) {
+    // Older servers return their complete stylesheet for these panel queries.
+    let style = match (path, uri.query()) {
+        ("/style.css", Some("panel=terminal")) => Some("/terminal.css"),
+        ("/style.css", Some("panel=viewer")) => Some("/viewer.css"),
+        _ => None,
+    };
+    let (asset, content_type) = match bundled.or(module).or(style).unwrap_or(path) {
         "/" => {
             let mut params =
                 url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes());
@@ -904,7 +915,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             };
             (&HTML_ASSETS[index], "text/html; charset=utf-8")
         }
-        "/style.css" if terminal_style => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
+        "/viewer.css" => (&*VIEWER_CSS_ASSET, "text/css; charset=utf-8"),
         "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
         "/terminal.css" => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
         path => match JS_ASSETS.get(path) {
@@ -924,7 +935,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         AssetEncoding::Identity => asset.body,
     };
     let mut response = Bytes::from_static(body).into_response();
-    if path == "/" || terminal_style || resource_details || uri.query().is_none() {
+    if path == "/" || style.is_some() || resource_details || uri.query().is_none() {
         if headers.contains_key(header::IF_MATCH) && !matches_etag(&headers, header::IF_MATCH, etag)
         {
             return (StatusCode::PRECONDITION_FAILED, vary).into_response();

@@ -25,7 +25,7 @@ async function verify(browser, mobile) {
       if (file === "index.html")
         text = text.replace(
           '<script id="browser-app" type="module" src="/app.js"></script>',
-          "",
+          '<link rel="stylesheet" href="/diff-panel.css"><link rel="stylesheet" href="/file-preview.css">',
         );
       await route.fulfill({
         body: text,

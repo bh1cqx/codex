@@ -3213,13 +3213,29 @@ const filePreviewOptions = {
   detached: fileWindow,
 };
 
+let viewerStyles;
+function loadViewerStyles() {
+  return viewerStyles ??= new Promise((resolve, reject) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/style.css?panel=viewer";
+    link.onload = resolve;
+    link.onerror = () => {
+      link.remove();
+      viewerStyles = undefined;
+      reject(new Error("Could not load the viewer styles. Try again."));
+    };
+    document.head.append(link);
+  });
+}
+
 function loadFilePreview() {
   if (filePreviewLoading) return filePreviewLoading;
   const module = filePreviewRetries
     ? import(`/file-preview.js?retry=${filePreviewRetries}`)
     : import("./file-preview.js");
-  filePreviewLoading = module
-    .then(async viewer => {
+  filePreviewLoading = Promise.all([module, loadViewerStyles()])
+    .then(async ([viewer]) => {
       const panel = $("file-preview");
       // A rollback can serve an older viewer that expects controls in the document.
       if (!panel.firstElementChild && !viewer.installFilePreviewMarkup) {
@@ -3677,7 +3693,7 @@ let duoDiffVisible = false;
 
 function loadDiffPanel() {
   if (!loadingDiffPanel) {
-    loadingDiffPanel = Promise.all([import("./diff-panel.js"), import("./patch-view.js")])
+    loadingDiffPanel = Promise.all([import("./diff-panel.js"), import("./patch-view.js"), loadViewerStyles()])
       .then(([{ installDiffPanel }]) => {
         diffPanel = installDiffPanel(diffPanelOptions);
         diffPanel.setDuoVisible(duoDiffVisible);

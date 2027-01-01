@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { chromium, webkit } = require("playwright");
+const { stylesheets } = require("./row-actions.browser.cjs");
 const { renderedContrast } = require("./theme-contrast.browser.cjs");
 
 const assets = path.resolve(__dirname, "../../src/agents_web");
@@ -225,11 +226,11 @@ function mockDaemon(patch) {
 }
 async function serveFixture(page) {
   await page.route("http://127.0.0.1:3001/**", (route) => {
-    const file =
-      new URL(route.request().url()).pathname.slice(1) || "index.html";
+    const url = new URL(route.request().url());
+    const file = url.pathname.slice(1) || "index.html";
     const ext = path.extname(file);
     if (![".css", ".js", ".html"].includes(ext)) return route.abort();
-    const files = file === "style.css" ? [file, "navigation.css"] : [file];
+    const files = file === "style.css" ? stylesheets(url) : [file];
     return route.fulfill({
       body: files
         .map((name) => fs.readFileSync(path.join(assets, name), "utf8"))

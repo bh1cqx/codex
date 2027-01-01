@@ -19,7 +19,7 @@ async function verify(browser, selectedFile, pickLine = true) {
       if (name === "index.html")
         text = text.replace(
           '<script id="browser-app" type="module" src="/app.js"></script>',
-          "",
+          '<link rel="stylesheet" href="/diff-panel.css"><link rel="stylesheet" href="/file-preview.css">',
         );
       await req.fulfill({
         body: text,

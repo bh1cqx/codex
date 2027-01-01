@@ -7,6 +7,12 @@ const { chromium } = require("playwright");
 const assets = path.resolve(__dirname, "../../src/agents_web");
 const origin = "http://127.0.0.1:3001";
 
+function stylesheets(url) {
+  if (url.search === "?panel=terminal") return ["xterm.css", "terminal-panel.css"];
+  if (url.search === "?panel=viewer") return ["diff-panel.css", "file-preview.css"];
+  return ["style.css", "navigation.css", "statusline.css"];
+}
+
 function fixture(ids, onRequest, baseUrl = origin, onNotification) {
   const threads = ids.map((id, i) => ({
     id,
@@ -28,12 +34,7 @@ function fixture(ids, onRequest, baseUrl = origin, onNotification) {
         ".css": "text/css",
       }[path.extname(file)];
       if (!type || path.basename(file) !== file) return route.abort();
-      let files = [file];
-      if (file === "style.css") {
-        files = url.search === "?panel=terminal"
-          ? ["xterm.css", "terminal-panel.css"]
-          : ["style.css", "navigation.css", "file-preview.css", "statusline.css"];
-      }
+      const files = file === "style.css" ? stylesheets(url) : [file];
       await route.fulfill({
         contentType: type,
         body: (
@@ -688,4 +689,4 @@ async function scrollDuringNextRename(entry, delta) {
   }, delta);
 }
 
-module.exports = { fixture, origin, scrollDuringNextRename, verify };
+module.exports = { fixture, origin, scrollDuringNextRename, stylesheets, verify };

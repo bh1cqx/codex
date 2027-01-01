@@ -11,12 +11,7 @@ use flate2::write::GzEncoder;
 use sha2::Digest;
 use sha2::Sha256;
 
-const STYLESHEETS: &[&str] = &[
-    "style.css",
-    "navigation.css",
-    "file-preview.css",
-    "statusline.css",
-];
+const STYLESHEETS: &[&str] = &["style.css", "navigation.css", "statusline.css"];
 
 fn encoding_stamp(out: &Path, name: &str, digest: &str) -> io::Result<Option<[u8; 32]>> {
     // Bind reusable encodings to the build script and its compression settings.
@@ -172,6 +167,12 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
                 1,
             );
         }
+        if !panels.is_empty() {
+            page = page.replace(
+                "</head>",
+                r#"<link rel="preload" as="style" href="/style.css?panel=viewer"></head>"#,
+            );
+        }
         for panel in panels {
             page = page.replace(
                 "</head>",
@@ -208,6 +209,7 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed={}", assets.display());
     for (name, files) in [
         ("style.css", STYLESHEETS),
+        ("viewer.css", &["diff-panel.css", "file-preview.css"][..]),
         ("terminal.css", &["xterm.css", "terminal-panel.css"][..]),
     ] {
         let stylesheet = files
@@ -242,7 +244,7 @@ fn main() -> io::Result<()> {
     }
     declaration.push_str("}\n");
     write_if_changed(&out.join("web-modules.rs"), declaration.as_bytes())?;
-    for name in ["style.css", "terminal.css"] {
+    for name in ["style.css", "terminal.css", "viewer.css"] {
         modules.insert(name.into(), name.into());
     }
     let mut urls = BTreeMap::new();
