@@ -265,7 +265,7 @@ export class TabAttachmentDrafts {
       } finally {
         if (this.#saving.get(file) === batch) {
           this.#saving.delete(file);
-          this.onEvict();
+          this.onEvict(thread);
         }
       }
     }));
@@ -332,7 +332,7 @@ export class TabAttachmentDrafts {
         } else file.missingInput = part;
       }
     }
-    this.onEvict();
+    this.onEvict(thread);
   }
   releaseFile(thread, file) {
     const draft = this.#draft(thread);

@@ -134,7 +134,21 @@ async function ordinaryFiles(browser, binary) {
       await page.locator("#message").fill("Still typing");
       await expect(page.locator("#send")).toBeDisabled();
       await page.locator("#message").fill("");
-      await page.evaluate(() => releaseDraftWrites());
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      await page.evaluate(() => {
+        const frame = window.requestAnimationFrame.bind(window);
+        const pending = [];
+        window.requestAnimationFrame = paint => pending.push(paint);
+        window.resumeDraftFrames = () => {
+          window.requestAnimationFrame = frame;
+          pending.forEach(frame);
+          return pending.length;
+        };
+        releaseDraftWrites();
+      });
+      await page.waitForFunction(() => !document.getElementById("send").disabled &&
+        !document.querySelector("#attachments .attachment-temporary"), undefined, { polling: 20, timeout: 5000 });
+      assert(await page.evaluate(() => resumeDraftFrames()) > 0);
     }
     await ready();
     assert.deepEqual(await page.locator("#attachments .attachment-name").allTextContents(), names);

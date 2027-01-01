@@ -18519,7 +18519,22 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
   }
 }
 
-const attachmentDrafts = new TabAttachmentDrafts(schedule, draftScope.prefix, (thread, id) =>
+let attachmentUpdatePending = false;
+function attachmentDraftChanged(thread) {
+  if (thread && thread === state?.selectedId && !attachmentUpdatePending) {
+    attachmentUpdatePending = true;
+    // A suspended animation frame must not keep a saved attachment from being sent.
+    queueMicrotask(() => {
+      attachmentUpdatePending = false;
+      if (!state?.selectedId || selected !== state.selectedId || accountResetting || draftScope.pending) return;
+      const images = attachmentsFor(selected);
+      renderAttachments(images);
+      renderDraftActions(canCompose(true), images);
+    });
+  }
+  schedule();
+}
+const attachmentDrafts = new TabAttachmentDrafts(attachmentDraftChanged, draftScope.prefix, (thread, id) =>
   [...draftDeliveries.values()].some(draft => draft.target && draft.sideId === thread && draft.images.some(file => file.id === id)),
 );
 const pendingAttachmentFiles = new WeakMap();
