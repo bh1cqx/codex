@@ -125,7 +125,11 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
         if target == url
             && !matches!(
                 path.as_str(),
-                "/app.js" | "/diff-panel.js" | "/diff-patch.js" | "/preferences.js"
+                "/app.js"
+                    | "/diff-panel.js"
+                    | "/diff-patch.js"
+                    | "/preferences.js"
+                    | "/session-tools.js"
             )
         {
             preloads.push_str(&format!(

@@ -247,7 +247,8 @@ async function unavailable(browser, saved) {
       if (method === "thread/turns/list" && params.threadId === first) historyReads++;
       return false;
     })(page);
-    await page.goto(origin + "/?thread=" + first + "#token=test");
+    await page.goto(origin + (saved ? "/?thread=" + first : "/") + "#token=test");
+    if (!saved) await page.locator(`.session-row[data-thread-id="${first}"]`).click();
     await expect(page.locator("#conversation-title")).toContainText("Fixture 0");
     const field = page.locator("#message");
     if (saved) {
@@ -255,7 +256,7 @@ async function unavailable(browser, saved) {
       await expect.poll(() => historyReads).toBeGreaterThan(0);
       await page.getByRole("button", { name: "Dismiss notice" }).click();
     } else {
-      await expect(field).toBeEnabled();
+      await expect(field).toBeEditable();
       await field.fill("/m");
       const picker = page.locator("#composer-picker");
       await expect(picker.getByRole("option", { name: /^\/model\b/ })).toBeVisible();

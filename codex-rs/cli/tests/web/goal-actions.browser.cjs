@@ -115,10 +115,7 @@ async function check(browser, mobile) {
     await create();
     const field = dialog.getByLabel("Objective");
     const budget = dialog.getByRole("textbox", { name: /^Token budget/i });
-    assert(
-      await budget.isVisible(),
-      "Create goal should offer an optional token budget",
-    );
+    await budget.waitFor({ state: "visible" });
     assert.equal(await budget.inputValue(), "");
     assert.equal(
       await field.evaluate((e) => e === document.activeElement),
