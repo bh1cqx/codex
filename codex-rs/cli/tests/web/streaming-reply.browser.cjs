@@ -28,27 +28,42 @@ async function longFence(page, append) {
   assert.deepEqual(await block.evaluate(node => [
     node.querySelector("pre") === longCode.pre, longCode.top > 0 && longCode.pre.scrollTop === longCode.top,
     getSelection().anchorNode === longCode.text, getSelection().toString(),
-    longCode.pre.querySelector("code").lastChild.data === "🌲 raw tail\r",
+    document.createTreeWalker(longCode.pre, NodeFilter.SHOW_TEXT).lastChild().data === "🌲 raw tail\r",
   ]), [true, true, true, "reading", true]);
-  append("\n~~~\nTail selection.\n  ~~");
+  const lines = "x".repeat(32763) + "\n\n" + "plain tail with\ttabs\n".repeat(1800);
+  append("\n~~~\n" + lines + "Tail selection.\n  ~~");
   await page.waitForFunction(() => longCode.pre.textContent.endsWith("Tail selection.\n  ~~"));
+  assert.equal(await page.evaluate(() => getSelection().toString()), "reading");
   await block.evaluate(node => {
-    const tail = node.querySelector("code").lastChild;
+    const tail = document.createTreeWalker(node.querySelector("code"), NodeFilter.SHOW_TEXT).lastChild();
     const start = tail.data.indexOf("Tail selection.");
     getSelection().setBaseAndExtent(tail, start, tail, start + 4);
   });
   append("~");
   await page.waitForFunction(() => longCode.pre.textContent.endsWith("  ~~~"));
   append("~\n");
-  const expected = prefix + "🌲 raw tail\n~~~\nTail selection.\n";
+  const expected = prefix + "🌲 raw tail\n~~~\n" + lines + "Tail selection.\n";
   await page.waitForFunction(expected => longCode.pre.textContent === expected, expected);
   assert.equal(await page.evaluate(() => getSelection().toString()), "Tail");
+  assert.equal(await block.locator("pre").innerText(), expected);
+  const geometry = await block.locator("pre").evaluate(pre => {
+    const plain = pre.cloneNode(false);
+    const code = document.createElement("code");
+    code.textContent = pre.textContent;
+    plain.append(code);
+    pre.after(plain);
+    const same = pre.scrollHeight === plain.scrollHeight && pre.scrollWidth === plain.scrollWidth;
+    plain.remove();
+    return same;
+  });
+  assert(geometry, "grouping the lines must retain blank lines and horizontal overflow");
   await block.locator(".copy-code").press("Enter");
   await block.getByRole("button", { name: "Code copied" }).waitFor();
   assert.equal(await page.evaluate(() => window.copiedCode), expected);
 }
 
 async function verify(browser, phone) {
+  const recordedCode = "sample = 42\n".repeat(3200);
   const context = await browser.newContext({
     viewport: { width: phone ? 390 : 1280, height: 844 },
     isMobile: phone,
@@ -86,6 +101,7 @@ async function verify(browser, phone) {
                   status: "completed",
                   items: [
                     { id: "prior-prompt", type: "userMessage", content: [{ type: "text", text: "Check the sample." }] },
+                    { id: "recorded-code", type: "agentMessage", text: "~~~python\n" + recordedCode + "~~~" },
                     ...["one", "two"].map((id) => ({
                       type: "commandExecution",
                       id,
@@ -118,6 +134,10 @@ async function verify(browser, phone) {
     };
     await page.goto(`${origin}/?thread=${threadId}&view=session#token=test`);
     await page.locator(rich).getByText("bold", { exact: true }).waitFor();
+    const savedCode = page.locator('[data-item-id="recorded-code"] code');
+    assert.deepEqual(await savedCode.evaluate(node => [
+      node.querySelectorAll('[class^="tool-token-"]').length, node.textContent.length,
+    ]), [0, recordedCode.length]);
     const wrapped = page.locator(rich + " p").filter({hasText:"A finished paragraph."}).first();
     assert.deepEqual(await wrapped.evaluate(p => [...p.childNodes].map(n => n.textContent)),
       ["A finished paragraph.\nIts wrapped line."]);

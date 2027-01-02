@@ -4025,6 +4025,10 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   margin: 0;
   border-radius: 0;
 }
+.code-block .split-code > span {
+  display: inline-block;
+  vertical-align: top;
+}
 .code-header {
   display: flex;
   align-items: center;

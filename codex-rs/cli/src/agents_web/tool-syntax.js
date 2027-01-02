@@ -249,30 +249,83 @@ function retainText(node, value) {
   return true;
 }
 
-export function highlightFencedCode(pre, source, language, previous, added) {
-  if (source.length <= MAX_SOURCE) {
-    delete pre.plainTail;
-    return highlightToolText(pre, source, language);
+function appendCodeLines(code, added, last) {
+  let tail = code.plainTail;
+  const doc = code.ownerDocument;
+  while (added) {
+    if (tail.parentNode === code) {
+      const lines = doc.createElement("span");
+      tail = lines.appendChild(doc.createTextNode(""));
+      code.append(lines);
+    }
+    const minimum = tail.parentNode === code.firstChild ? 0 : Math.max(0, MAX_SOURCE - tail.length);
+    let newline = added.indexOf("\n", minimum);
+    // A trailing newline inside an inline-block leaves no line box before the next group.
+    while (newline >= 0 && (newline ? added[newline - 1] : last) === "\n") {
+      newline = added.indexOf("\n", newline + 1);
+    }
+    if (newline < 0) {
+      tail.appendData(added);
+      break;
+    }
+    if (newline) tail.appendData(added.slice(0, newline));
+    tail = code.appendChild(doc.createTextNode("\n"));
+    code.classList.add("split-code");
+    added = added.slice(newline + 1);
+    last = "\n";
   }
-  const tail = pre.plainTail;
-  if (tail && added !== undefined) {
-    tail.appendData(added);
+  code.plainTail = tail;
+}
+
+function trimCodeLines(code, removed) {
+  let tail = code.plainTail;
+  while (removed >= tail.length && tail.parentNode !== code.firstChild) {
+    removed -= tail.length;
+    const part = tail.parentNode === code ? tail : tail.parentNode;
+    const prior = part.previousSibling;
+    part.remove();
+    tail = prior.nodeType === 3 ? prior : prior.lastChild;
+  }
+  if (removed) tail.deleteData(tail.length - removed, removed);
+  code.plainTail = tail;
+  if (!code.firstChild.nextSibling) code.classList.remove("split-code");
+}
+
+export function highlightFencedCode(code, source, language, previous, added) {
+  const long = source.length > MAX_SOURCE;
+  if (long && code.plainTail) {
+    if (added !== undefined || (previous && source.startsWith(previous))) {
+      appendCodeLines(code, added ?? source.slice(previous.length), previous?.at(-1));
+      return;
+    }
+    if (previous && source.startsWith(previous.slice(0, MAX_SOURCE))) {
+      let shared = MAX_SOURCE;
+      const length = Math.min(previous.length, source.length);
+      while (shared < length && previous.charCodeAt(shared) === source.charCodeAt(shared)) shared++;
+      trimCodeLines(code, previous.length - shared);
+      appendCodeLines(code, source.slice(shared), source[shared - 1]);
+      return;
+    }
+  }
+  const head = code.firstChild || code.appendChild(code.ownerDocument.createElement("span"));
+  if (code.plainTail) {
+    delete code.plainTail;
+    code.classList.remove("split-code");
+  }
+  while (head.nextSibling) head.nextSibling.remove();
+  if (!long) return highlightToolText(head, source, language);
+  if (!previous || previous.length > MAX_SOURCE) {
+    // Historical blocks open as plain text without laying out tokens or line groups.
+    const raw = code.ownerDocument.createTextNode(source);
+    head.replaceChildren(raw);
+    code.plainTail = raw;
     return;
   }
   // Keep a complete code point at the boundary between colored and plain text.
   const end = source.codePointAt(MAX_SOURCE - 1) > 0xffff ? MAX_SOURCE - 1 : MAX_SOURCE;
-  const prefix = source.slice(0, end);
-  if (tail && previous && previous.length - tail.length === end && previous.startsWith(prefix)) {
-    const rest = source.slice(end);
-    if (!retainText(tail, rest)) {
-      if (tail.data.startsWith(rest)) tail.deleteData(rest.length, tail.length - rest.length);
-      else tail.data = rest;
-    }
-    return;
-  }
-  highlightToolText(pre, prefix, language);
-  pre.plainTail = pre.ownerDocument.createTextNode(source.slice(end));
-  pre.append(pre.plainTail);
+  highlightToolText(head, source.slice(0, end), language);
+  code.plainTail = head.appendChild(code.ownerDocument.createTextNode(""));
+  appendCodeLines(code, source.slice(end), source[end - 1]);
 }
 
 export function highlightToolText(
