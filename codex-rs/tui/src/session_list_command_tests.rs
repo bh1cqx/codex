@@ -83,7 +83,7 @@ fn row(id: usize, updated_at: i64, source: Value) -> Value {
 async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
 -> color_eyre::Result<()> {
     let term = "RÉSUMÉ checklist %_";
-    for legacy in [false, true] {
+    for (legacy, first_match) in [(false, false), (false, true), (true, false)] {
         let (client, mut requests, _events) = CloudClient::channel(2);
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
@@ -118,12 +118,15 @@ async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
                 };
                 assert_eq!(params.search_term.as_deref(), (!legacy).then_some(term));
                 assert_eq!(params.cursor.as_deref(), cursor);
-                assert_eq!(
-                    params.limit,
-                    Some(if legacy || cursor.is_some() { 100 } else { 1 })
-                );
-                let data = if cursor.is_some() {
-                    let mut entry = row(2, 2, json!("cli"));
+                let expected_limit = match (legacy, first_match, cursor) {
+                    (true, _, _) | (false, false, Some(_)) => 100,
+                    (false, true, None) => 2,
+                    _ => 1,
+                };
+                assert_eq!(params.limit, Some(expected_limit));
+                let data = if cursor.is_some() || first_match {
+                    let id = if cursor.is_some() { 2 } else { 1 };
+                    let mut entry = row(id, 3 - id as i64, json!("cli"));
                     entry["preview"] = json!("Résumé checklist %_");
                     vec![entry]
                 } else if legacy {
@@ -147,10 +150,11 @@ async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
             None,
             SessionUpdateRange::default(),
             SortDirection::Desc,
-            Some(1),
+            Some(if first_match { 2 } else { 1 }),
         )
         .await?;
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), if first_match { 2 } else { 1 });
+        assert_eq!(rows.last().unwrap().id, thread_id(2));
         assert_eq!(rows[0].name.as_deref(), Some("Field notes"));
         assert_eq!(rows[0].preview, "Résumé checklist %_");
         task.await?;

@@ -1129,6 +1129,7 @@ struct SourcePages {
     request_range: SessionUpdateRange,
     request_created: HistoryTimeRange,
     scan_full_pages: bool,
+    wide_title_pages: bool,
     skipped_since_match: usize,
     unscoped: bool,
     branch_rejected: bool,
@@ -1157,6 +1158,7 @@ impl SourcePages {
             request_range: scope.range,
             request_created: scope.created,
             scan_full_pages: scope.activity.is_some(),
+            wide_title_pages: false,
             skipped_since_match: 0,
             unscoped: false,
             branch_rejected: false,
@@ -1200,8 +1202,7 @@ impl SourcePages {
         while self.rows.is_empty() && !self.exhausted {
             // Scanning an unscoped older server one row at a time would waste a round trip per miss.
             let limit = if self.scan_full_pages
-                || (self.cursor.is_some()
-                    && matches!(query, SavedSessionQuery::TitlesIgnoringCase(_)))
+                || self.wide_title_pages
                 || (self.missing_cwd_confirmation && self.cursor.is_some())
             {
                 100
@@ -1349,6 +1350,13 @@ impl SourcePages {
                     .collect();
                 let members = self.verify_directory_members(server, scope, ids).await?;
                 self.rows.retain(|(thread, _)| members.contains(&thread.id));
+            }
+            if matches!(query, SavedSessionQuery::TitlesIgnoringCase(_)) {
+                let found = self.rows.len();
+                let still_needed = remaining.saturating_sub(found);
+                // Keep scanning wide after a sparse page until a full page matches.
+                self.wide_title_pages =
+                    found < limit as usize && (self.wide_title_pages || found < still_needed);
             }
             self.exhausted = next.is_none();
             self.cursor = next;
