@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
+use crate::history_output::BufferedRows;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
 use crate::history_output::JsonRows;
@@ -438,18 +439,27 @@ pub(crate) async fn run(
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         rows.into_inner().finish(stdout.lock())
     } else {
-        let rows = scope
-            .collect_table(query, limit, options)
+        let rows = RefCell::new(BufferedRows::default());
+        let format = TableFormat::for_stdout(list.show_branch, list.show_status);
+        scope
+            .visit_table(
+                query,
+                limit,
+                options,
+                |row| {
+                    rows.borrow_mut()
+                        .push(|out, first| write_table_row(out, &row, list.sort, first, format))?;
+                    Ok(ControlFlow::Continue(()))
+                },
+                || *rows.borrow_mut() = BufferedRows::default(),
+            )
             .await
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-        let out = std::io::BufWriter::new(stdout.lock());
-        write_rows(
-            out,
-            &rows,
-            false,
-            list.sort,
-            TableFormat::for_stdout(list.show_branch, list.show_status),
-        )
+        let mut rows = rows.into_inner();
+        if rows.is_empty() {
+            rows.push(|out, _| writeln!(out, "No matching sessions."))?;
+        }
+        rows.finish(std::io::BufWriter::new(stdout.lock()))
     };
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
@@ -737,6 +747,7 @@ impl SessionTable {
     }
 }
 
+#[cfg(test)]
 fn write_rows(
     mut out: impl Write,
     rows: &[SavedSessionRow],

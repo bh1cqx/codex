@@ -49,13 +49,8 @@ impl HistoryOutputOptions {
     }
 }
 
-// Keep stdout empty until the last page succeeds.
 #[derive(Default)]
-pub(super) struct JsonRows {
-    bytes: Vec<u8>,
-    prefix: Option<(File, u64)>,
-    memory_only: bool,
-}
+pub(super) struct JsonRows(BufferedRows);
 
 impl JsonRows {
     pub(super) fn push(
@@ -63,12 +58,39 @@ impl JsonRows {
         row: &(impl Serialize + ?Sized),
         formatter: impl serde_json::ser::Formatter,
     ) -> io::Result<()> {
-        let first = self.bytes.is_empty() && self.prefix.is_none();
-        self.bytes.push(if first { b'[' } else { b',' });
-        row.serialize(&mut serde_json::Serializer::with_formatter(
-            &mut self.bytes,
-            formatter,
-        ))?;
+        self.0.push(|out, first| {
+            out.push(if first { b'[' } else { b',' });
+            row.serialize(&mut serde_json::Serializer::with_formatter(out, formatter))?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn finish(mut self, out: impl Write) -> io::Result<()> {
+        let end: &[u8] = if self.0.is_empty() { b"[]\n" } else { b"]\n" };
+        self.0.bytes.extend_from_slice(end);
+        self.0.finish(out)
+    }
+}
+
+// Keep stdout empty until the last page succeeds.
+#[derive(Default)]
+pub(super) struct BufferedRows {
+    bytes: Vec<u8>,
+    prefix: Option<(File, u64)>,
+    memory_only: bool,
+}
+
+impl BufferedRows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.bytes.is_empty() && self.prefix.is_none()
+    }
+
+    pub(super) fn push(
+        &mut self,
+        row: impl FnOnce(&mut Vec<u8>, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let first = self.is_empty();
+        row(&mut self.bytes, first)?;
         if self.memory_only || self.bytes.len() < 1024 * 1024 {
             return Ok(());
         }
@@ -95,10 +117,7 @@ impl JsonRows {
         Ok(())
     }
 
-    pub(super) fn finish(mut self, mut out: impl Write) -> io::Result<()> {
-        let empty = self.bytes.is_empty() && self.prefix.is_none();
-        self.bytes
-            .extend_from_slice(if empty { b"[]\n" } else { b"]\n" });
+    pub(super) fn finish(self, mut out: impl Write) -> io::Result<()> {
         if let Some((mut file, _)) = self.prefix {
             file.rewind()?;
             io::copy(&mut file, &mut out)?;
@@ -197,12 +216,37 @@ mod tests {
         for row in rows {
             json.push(row, serde_json::ser::CompactFormatter).unwrap();
         }
-        assert!(json.prefix.is_some());
+        assert!(json.0.prefix.is_some());
         let mut actual = Vec::new();
         json.finish(&mut actual).unwrap();
         let mut expected = serde_json::to_vec(&rows).unwrap();
         expected.push(b'\n');
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn buffered_table_restarts_after_spilling_and_keeps_one_header() -> io::Result<()> {
+        let mut rows = BufferedRows::default();
+        rows.push(|out, first| {
+            assert!(first);
+            out.resize(2 * 1024 * 1024, b'x');
+            Ok(())
+        })?;
+        assert!(rows.prefix.is_some());
+        assert!(!rows.is_empty());
+        rows = BufferedRows::default();
+        for title in ["one", "two"] {
+            rows.push(|out, first| {
+                if first {
+                    writeln!(out, "TITLE")?;
+                }
+                writeln!(out, "{title}")
+            })?;
+        }
+        let mut actual = Vec::new();
+        rows.finish(&mut actual)?;
+        assert_eq!(actual, b"TITLE\none\ntwo\n");
+        Ok(())
     }
 
     #[test]
@@ -225,7 +269,7 @@ mod tests {
             );
         }
         assert_eq!(output.count, 2);
-        assert!(output.json.bytes.is_empty());
+        assert!(output.json.0.is_empty());
     }
 }
 
