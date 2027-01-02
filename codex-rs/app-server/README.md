@@ -293,6 +293,12 @@ prompt files. Set `idsOnly: true` to return the same ordered IDs with empty
 `thread/queue/readText` accepts the same IDs. Its `queuedSubmission` contains
 the selected row's `id` and display `parts` as in `thread/queue/listText`.
 
+To edit plain text while keeping attachments on the server, pass the same IDs to
+experimental `thread/queue/readRevision`. Send its `revision` as `expectedRevision`
+to `thread/queue/updateText` with the IDs and replacement `text`. Supply a
+one-based `part` when several plain-text parts are editable. The response contains
+`changed`. A stale revision or a submission that has started returns an error.
+
 Experimental `thread/queue/listPreview` accepts the same pagination and drain-watch
 parameters as `thread/queue/list`. Its rows omit inline image and audio data URLs and
 include `webInputRevision` when a URL was omitted. The revision identifies the full

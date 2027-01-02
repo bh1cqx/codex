@@ -22,6 +22,7 @@ use codex_app_server_protocol::ThreadQueueListTextParams;
 use codex_app_server_protocol::ThreadQueueListTextResponse;
 use codex_app_server_protocol::ThreadQueueReadParams;
 use codex_app_server_protocol::ThreadQueueReadResponse;
+use codex_app_server_protocol::ThreadQueueReadRevisionResponse;
 use codex_app_server_protocol::ThreadQueueReadTextResponse;
 use codex_app_server_protocol::ThreadQueueReorderParams;
 use codex_app_server_protocol::ThreadQueueReorderResponse;
@@ -29,6 +30,8 @@ use codex_app_server_protocol::ThreadQueueStartParams;
 use codex_app_server_protocol::ThreadQueueStartResponse;
 use codex_app_server_protocol::ThreadQueueUpdateParams;
 use codex_app_server_protocol::ThreadQueueUpdateResponse;
+use codex_app_server_protocol::ThreadQueueUpdateTextParams;
+use codex_app_server_protocol::ThreadQueueUpdateTextResponse;
 use codex_app_server_protocol::ThreadQueueUploadFileParams;
 use codex_app_server_protocol::ThreadQueueUploadFileResponse;
 use codex_app_server_protocol::Turn;
@@ -354,6 +357,39 @@ impl ThreadQueueRequestProcessor {
         Ok((items, next_cursor))
     }
 
+    pub(crate) async fn read_revision(
+        &self,
+        params: ThreadQueueReadParams,
+    ) -> Result<ThreadQueueReadRevisionResponse, JSONRPCErrorError> {
+        let (thread, ..) = self.require_thread(&params.thread_id).await?;
+        let revision = self
+            .service()?
+            .edit_revision(thread, &params.queued_submission_id)
+            .await
+            .map_err(queue_error)?;
+        Ok(ThreadQueueReadRevisionResponse { revision })
+    }
+
+    pub(crate) async fn update_text(
+        &self,
+        params: ThreadQueueUpdateTextParams,
+    ) -> Result<ThreadQueueUpdateTextResponse, JSONRPCErrorError> {
+        let (thread, loaded, source, _) = self.require_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(loaded.as_deref(), &source)?;
+        let changed = self
+            .service()?
+            .update_text(
+                thread,
+                params.queued_submission_id,
+                &params.expected_revision,
+                params.part,
+                params.text,
+            )
+            .await
+            .map_err(queue_error)?;
+        Ok(ThreadQueueUpdateTextResponse { changed })
+    }
+
     pub(crate) async fn update(
         &self,
         params: ThreadQueueUpdateParams,
@@ -602,6 +638,7 @@ pub(super) fn queue_error(error: QueueServiceError) -> JSONRPCErrorError {
         }
         error @ (QueueServiceError::InvalidInput
         | QueueServiceError::InputChanged
+        | QueueServiceError::TextEdit(_)
         | QueueServiceError::InvalidAttachment(_)) => invalid_request(error.to_string()),
         QueueServiceError::Storage(ThreadStoreError::InvalidRequest { message }) => {
             invalid_request(message)

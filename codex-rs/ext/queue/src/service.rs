@@ -41,6 +41,9 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::sync::broadcast::error::TryRecvError;
 use uuid::Uuid;
 
+#[path = "text_edit.rs"]
+mod text_edit;
+
 /// Input and caller options for adding a user message to the queue.
 #[derive(Debug)]
 pub struct EnqueueRequest {
@@ -126,6 +129,8 @@ pub enum QueueServiceError {
     InvalidInput,
     #[error("queued input changed or has already started")]
     InputChanged,
+    #[error("{0}")]
+    TextEdit(&'static str),
     #[error(
         "queued user input exceeds the maximum length of {MAX_USER_INPUT_TEXT_CHARS} characters ({actual_chars} provided)"
     )]
@@ -791,9 +796,7 @@ async fn prepare_queued_user_input(mut input: TurnInput) -> Result<TurnInput, Qu
             _ => None,
         })
         .sum();
-    if actual_chars > MAX_USER_INPUT_TEXT_CHARS {
-        return Err(QueueServiceError::InputTooLarge { actual_chars });
-    }
+    check_text_length(actual_chars)?;
     client_id.get_or_insert_with(|| Uuid::now_v7().to_string());
     if !content.iter().any(|item| {
         matches!(
@@ -816,6 +819,13 @@ async fn prepare_queued_user_input(mut input: TurnInput) -> Result<TurnInput, Qu
     .await
     .map_err(|error| QueueServiceError::InvalidAttachment(std::io::Error::other(error)))?
     .map_err(QueueServiceError::InvalidAttachment)
+}
+
+fn check_text_length(actual_chars: usize) -> Result<(), QueueServiceError> {
+    if actual_chars > MAX_USER_INPUT_TEXT_CHARS {
+        return Err(QueueServiceError::InputTooLarge { actual_chars });
+    }
+    Ok(())
 }
 
 impl<C> ThreadLifecycleContributor<C> for QueuedItemService

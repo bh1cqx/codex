@@ -7,7 +7,10 @@ use crate::session_export_command::same_history_build;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueReadParams;
+use codex_app_server_protocol::ThreadQueueReadRevisionResponse;
 use codex_app_server_protocol::ThreadQueueUpdateParams;
+use codex_app_server_protocol::ThreadQueueUpdateTextParams;
+use codex_app_server_protocol::ThreadQueueUpdateTextResponse;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::queue_display::uploaded_filename;
@@ -42,8 +45,7 @@ struct EditSupport {
 
 async fn edit_snapshot(server: &mut AppServerSession, thread: ThreadId, id: &str) -> Result<Entry> {
     let handle = server.request_handle();
-    let mut targeted = same_history_build(server);
-    if !targeted {
+    let targeted = {
         // Only the capability matters here. The preview omits inline attachment bytes.
         match handle
             .request_typed::<EditSupport>(ClientRequest::ThreadQueueListPreview {
@@ -59,15 +61,15 @@ async fn edit_snapshot(server: &mut AppServerSession, thread: ThreadId, id: &str
         {
             Ok(support) => {
                 ensure!(support.supports_expected_input, GUARDED);
-                targeted = true;
+                true
             }
-            Err(error) if is_method_not_found(&error) => {}
+            Err(error) if is_method_not_found(&error) => false,
             Err(error) => {
                 return Err(error)
                     .wrap_err("Could not verify support for conditional queue edits.");
             }
         }
-    }
+    };
     if targeted {
         let row = handle
             .request_typed::<Reply>(ClientRequest::ThreadQueueRead {
@@ -136,6 +138,37 @@ pub async fn edit_session_queue_text(
     options: SessionArchiveCommandOptions,
 ) -> Result<bool> {
     let (mut server, thread) = connect_queue_target(target, options).await?;
+    if same_history_build(&server) {
+        let handle = server.request_handle();
+        let expected = handle
+            .request_typed::<ThreadQueueReadRevisionResponse>(
+                ClientRequest::ThreadQueueReadRevision {
+                    request_id: server.next_request_id(),
+                    params: ThreadQueueReadParams {
+                        thread_id: thread.to_string(),
+                        queued_submission_id: id.to_owned(),
+                    },
+                },
+            )
+            .await
+            .wrap_err("Could not read the pending message.")?;
+        let changed = handle
+            .request_typed::<ThreadQueueUpdateTextResponse>(ClientRequest::ThreadQueueUpdateText {
+                request_id: server.next_request_id(),
+                params: ThreadQueueUpdateTextParams {
+                    thread_id: thread.to_string(),
+                    queued_submission_id: id.to_owned(),
+                    expected_revision: expected.revision,
+                    part: part.map(|n| u32::try_from(n.get())).transpose()?,
+                    text,
+                },
+            })
+            .await
+            .wrap_err(
+                "Could not confirm this queue edit. Check the current message before retrying.",
+            )?;
+        return Ok(changed.changed);
+    }
     let row = edit_snapshot(&mut server, thread, id).await?;
     // Retain the raw snapshot until the typed protocol proves it can round-trip the input.
     let expected: Vec<UserInput> = serde_json::from_value(row.input.clone())?;

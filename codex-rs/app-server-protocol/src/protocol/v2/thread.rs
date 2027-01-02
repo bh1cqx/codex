@@ -1329,6 +1329,35 @@ pub struct ThreadQueueUpdateResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ThreadQueueReadRevisionResponse {
+    /// Opaque revision of this pending submission.
+    pub revision: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadQueueUpdateTextParams {
+    pub thread_id: String,
+    pub queued_submission_id: String,
+    pub expected_revision: String,
+    /// One-based editable text part. Omit when the submission contains exactly one.
+    #[ts(optional = nullable)]
+    pub part: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadQueueUpdateTextResponse {
+    /// False when the selected text already matched.
+    pub changed: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ThreadQueueDeleteParams {
     pub thread_id: String,
     pub queued_submission_id: String,

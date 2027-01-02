@@ -1179,6 +1179,7 @@ impl MessageProcessor {
             ClientRequest::ThreadQueueAdd { .. }
             | ClientRequest::ThreadQueueUploadFile { .. }
             | ClientRequest::ThreadQueueUpdate { .. }
+            | ClientRequest::ThreadQueueUpdateText { .. }
             | ClientRequest::ThreadQueueDelete { .. }
             | ClientRequest::ThreadQueueReorder { .. } => {
                 (Some(self.turn_admission.admit_queue_write()?), false)
@@ -1756,6 +1757,16 @@ impl MessageProcessor {
                         .recovering_queues()
                         .then_some((&self.thread_processor, connection_id)),
                 )
+                .await
+                .map(|response| Some(response.into())),
+            ClientRequest::ThreadQueueReadRevision { params, .. } => self
+                .thread_queue_processor
+                .read_revision(params)
+                .await
+                .map(|response| Some(response.into())),
+            ClientRequest::ThreadQueueUpdateText { params, .. } => self
+                .thread_queue_processor
+                .update_text(params)
                 .await
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadQueueUpdate { params, .. } => self

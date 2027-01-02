@@ -217,6 +217,87 @@ async fn test_queue() -> anyhow::Result<(Arc<dyn QueueStore>, TempDir)> {
     Ok((queue, home))
 }
 
+#[tokio::test]
+async fn guarded_text_edit_preserves_unknown_fields_and_rejects_stale_revisions()
+-> anyhow::Result<()> {
+    let (store, _home) = test_queue().await?;
+    let service = QueuedItemService::new(
+        Arc::clone(&store),
+        Weak::new(),
+        Arc::new(NoopExtensionEventSink),
+    );
+    let thread = ThreadId::new();
+    let file = format!(
+        r#"Attached file "/workspace/attachments/prompt-{}/report.docx""#,
+        "a5".repeat(32)
+    );
+    let mut payload = serde_json::json!({"UserInput":{
+        "client_id":"existing","client_turn_id":"turn","responsesapi_client_metadata":{"k":"v"},"future_outer":{"keep":true},
+        "content":[
+            {"type":"text","text":"legacy first part"},
+            {"type":"text","text":file,"text_elements":[]},
+            {"type":"image","image_url":"data:image/png;base64,eA==","future_detail":47},
+            {"type":"text","text":"annotated","text_elements":[{"byte_range":{"start":0,"end":2}}]},
+            {"type":"future_part","data":[1,2,3]},
+            {"type":"text","text":"future text part","future_span":true},
+            {"type":"text","text":"old","text_elements":[]}
+        ]
+    }});
+    let id = store.enqueue(thread, payload.to_string()).await?.id;
+    let revision = service.edit_revision(thread, &id).await?;
+    assert!(matches!(
+        service
+            .update_text(thread, id.clone(), &revision, None, "ambiguous".into())
+            .await,
+        Err(QueueServiceError::TextEdit(_))
+    ));
+    assert!(matches!(
+        service
+            .update_text(
+                thread,
+                id.clone(),
+                &revision,
+                Some(2),
+                "x".repeat(MAX_USER_INPUT_TEXT_CHARS)
+            )
+            .await,
+        Err(QueueServiceError::InputTooLarge { .. })
+    ));
+    assert!(
+        service
+            .update_text(thread, id.clone(), &revision, Some(2), "new\ntext".into())
+            .await?
+    );
+    assert!(matches!(
+        service
+            .update_text(thread, id.clone(), &revision, Some(2), "stale".into())
+            .await,
+        Err(QueueServiceError::InputChanged)
+    ));
+    payload["UserInput"]["content"][6]["text"] = "new\ntext".into();
+    let actual = store.get(thread, &id).await?.context("updated item")?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&actual.payload)?,
+        payload
+    );
+    let current = service.edit_revision(thread, &id).await?;
+    assert_ne!(current, revision);
+    assert!(
+        !service
+            .update_text(thread, id.clone(), &current, Some(2), "new\ntext".into())
+            .await?
+    );
+    assert_eq!(service.edit_revision(thread, &id).await?, current);
+    assert!(service.delete(thread, id.clone()).await?);
+    assert!(matches!(
+        service
+            .update_text(thread, id, &current, Some(2), "late".into())
+            .await,
+        Err(QueueServiceError::InputChanged)
+    ));
+    Ok(())
+}
+
 fn loaded_thread_queue(test: &TestCodex) -> anyhow::Result<Arc<dyn QueueStore>> {
     let runtime = test.codex.state_db().context("state runtime unavailable")?;
     Ok(Arc::new(LocalQueueStore::new(runtime)))

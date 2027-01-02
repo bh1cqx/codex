@@ -741,6 +741,18 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadQueueUpdateResponse,
     },
+    #[experimental("thread/queue/readRevision")]
+    ThreadQueueReadRevision => "thread/queue/readRevision" {
+        params: v2::ThreadQueueReadParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueReadRevisionResponse,
+    },
+    #[experimental("thread/queue/updateText")]
+    ThreadQueueUpdateText => "thread/queue/updateText" {
+        params: v2::ThreadQueueUpdateTextParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadQueueUpdateTextResponse,
+    },
     #[experimental("thread/queue/delete")]
     ThreadQueueDelete => "thread/queue/delete" {
         params: v2::ThreadQueueDeleteParams,
