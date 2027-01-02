@@ -4,9 +4,11 @@ use super::check_text_length;
 use codex_protocol::ThreadId;
 use codex_protocol::queue_display::uploaded_filename;
 use codex_thread_store::QueuedUserSubmissionRecord;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use sha2::Digest;
 use sha2::Sha256;
+use std::borrow::Cow;
 
 fn revision(payload: &str) -> String {
     format!("{:x}", Sha256::digest(payload.as_bytes()))
@@ -45,16 +47,9 @@ impl QueuedItemService {
         if revision(&row.payload) != expected {
             return Err(QueueServiceError::InputChanged);
         }
-        let mut payload: Value = serde_json::from_str(&row.payload)?;
-        let content = payload
-            .get_mut("UserInput")
-            .and_then(|user| user.get_mut("content"))
-            .and_then(Value::as_array_mut)
-            .ok_or(QueueServiceError::InvalidInput)?;
-        if !replace_text(content, part, text)? {
+        let Some(updated) = replace_text(&row.payload, part, &text)? else {
             return Ok(false);
-        }
-        let updated = serde_json::to_string(&payload)?;
+        };
         let saved = self
             .queue
             .update_if_matches(thread, id, updated, row.payload)
@@ -67,63 +62,99 @@ impl QueuedItemService {
     }
 }
 
-fn editable(part: &Value) -> bool {
-    part["type"] == "text"
-        && part["text"]
-            .as_str()
-            .is_some_and(|s| uploaded_filename(s).is_none())
-        && part
-            .get("text_elements")
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-        && part.as_object().is_some_and(|o| {
-            o.keys()
-                .all(|k| matches!(k.as_str(), "type" | "text" | "text_elements"))
-        })
+#[derive(Deserialize)]
+struct Payload<'a> {
+    #[serde(borrow, rename = "UserInput")]
+    user: Input<'a>,
+}
+
+#[derive(Deserialize)]
+struct Input<'a> {
+    #[serde(borrow)]
+    content: Vec<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Kind<'a> {
+    #[serde(borrow, rename = "type")]
+    name: Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+struct Text<'a> {
+    #[serde(borrow)]
+    text: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Editable<'a> {
+    #[serde(borrow, rename = "type")]
+    _kind: Cow<'a, str>,
+    #[serde(borrow, rename = "text")]
+    _text: &'a RawValue,
+    #[serde(default, rename = "text_elements")]
+    _elements: [(); 0],
 }
 
 fn replace_text(
-    parts: &mut [Value],
+    payload: &str,
     part: Option<u32>,
-    text: String,
-) -> Result<bool, QueueServiceError> {
+    replacement: &str,
+) -> Result<Option<String>, QueueServiceError> {
     use QueueServiceError::TextEdit;
-    let mut slots = parts
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| editable(p))
-        .map(|(i, _)| i);
-    let n = part
-        .unwrap_or(1)
-        .checked_sub(1)
-        .ok_or(TextEdit("Text part numbers start at 1."))?;
-    let index = slots
-        .nth(n as usize)
-        .ok_or(TextEdit("There is no editable text at that part number."))?;
-    if part.is_none() && slots.next().is_some() {
+    let n = part.unwrap_or(1);
+    if n == 0 {
+        return Err(TextEdit("Text part numbers start at 1."));
+    }
+    let mut editable_count = 0;
+    let mut retained = false;
+    let mut total = 0;
+    let mut selected = None;
+    let parsed: Payload = serde_json::from_str(payload)?;
+    for raw in parsed.user.content {
+        if serde_json::from_str::<Kind>(raw.get())?.name != "text" {
+            retained = true;
+            continue;
+        }
+        let token = serde_json::from_str::<Text>(raw.get())?.text.get();
+        let original: String = serde_json::from_str(token)?;
+        let editable = serde_json::from_str::<Editable>(raw.get()).is_ok()
+            && uploaded_filename(&original).is_none();
+        let value = if editable {
+            editable_count += 1;
+            if editable_count == n {
+                selected = Some((token, original == replacement));
+                replacement
+            } else {
+                &original
+            }
+        } else {
+            &original
+        };
+        total += value.chars().count();
+        retained |= !value.trim().is_empty();
+    }
+    let (token, unchanged) =
+        selected.ok_or(TextEdit("There is no editable text at that part number."))?;
+    if part.is_none() && editable_count > 1 {
         return Err(TextEdit(
             "This prompt has several editable text parts. Choose one with --part N, starting at 1.",
         ));
     }
-    if parts[index]["text"] == text {
-        return Ok(false);
-    }
-    parts[index]["text"] = Value::String(text);
-    let mut total = 0;
-    let mut retained = false;
-    for part in parts {
-        if part["type"] == "text" {
-            let text = part["text"]
-                .as_str()
-                .ok_or(QueueServiceError::InvalidInput)?;
-            total += text.chars().count();
-            retained |= !text.trim().is_empty();
-        } else {
-            retained = true;
-        }
+    if unchanged {
+        return Ok(None);
     }
     if !retained {
         return Err(TextEdit("Enter a message or keep an attachment."));
     }
     check_text_length(total)?;
-    Ok(true)
+    let encoded = serde_json::to_string(replacement)?;
+    // RawValue borrows the exact token in payload. Preserve all other bytes.
+    let start = token.as_ptr() as usize - payload.as_ptr() as usize;
+    let mut updated = String::with_capacity(payload.len() - token.len() + encoded.len());
+    updated.push_str(&payload[..start]);
+    updated.push_str(&encoded);
+    updated.push_str(&payload[start + token.len()..]);
+    Ok(Some(updated))
 }

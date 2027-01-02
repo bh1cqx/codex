@@ -227,23 +227,19 @@ async fn guarded_text_edit_preserves_unknown_fields_and_rejects_stale_revisions(
         Arc::new(NoopExtensionEventSink),
     );
     let thread = ThreadId::new();
-    let file = format!(
-        r#"Attached file "/workspace/attachments/prompt-{}/report.docx""#,
-        "a5".repeat(32)
-    );
-    let mut payload = serde_json::json!({"UserInput":{
-        "client_id":"existing","client_turn_id":"turn","responsesapi_client_metadata":{"k":"v"},"future_outer":{"keep":true},
+    let payload = r#"{"UserInput":{
+        "client_id":"existing","client_turn_id":"turn","responsesapi_client_metadata":{"k":"v"},"future_outer":{"keep":18446744073709551617},
         "content":[
             {"type":"text","text":"legacy first part"},
-            {"type":"text","text":file,"text_elements":[]},
-            {"type":"image","image_url":"data:image/png;base64,eA==","future_detail":47},
+            {"type":"text","text":"Attached file \"/workspace/attachments/prompt-HASH/report.docx\"","text_elements":[]},
+            {"type":"image","image_url":"data:image\/png;base64,\u0065A==","future_detail":47},
             {"type":"text","text":"annotated","text_elements":[{"byte_range":{"start":0,"end":2}}]},
             {"type":"future_part","data":[1,2,3]},
             {"type":"text","text":"future text part","future_span":true},
-            {"type":"text","text":"old","text_elements":[]}
+            {"type":"text","text":    "o\u006cd","text_elements":[]}
         ]
-    }});
-    let id = store.enqueue(thread, payload.to_string()).await?.id;
+    }}"#.replace("HASH",&"a5".repeat(32));
+    let id = store.enqueue(thread, payload.clone()).await?.id;
     let revision = service.edit_revision(thread, &id).await?;
     assert!(matches!(
         service
@@ -274,12 +270,9 @@ async fn guarded_text_edit_preserves_unknown_fields_and_rejects_stale_revisions(
             .await,
         Err(QueueServiceError::InputChanged)
     ));
-    payload["UserInput"]["content"][6]["text"] = "new\ntext".into();
     let actual = store.get(thread, &id).await?.context("updated item")?;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&actual.payload)?,
-        payload
-    );
+    let expected = payload.replace(r#""o\u006cd""#, r#""new\ntext""#);
+    assert_eq!(actual.payload, expected);
     let current = service.edit_revision(thread, &id).await?;
     assert_ne!(current, revision);
     assert!(
