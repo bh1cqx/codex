@@ -49,13 +49,19 @@ async function check(browser, { query = "", direct = false, holdParser = false, 
   }
 }
 
-async function deferredStyles(browser, failure) {
+async function deferredStyles(browser, failure, warm) {
   const page = await browser.newPage();
   const deferred = Promise.withResolvers();
   const requested = Promise.withResolvers();
   const base = "button { color: green } @media all {} button { font-weight: 500 }";
   let fullReads = 0;
   try {
+    if (warm) await page.addInitScript(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      const original = performance.getEntriesByName.bind(performance);
+      performance.getEntriesByName = (name, type) => name.endsWith("/catalog.css") && type === "resource"
+        ? [{ transferSize: 0, decodedBodySize: 128 }] : original(name, type);
+    });
     await fixture([])(page);
     await page.route(origin + "/**", async route => {
       switch (new URL(route.request().url()).pathname) {
@@ -63,7 +69,8 @@ async function deferredStyles(browser, failure) {
           return route.fulfill({ contentType: "text/html", body:
             '<script src="/boot.js"></script>' +
             '<link rel="stylesheet" href="/catalog.css" data-deferred-css="/catalog-styles.json" data-full-css="/full.css">' +
-            '<script id="browser-app" type="module" data-after-css="/entry.js"></script><button>Open</button>' });
+            '<script id="browser-app" type="module" data-after-css="/entry.js"></script>' +
+            (warm ? '<main id="workspace"><button>Open</button></main>' : '<button>Open</button>') });
         case "/catalog.css":
           return route.fulfill({ contentType: "text/css", body: base });
         case "/catalog-styles.json":
@@ -88,7 +95,21 @@ async function deferredStyles(browser, failure) {
     assert.equal(await page.evaluate(() => window.atEntry), undefined);
     deferred.resolve();
     await page.waitForFunction(() => window.atEntry);
-    if (failure === "both") {
+    if (warm) {
+      assert.deepEqual(await page.evaluate(() => window.atEntry), ["rgb(0, 128, 0)", "500"]);
+      if (warm === "click") {
+        const onClick = await page.getByRole("button").evaluate(button => {
+          let ink;
+          button.onclick = () => { ink = getComputedStyle(button).color; };
+          button.click();
+          return ink;
+        });
+        assert.equal(onClick, "rgb(0, 0, 255)");
+      } else if (warm === "offline") await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      else await page.evaluate(() => ccxBoot.finishCatalogStyles(true));
+      await page.waitForFunction(() => !ccxBoot.finishCatalogStyles && getComputedStyle(document.querySelector("button")).color === "rgb(0, 0, 255)");
+      assert.equal(fullReads, 0);
+    } else if (failure === "both") {
       assert.deepEqual(await page.evaluate(() => window.atEntry), ["rgb(0, 128, 0)", "500"]);
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
       await page.waitForFunction(() => getComputedStyle(document.querySelector("button")).color === "rgb(0, 0, 255)");
@@ -112,6 +133,7 @@ async function deferredStyles(browser, failure) {
     await deferredStyles(browser, false);
     await deferredStyles(browser, true);
     await deferredStyles(browser, "both");
+    for (const warm of ["click", "catalog", "offline"]) await deferredStyles(browser, false, warm);
     await check(browser, { query: "?thread=00000000-0000-4000-8000-000000000001", direct: true, holdParser: true });
   } finally {
     await browser.close();

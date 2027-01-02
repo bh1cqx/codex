@@ -1454,6 +1454,7 @@ function updateUrl(id, replace = false, side = null, turn = null) {
 let linkActivation = 0;
 let pendingLinkedTab, pendingSideRoute;
 function openThread(id, push = true, side = null, turn = null, direct = false) {
+  if (id) ccxBoot.finishCatalogStyles?.();
   reconnectFilter = null;
   if (push) reloadedSelection = null;
   if (turn) cancelReadingPosition();
@@ -19641,6 +19642,7 @@ $("dialog").addEventListener("close", (event) => {
 });
 
 function dialog(title, body, buttons, account = null, initialFocus = null) {
+  ccxBoot.finishCatalogStyles?.();
   cancelDialogRead?.();
   cancelDialogRead = null;
   hostDirectoryPicker?.close(false);
@@ -23396,6 +23398,11 @@ function render() {
   const calendarChanged = !fileWindow && !diffWindow && syncCalendar();
   checkSearchOwner(calendarChanged);
   const id = state.selectedId;
+  if (ccxBoot.finishCatalogStyles) {
+    if (id || state.connection === "disconnected" || state.catalogStatus === "error") ccxBoot.finishCatalogStyles();
+    else if (state.connection === "connected" && (state.threads.length || state.catalogStatus === "ready"))
+      ccxBoot.finishCatalogStyles(true);
+  }
   const preview = $("opening-message");
   const opening = state.openingMessage
     ? { text: state.openingMessage, reply: true }
@@ -23735,6 +23742,7 @@ if (sessionWindow && !fileWindow && !singleThreadId) {
     openThread(launchThread, false, launchSide, null, true);
   client.start();
 } else {
+  ccxBoot.finishCatalogStyles?.();
   $("connection-label").textContent = "Disconnected";
   if (sessionWindow)
     showWindowStatus(

@@ -1959,6 +1959,34 @@ const ccxBoot = (() => {
       link.after(full);
     });
   }
+  function waitForWarmCatalog(link, apply) {
+    const cached = performance.getEntriesByName(link.href, "resource").at(-1);
+    if (cached?.transferSize !== 0 || !(cached.decodedBodySize > 0) ||
+        !document.getElementById("workspace") || document.hidden || navigator.onLine === false ||
+        [...new URLSearchParams(location.search).keys()].some(key => key !== "open") ||
+        document.querySelector("dialog[open], #workspace.reading")) return false;
+    const watch = new AbortController();
+    const finish = () => {
+      if (watch.signal.aborted) return;
+      watch.abort();
+      delete ccxBoot.finishCatalogStyles;
+      try { apply(); } catch { void restoreFullStyles(link); }
+    };
+    let queued = false;
+    ccxBoot.finishCatalogStyles = afterRender => {
+      if (!afterRender) return finish();
+      if (!queued) {
+        queued = true;
+        setTimeout(finish, 0);
+      }
+    };
+    // Input and navigation can need conversation or dialog geometry before the next paint.
+    for (const event of ["pointerdown", "click", "keydown", "beforetoggle", "beforeprint", "popstate",
+                         "hashchange", "offline", "pagehide", "visibilitychange"])
+      window.addEventListener(event, finish, { capture: true, signal: watch.signal });
+    document.getElementById("browser-app")?.addEventListener("error", finish, { signal: watch.signal });
+    return true;
+  }
   async function completeCatalogStyles(link) {
     try {
       const slots = Array.from(link.sheet.cssRules).filter(rule =>
@@ -1969,7 +1997,8 @@ const ccxBoot = (() => {
       if (!Array.isArray(sections) || sections.length !== slots.length || sections.some(rules => typeof rules !== "string"))
         throw Error("Incomplete catalog styles.");
       // Keep later overrides in their original cascade order.
-      slots.forEach((slot, i) => slot.insertRule(`@media all { ${sections[i]} }`));
+      const apply = () => slots.forEach((slot, i) => slot.insertRule(`@media all { ${sections[i]} }`));
+      if (!waitForWarmCatalog(link, apply)) apply();
     } catch {
       await restoreFullStyles(link);
     }
