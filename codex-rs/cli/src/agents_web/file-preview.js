@@ -2095,12 +2095,18 @@ export function installFilePreview({
     const selection = picked ? picked.range : matchedSourceRange;
     if (!selection || selection.collapsed || !pre?.contains(selection.commonAncestorContainer))
       return showCopyError("The source changed. Select the lines again.");
-    const prefix = selection.cloneRange();
-    prefix.selectNodeContents(pre);
-    prefix.setEnd(selection.startContainer, selection.startOffset);
-    const line = prefix.toString().split("\n").length;
-    const text = picked?.text ?? selection.toString();
-    const endLine = line + text.replace(/\n$/, "").split("\n").length - 1;
+    let line, endLine;
+    if (picked) {
+      const prefix = selection.cloneRange();
+      prefix.selectNodeContents(pre);
+      prefix.setEnd(selection.startContainer, selection.startOffset);
+      line = prefix.toString().split("\n").length;
+      endLine = line + picked.text.replace(/\n$/, "").split("\n").length - 1;
+    } else {
+      const lines = searchBody.groupStarts ??= lineStartOffsets(searchBody.text);
+      line = lowerBound(lines, matches.starts[matchIndex] + 1);
+      endLine = lowerBound(lines, matches.ends[matchIndex]);
+    }
     const range = previewSourceRange(data, { line, endLine });
     if (!range) return showCopyError(picked ? "The selection includes an incomplete preview line."
       : "The matching line is incomplete in this preview.");

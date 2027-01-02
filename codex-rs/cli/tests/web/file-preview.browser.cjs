@@ -1169,7 +1169,17 @@ async function verify(browser, width, capture = async () => {}) {
     const query = detached.getByRole("textbox", { name: "Find in file", exact: true });
     await query.fill("th,");
     await query.press("Enter");
+    await detached.evaluate(() => {
+      window.copiedPrefixLengths = [];
+      const stringify = Range.prototype.toString;
+      Range.prototype.toString = function () {
+        const text = stringify.call(this);
+        if (this.startContainer.matches?.("pre.preview-source")) window.copiedPrefixLengths.push(text.length);
+        return text;
+      };
+    });
     const matchLink = await copySourceLink();
+    assert.deepEqual(await detached.evaluate(() => window.copiedPrefixLengths), []);
     assert.equal(matchLink.searchParams.get("sourceLines"), "3." + createHash("sha256").update("south,8").digest("hex"));
     const selectedLink = await copySelected(csv.indexOf("north"), csv.indexOf("south") - 1);
     assert.equal(selectedLink.searchParams.get("sourceLines"), "2." + createHash("sha256").update("north,12").digest("hex"));
