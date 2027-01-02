@@ -16759,6 +16759,8 @@ function updatePicker() {
     const uses = (option) => counts.get(primaryCommand(option.name)) ?? 0;
     // Stable sorts keep usage within the existing prefix and description match tiers.
     options.sort((a, b) => uses(b) - uses(a));
+    if (query === "model" && options.some(option => option.name === "model") &&
+        !document.hidden && !navigator.connection?.saveData) warmModelCatalog();
     function rankedCommands(persistent) {
       const goalDetail =
         state.thread.reasoningEffort === "persistent"
@@ -16979,6 +16981,11 @@ $("command-trigger").onclick = () => {
 };
 $("skill-trigger").onclick = () => beginMention("skill");
 $("file-trigger").onclick = () => beginMention("file");
+function warmModelCatalog() {
+  if (state?.connection === "connected" && !state.activeTurnId && !state.loadingThread && !sideSelected())
+    client.warmModelCatalog();
+}
+ccxBoot.watchControlIntent("#model-trigger", warmModelCatalog);
 $("model-trigger").onclick = (event) =>
   busy(event.currentTarget, () => runCommand("model", "", true));
 messageBox.addEventListener("click", updatePicker);
@@ -18204,7 +18211,10 @@ async function modelCommand(args, togglePersistent = false) {
     if (!currentSession())
       throw new Error("The session or its model settings changed.");
   }
-  let models = await client.listModels();
+  const catalog = client.listModels();
+  const tierModes = !togglePersistent && client.catalogMayHaveServiceTiers
+    ? client.serviceTierModes().catch(() => null) : null;
+  let models = await catalog;
   requireCurrentSession();
   const effortScope = JSON.stringify([
     state.catalogAccount,
@@ -18249,10 +18259,7 @@ async function modelCommand(args, togglePersistent = false) {
     if (!models.length)
       throw new Error("This provider has no models with Persistent reasoning.");
   }
-  const modes =
-    !togglePersistent && models.some((m) => m.serviceTiers?.length)
-      ? await client.serviceTierModes().catch(() => null)
-      : null;
+  const modes = models.some(model => model.serviceTiers?.length) ? await tierModes : null;
   requireCurrentSession();
   if (!models.length) throw new Error("The daemon did not return any models.");
   const current =

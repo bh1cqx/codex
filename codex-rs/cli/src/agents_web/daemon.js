@@ -13631,14 +13631,18 @@ export function createAgentClient({
       return entry.promise;
     }
     if (!modelCatalogs.has(provider)) {
-      const current = () => modelCatalogs.get(provider) === job;
-      const job = loadModels(provider, current).catch((error) => {
+      const entry = {};
+      const current = () => modelCatalogs.get(provider) === entry;
+      entry.promise = loadModels(provider, current).then(models => {
+        entry.hasTiers = models.some(model => model.serviceTiers?.length);
+        return models;
+      }).catch((error) => {
         if (current()) modelCatalogs.delete(provider);
         throw error;
       });
-      modelCatalogs.set(provider, job);
+      modelCatalogs.set(provider, entry);
     }
-    return modelCatalogs.get(provider);
+    return modelCatalogs.get(provider).promise;
   }
 
   async function loadModels(provider, current, model) {
@@ -14828,6 +14832,12 @@ export function createAgentClient({
       return false;
     },
     listModels,
+    warmModelCatalog() {
+      if (modelSummarySupported) listModels().catch(() => {});
+    },
+    get catalogMayHaveServiceTiers() {
+      return modelCatalogs.get(state.thread?.modelProvider || null)?.hasTiers !== false;
+    },
     async serviceTierModes() {
       const modes = await request("web/serviceTiers/read", {
         threadId: writableThread(),

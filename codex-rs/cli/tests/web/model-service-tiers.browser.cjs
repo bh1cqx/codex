@@ -41,7 +41,7 @@ async function check(browser, touch) {
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
-    let gates = { fast: false, ultrafast: true },
+    let gates = { fast: false, ultrafast: true }, releaseCatalog, tierReads = 0, catalogReads = 0,
       peer;
     const writes = [];
     const settings = {
@@ -65,7 +65,7 @@ async function check(browser, touch) {
       const reply = (result) =>
         socket.send(JSON.stringify({ id: seq, result }));
       if (method === "initialize")
-        reply({ userAgent: "workbench/0.177.3 (sample)" });
+        reply({ webModelSummary: true, userAgent: "workbench/0.177.3 (sample)" });
       else if (method === "thread/resume")
         reply({
           thread: {
@@ -79,9 +79,14 @@ async function check(browser, touch) {
           reasoningEffort: settings.effort,
           initialTurnsPage: { data: [], nextCursor: null },
         });
-      else if (method === "model/list")
-        reply({ data: catalog, nextCursor: null });
-      else if (method === "web/serviceTiers/read") {
+      else if (method === "model/list") {
+        catalogReads++;
+        // The first picker visit holds the catalog until the independent tier read starts.
+        releaseCatalog = () => reply({ data: catalog, nextCursor: null });
+      } else if (method === "web/serviceTiers/read") {
+        tierReads++;
+        releaseCatalog?.();
+        releaseCatalog = null;
         assert.deepEqual(params, { threadId: id });
         if (gates) reply(gates);
         else
@@ -112,6 +117,7 @@ async function check(browser, touch) {
     const open = async () => {
       if (touch) {
         await composer.fill("/model");
+        await expect.poll(() => catalogReads).toBe(1);
         await composer.press("Enter");
       } else
         await page
@@ -123,7 +129,19 @@ async function check(browser, touch) {
       await dialog.getByRole("button", { name: "Use model" }).click();
       await dialog.waitFor({ state: "hidden" });
     };
+    assert.equal(tierReads, 0);
+    assert.equal(catalogReads, 0);
+    if (!touch) {
+      const trigger = page.getByRole("button", { name: "Choose model and reasoning effort" });
+      await trigger.focus();
+      await trigger.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(trigger).toBeFocused();
+      await expect.poll(() => catalogReads).toBe(1);
+      assert.equal(tierReads, 0);
+    }
     await open();
+    assert.equal(tierReads, 1);
     await expect(effort).toHaveAccessibleDescription("Give a quick response.");
     await dialog.getByText("Give a quick response.", { exact: true }).waitFor();
     assert.deepEqual(await tiers.locator("option").allTextContents(), [

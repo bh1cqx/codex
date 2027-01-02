@@ -18119,10 +18119,16 @@ test("selected model reads share compact pages and leave the complete picker cat
   assert.deepEqual(await current, [selected]);
   assert.equal(client.state.thread.reasoningEffort, "medium");
   assert.equal(lists.length, 0);
+  assert.equal(client.catalogMayHaveServiceTiers, true);
   const picker = client.listModels();
   peer.respond(lists[0], page([selected, { id: "other", description: "Offered in the picker" }]));
   assert.equal((await picker).length, 2);
+  assert.equal(client.catalogMayHaveServiceTiers, false);
   assert.equal(client.listModels("alias"), picker);
+  peer.notify("model/list/changed", { modelProvider: "other" });
+  assert.equal(client.catalogMayHaveServiceTiers, false);
+  peer.notify("model/list/changed", { modelProvider: "river" });
+  assert.equal(client.catalogMayHaveServiceTiers, true);
 });
 
 test("changing models rejects an earlier summary and older web servers share full catalog reads", async (t) => {
