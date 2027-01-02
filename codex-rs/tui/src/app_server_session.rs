@@ -297,7 +297,13 @@ pub(crate) fn is_detached_cloud_thread_read(error: &TypedRequestError) -> bool {
 pub(crate) use codex_app_server_client::is_method_not_found;
 
 pub(crate) fn rejects_field(error: &color_eyre::Report, field: &str) -> bool {
-    let Some(TypedRequestError::Server { source, .. }) = error.downcast_ref() else {
+    error
+        .downcast_ref()
+        .is_some_and(|error| rejects_typed_field(error, field))
+}
+
+pub(crate) fn rejects_typed_field(error: &TypedRequestError, field: &str) -> bool {
+    let TypedRequestError::Server { source, .. } = error else {
         return false;
     };
     let reason = source

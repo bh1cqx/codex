@@ -20,6 +20,11 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
+const FILE_REFERENCE: &str = concat!(
+    "Attached file \"/files/attachments/prompt-",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "/report.docx\""
+);
 
 #[derive(Clone, Copy, PartialEq)]
 enum ReadMode {
@@ -85,7 +90,10 @@ where
     ) {
         codex_build_info::initialize!();
         codex_build_info::BuildInfo::get().git_commit()
-    } else if matches!(response, QueueResponse::Read { .. }) {
+    } else if matches!(
+        response,
+        QueueResponse::Read { .. } | QueueResponse::List { .. }
+    ) {
         Some("other-daemon-build".to_owned())
     } else {
         None
@@ -152,6 +160,7 @@ where
             ..
         } => "thread/queue/readText",
         QueueResponse::Read { .. } => "thread/queue/read",
+        QueueResponse::List { json: false, .. } => "thread/queue/listText",
         QueueResponse::List { .. } => "thread/queue/list",
         _ => "thread/queue/add",
     };
@@ -171,7 +180,13 @@ where
             };
             json!({"id":request["id"],"result":{"queuedSubmission":row}})
         }
-        QueueResponse::List { .. } => json!({
+        QueueResponse::List { json: false, .. } => {
+            assert_eq!(request["params"]["attachmentNames"], true);
+            json!({"id":request["id"],"result":{"nextCursor":"next","data":[
+                {"id":"first","parts":["Check\nnotes.","[Image]"]}
+            ]}})
+        }
+        QueueResponse::List { json: true, .. } => json!({
             "id": request["id"], "result": {"nextCursor": "next", "data": [
                 {"id":"first", "clientUserMessageId":"one", "responsesapiClientMetadata":{"key":"value"}, "input":[
                     {"type":"text","text":"Check\nnotes."},
@@ -214,11 +229,16 @@ where
         .await?;
     if let QueueResponse::List { changed, json } = response {
         let mut first_page = result["result"].clone();
-        let second_page = json!({"nextCursor": null, "data": [
+        let mut second_page = json!({"nextCursor": null, "data": [
             {"id":"second", "clientUserMessageId":"two", "input":[
                 {"type":"text","text":"\u{1b}[31mFollow up.\u{1b}[0m"}
             ]}
         ]});
+        if !json {
+            second_page = json!({"nextCursor":null,"data":[
+                {"id":"second","parts":["Follow up.",FILE_REFERENCE,FILE_REFERENCE]}
+            ]});
+        }
         if changed {
             let field = if json { "clientUserMessageId" } else { "id" };
             first_page["data"][0][field] = "replacement".into();
@@ -230,7 +250,7 @@ where
         ] {
             let next = websocket.next().await.context("missing queue page")??;
             let next: Value = serde_json::from_str(next.to_text()?)?;
-            assert_eq!(next["method"], "thread/queue/list");
+            assert_eq!(next["method"], method);
             assert_eq!(next["params"]["threadId"], THREAD_ID);
             assert_eq!(next["params"]["limit"], codex_state::MAX_QUEUE_ITEMS);
             assert_eq!(next["params"]["cursor"], cursor);
@@ -238,6 +258,21 @@ where
             websocket
                 .send(Message::Text(reply.to_string().into()))
                 .await?;
+            if !json && !cursor.is_null() {
+                let full = websocket
+                    .next()
+                    .await
+                    .context("missing typed queue page")??;
+                let full: Value = serde_json::from_str(full.to_text()?)?;
+                assert_eq!(full["method"], "thread/queue/list");
+                assert_eq!(full["params"]["threadId"], THREAD_ID);
+                assert_eq!(full["params"]["cursor"], cursor);
+                websocket.send(Message::text(json!({"id":full["id"],"result":{"nextCursor":null,"data":[
+                    {"id":"second","clientUserMessageId":"two","input":[{"type":"text","text":"Follow up."},
+                        {"type":"text","text":FILE_REFERENCE},
+                        {"type":"text","text":FILE_REFERENCE,"text_elements":[{"byteRange":{"start":0,"end":8}}]}]}
+                ]}}).to_string())).await?;
+            }
             if changed && cursor.is_null() {
                 break;
             }
@@ -322,7 +357,7 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
     );
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "first\tCheck notes. [Image]\nsecond\tFollow up.\n"
+        format!("first\tCheck notes. [Image]\nsecond\tFollow up. report.docx {FILE_REFERENCE}\n")
     );
     Ok(())
 }

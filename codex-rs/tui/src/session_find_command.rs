@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
+use crate::app_server_session::rejects_typed_field as rejects_field;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_list_command::compact_method_unavailable;
@@ -1044,18 +1045,6 @@ fn validate_page(
         );
     }
     Ok(())
-}
-
-fn rejects_field(error: &TypedRequestError, field: &str) -> bool {
-    let TypedRequestError::Server { source, .. } = error else {
-        return false;
-    };
-    let reason = source
-        .message
-        .split(", expected")
-        .next()
-        .unwrap_or_default();
-    matches!(source.code, -32600 | -32602) && reason.contains(&format!("unknown field `{field}`"))
 }
 
 /// Return the original UTF-8 byte range for the reported UTF-16 match offsets.

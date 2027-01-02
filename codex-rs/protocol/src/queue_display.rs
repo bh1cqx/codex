@@ -6,9 +6,14 @@ use codex_utils_path_uri::LegacyAppPathString;
 
 /// Display a generated prompt-file reference by its basename in compact lists.
 pub fn file_label(text: String) -> String {
-    match take_file_label(&text) {
-        Some((name, "")) => name,
-        _ => text,
+    uploaded_filename(&text).unwrap_or(text)
+}
+
+/// Return the filename when a whole text part is a generated upload reference.
+pub fn uploaded_filename(text: &str) -> Option<String> {
+    match take_file_label(text) {
+        Some((name, "")) => Some(name),
+        _ => None,
     }
 }
 

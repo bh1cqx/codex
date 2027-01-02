@@ -2,6 +2,7 @@
 
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
+use crate::app_server_session::rejects_typed_field;
 use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::SessionCollection;
@@ -226,26 +227,50 @@ pub async fn list_session_queue_text<'a, T: PartialEq>(
     mut project: impl FnMut(QueuedSubmissionText) -> T,
 ) -> Result<Vec<T>> {
     let (mut server, thread_id) = connect_queue_target(target.into(), options).await?;
-    let compact = same_history_build(&server);
+    let same_build = same_history_build(&server);
+    let mut compact = true;
     list_queue_pages(&mut server, thread_id, async |server, params| {
-        let page = if compact {
-            queue_text_page(server, params, true).await?
-        } else {
-            let mut page = queue_full_page(server, params).await?;
-            for input in page.data.iter_mut().flat_map(|row| &mut row.input) {
-                if let UserInput::Text {
-                    text,
-                    text_elements,
-                } = input
-                    && text_elements.is_empty()
-                {
-                    *text = codex_protocol::queue_display::file_label(std::mem::take(text));
+        if compact {
+            match queue_text_page(server, params.clone(), true).await {
+                Ok(page) => {
+                    // An older daemon can ignore attachmentNames. Raw references need their annotations.
+                    let labels_known = same_build
+                        || page.data.iter().flat_map(|row| &row.parts).all(|part| {
+                            codex_protocol::queue_display::uploaded_filename(part).is_none()
+                        });
+                    if labels_known {
+                        return Ok((
+                            page.data.into_iter().map(&mut project).collect(),
+                            page.next_cursor,
+                        ));
+                    }
                 }
+                Err(error)
+                    if is_method_not_found(&error)
+                        || rejects_typed_field(&error, "attachmentNames") =>
+                {
+                    compact = false;
+                }
+                Err(error) => return Err(error),
             }
-            page.into()
-        };
+        }
+        let mut page = queue_full_page(server, params).await?;
+        for input in page.data.iter_mut().flat_map(|row| &mut row.input) {
+            if let UserInput::Text {
+                text,
+                text_elements,
+            } = input
+                && text_elements.is_empty()
+            {
+                *text = codex_protocol::queue_display::file_label(std::mem::take(text));
+            }
+        }
         Ok((
-            page.data.into_iter().map(&mut project).collect(),
+            page.data
+                .into_iter()
+                .map(QueuedSubmissionText::from)
+                .map(&mut project)
+                .collect(),
             page.next_cursor,
         ))
     })
