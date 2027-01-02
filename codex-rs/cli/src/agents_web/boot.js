@@ -397,6 +397,7 @@ const ccxBoot = (() => {
       webCatalogItemPage: true,
       webItemTypes: true,
       webUserSearchEdits: true,
+      webRingingTerminalViews: true,
       webArchiveOccurrences: true,
       webCatalogOccurrenceSearch: true,
       webArchivePreview: true,

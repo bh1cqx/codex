@@ -1788,6 +1788,7 @@ fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
     assert_eq!(catalog["id"], "web-boot-init");
     assert_eq!(catalog["method"], "initialize");
     assert_eq!(catalog["params"]["webCatalogPages"], true);
+    assert_eq!(catalog["params"]["webRingingTerminalViews"], true);
     assert!(catalog["params"].get("webBoundedCatalogPages").is_none());
     assert!(catalog["params"].get("webBinaryPromptFiles").is_none());
     let files = parse(&format!(

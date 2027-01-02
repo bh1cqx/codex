@@ -3084,9 +3084,14 @@ test("workspace routing readiness preserves the active catalog owner", async (t)
   assert.equal(client.state.catalogAccount, owner + 1);
 });
 
-async function catalogViewsFixture(t) {
+async function catalogViewsFixture(t, advertiseRinging = false) {
   const calls = [];
-  const app = await fixture(t, (_peer, q) => {
+  const app = await fixture(t, (peer, q) => {
+    if (q.method === "initialize" && advertiseRinging) {
+      assert.equal(q.params.webRingingTerminalViews, true);
+      peer.respond(q, { webRingingTerminalViews: true });
+      return true;
+    }
     if (!q.method?.startsWith("web/catalogViews/")) return false;
     calls.push(q);
     return true;
@@ -3097,6 +3102,36 @@ async function catalogViewsFixture(t) {
 const savedViewFixture = {
   name: "Work", filter: "all", color: "", directory: "", draftsWithAttachments: false,
 };
+
+test("a negotiated saved-view list includes ringing views in one read", async (t) => {
+  const { client, peer, calls } = await catalogViewsFixture(t, true);
+  const view = { ...savedViewFixture, filter: "ringing" };
+  for (const owner of ["a".repeat(64), "b".repeat(64)]) {
+    const before = calls.length;
+    const listed = client.listCatalogViews();
+    await until(() => calls.length === before + 1);
+    assert.deepEqual(calls[before].params, { includeNoColor: true, includeTerminals: true, includeRinging: true });
+    peer.respond(calls[before], {
+      owner, views: [view], supportsNoColor: true, supportsTerminalViews: true, supportsRingingTerminalViews: true,
+    });
+    assert.deepEqual((await listed).views, [view]);
+    assert.equal(calls.length, before + 1);
+    peer.notify("account/updated", {});
+  }
+});
+
+test("a rejected negotiated list falls back to saved-view filter discovery", async (t) => {
+  const { client, peer, calls } = await catalogViewsFixture(t, true);
+  const listed = client.listCatalogViews();
+  await until(() => calls.length === 1);
+  assert.equal(calls[0].params.includeRinging, true);
+  peer.receive({ id: calls[0].id, error: { code: -32602, message: "Unsupported saved view filters" } });
+  await until(() => calls.length === 2);
+  assert.deepEqual(calls[1].params, { includeNoColor: true });
+  peer.respond(calls[1], { owner: "a".repeat(64), views: [savedViewFixture], supportsNoColor: true });
+  assert.deepEqual((await listed).views, [savedViewFixture]);
+  assert.equal(calls.length, 2);
+});
 
 for (const supported of [true, false]) {
   test("saved Ringing views preserve the predicate with host support " + supported, async (t) => {

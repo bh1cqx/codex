@@ -1111,6 +1111,7 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webItemTypes": true,
         "webQueuePreview": true,
         "webUserSearchEdits": true,
+        "webRingingTerminalViews": true,
         "webArchiveOccurrences": true,
         "webCatalogOccurrenceSearch": true,
         "webArchivePreview": true,
@@ -3957,6 +3958,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|params| params["webUserSearchEdits"] == true);
+            tab.requested_ringing_terminal_views = req
+                .params
+                .as_ref()
+                .is_some_and(|params| params["webRingingTerminalViews"] == true);
             tab.requested_model_launch = req
                 .params
                 .as_ref()
@@ -4695,6 +4700,7 @@ struct BrowserTab {
     requested_queue_preview: bool,
     queue_previews: HashMap<RequestId, ThreadScope>,
     requested_user_search_edits: bool,
+    requested_ringing_terminal_views: bool,
     requested_archive_occurrences: bool,
     requested_catalog_occurrence_search: bool,
     requested_turn_location: bool,
@@ -6042,6 +6048,9 @@ fn browser_daemon_envelope<'a>(
         if tab.requested_user_search_edits {
             result.insert("webUserSearchEdits".to_owned(), true.into());
             result.insert("webReverseOccurrenceSearch".to_owned(), true.into());
+        }
+        if tab.requested_ringing_terminal_views {
+            result.insert("webRingingTerminalViews".to_owned(), true.into());
         }
         result.insert(
             "webServerVersion".to_owned(),

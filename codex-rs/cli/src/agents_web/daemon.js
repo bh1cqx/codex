@@ -1911,6 +1911,7 @@ export function createAgentClient({
   let catalogAccount = 0;
   let catalogViewRequest;
   let savedViewCapability;
+  let ringingViewListsSupported = false;
   let confirmedCatalogIds;
   let catalogColor = "";
   let catalogCandidateIds = null;
@@ -3448,7 +3449,8 @@ export function createAgentClient({
         throw new Error("This host cannot save Ringing views.");
       if (terminalView && known && !known.terminals)
         throw new Error("This host cannot save Terminals views.");
-      const includeRinging = known?.ringing || ringingView;
+      const firstRingingList = action === "list" && !known && ringingViewListsSupported;
+      const includeRinging = known?.ringing || ringingView || firstRingingList;
       const includeTerminals = known?.terminals || terminalView || includeRinging;
       if (known?.enabled || includeTerminals || (action === "list" && !known)) {
         try {
@@ -3478,6 +3480,10 @@ export function createAgentClient({
             throw new Error("This host cannot save Ringing views.");
           if (action !== "list" || ![-32601, -32602].includes(error.code) || !current())
             throw error;
+          if (firstRingingList) {
+            ringingViewListsSupported = false;
+            return send();
+          }
           savedViewCapability = { peer, account, enabled: false };
         }
       }
@@ -13288,6 +13294,7 @@ export function createAgentClient({
     catalogMessageExcerptsSupported = false;
     itemTypesSupported = false;
     userSearchEditsSupported = false;
+    ringingViewListsSupported = false;
     reverseOccurrenceSearchSupported = false;
     archiveOccurrencesSupported = false;
     catalogOccurrencesSupported = false;
@@ -13465,6 +13472,7 @@ export function createAgentClient({
         catalogItemPageSupported = initialized?.webCatalogItemPage === true;
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
+        ringingViewListsSupported = initialized?.webRingingTerminalViews === true;
         reverseOccurrenceSearchSupported = initialized?.webReverseOccurrenceSearch === true;
         archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
         catalogOccurrencesSupported = initialized?.webCatalogOccurrenceSearch === true;
