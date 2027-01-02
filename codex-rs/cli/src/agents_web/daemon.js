@@ -13436,6 +13436,8 @@ export function createAgentClient({
     const sideLink = adopted?.sideLink && !buffered.some(frame => frame.method && (handshake.catalogNotice(frame) ||
       frame.method === "web/sideConversation/changed" || frame.method === "web/daemon/drainState")) && adopted.sideLink;
     openingSidePages = adoptCatalog(adopted?.recentSides)?.pages ?? [];
+    // The optional excerpt accompanies the same verified parent and child.
+    if (sideLink && sideLink.params.preview === true) delete sideLink.params.preview;
     bootCatalog = adoptCatalog(sideLink ? [sideLink] : adopted?.catalog, adopted?.boundedCatalog);
     bootOpening = null;
     const expectOpening = (threadId, promise) => {

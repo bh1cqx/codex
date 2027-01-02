@@ -25,7 +25,7 @@ async function verify(browser, openChild, stage, wrongParent = false) {
       const { id, method, params } = request;
       peer = request.peer;
       const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true, webSideOpeningReply: Boolean(openChild && openChild !== older) });
+      if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true, webSideOpeningReply: Boolean((openChild && openChild !== older) || stage === "early") });
       else if (method === "thread/list" && !params.archived && !params.includedThreadIds && !params.ancestorThreadId)
         send({ data: params.sectionId ? [] : (stage ? [root,second] : [root]), nextCursor: null });
       else if (method === "web/sideConversation/recent") {
@@ -136,9 +136,13 @@ async function verify(browser, openChild, stage, wrongParent = false) {
       await expect.poll(()=>new URL(page.url()).searchParams.get("side")).toBe(working);
       await expect(preview).toBeHidden();
       assert.equal(new URL(page.url()).searchParams.get("thread"), parent);
-      await expect.poll(()=>opens).toEqual([{threadId:parent,sideThreadId:working,forOpen:true}]);
+      const expected = [{threadId:parent,sideThreadId:working,forOpen:true,...(stage === "early" && {preview:true})}];
+      await expect.poll(()=>opens).toEqual(expected);
+      if (stage === "early") await expect(page.locator("#opening-message")).toContainText("Saved child reply");
       releaseApp();
       await expect(page.locator("#messages")).toContainText("Side chat transcript");
+      assert.deepEqual(opens, expected);
+      assert.deepEqual(resumes.filter(id => id === working), [working]);
       return;
     }
     const ready = page.locator('#filters [data-filter="idle"]');
