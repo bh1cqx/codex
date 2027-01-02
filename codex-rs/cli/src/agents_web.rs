@@ -1139,6 +1139,7 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webCatalogItemPage": true,
         "webItemTypes": true,
         "webQueuePreview": true,
+        "webModelSummary": true,
         "webUserSearchEdits": true,
         "webRingingTerminalViews": true,
         "webArchiveOccurrences": true,
@@ -3947,6 +3948,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|p| p["webBinaryPromptFiles"] == true);
+            tab.requested_model_summary = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webModelSummary"] == true);
             tab.requested_queue_preview = req
                 .params
                 .as_ref()
@@ -4731,6 +4736,7 @@ struct BrowserTab {
     requested_item_types: bool,
     requested_binary_prompt_files: bool,
     requested_queue_preview: bool,
+    requested_model_summary: bool,
     queue_previews: HashMap<RequestId, ThreadScope>,
     requested_user_search_edits: bool,
     requested_ringing_terminal_views: bool,
@@ -6075,7 +6081,11 @@ fn browser_daemon_envelope<'a>(
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
-        result.insert("webModelSummary".into(), true.into());
+        if tab.requested_model_summary {
+            result.insert("webModelSummary".into(), true.into());
+        } else {
+            result.remove("webModelSummary");
+        }
         if tab.requested_queue_preview {
             result.insert("webQueuePreview".into(), true.into());
             result.insert("webQueueRevisionEdits".into(), true.into());

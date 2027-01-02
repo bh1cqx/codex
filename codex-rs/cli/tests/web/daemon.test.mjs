@@ -18090,7 +18090,10 @@ test("model catalogs coalesce pages by provider and ignore obsolete effort looku
 test("selected model reads share compact pages and leave the complete picker catalog available", async (t) => {
   const summaries = [], lists = [];
   const { client, peer } = await fixture(t, (p, q) => {
-    if (q.method === "initialize") p.respond(q, { userAgent: "codex_web/0.181.0 (sample)", webModelSummary: true });
+    if (q.method === "initialize") {
+      assert.equal(q.params.webModelSummary, true);
+      p.respond(q, { userAgent: "codex_web/0.181.0 (sample)", webModelSummary: true });
+    }
     else if (q.method === "thread/resume") p.respond(q, {
       thread: row("one", 1, { modelProvider: "river" }), model: "alias", initialTurnsPage: page(),
     });

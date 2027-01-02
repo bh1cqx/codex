@@ -1804,6 +1804,7 @@ fn startup_subprotocol_negotiates_one_route() -> anyhow::Result<()> {
     assert_eq!(catalog["method"], "initialize");
     assert_eq!(catalog["params"]["webCatalogPages"], true);
     assert_eq!(catalog["params"]["webRingingTerminalViews"], true);
+    assert_eq!(catalog["params"]["webModelSummary"], true);
     assert!(catalog["params"].get("webBoundedCatalogPages").is_none());
     assert!(catalog["params"].get("webBinaryPromptFiles").is_none());
     let files = parse(&format!(
@@ -3808,6 +3809,29 @@ fn human_command_requires_one_listed_one_time_decision() {
             Ok(Some(_))
         ));
     }
+}
+
+#[test]
+fn model_summary_support_is_advertised_only_to_requesting_tabs() -> anyhow::Result<()> {
+    for (params, expected) in [
+        (json!({}), None),
+        (json!({"webModelSummary":false}), None),
+        (json!({"webModelSummary":true}), Some(true)),
+    ] {
+        let mut tab = BrowserTab::default();
+        let req = json!({"id":1,"method":"initialize","params":params});
+        assert!(matches!(
+            client_message(&req.to_string(), &mut tab, "/"),
+            Ok(Some(BrowserRequest::Forward(_)))
+        ));
+        let reply = json!({"id":1,"result":{"userAgent":"codex/0.178.0","webModelSummary":true}});
+        let message = browser_daemon_message(&reply.to_string(), &mut tab, true)
+            .context("initialize reply")?
+            .into_owned();
+        let selected: Value = serde_json::from_str(&message)?;
+        assert_eq!(selected["result"]["webModelSummary"].as_bool(), expected);
+    }
+    Ok(())
 }
 
 #[test]

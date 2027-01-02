@@ -405,6 +405,7 @@ const ccxBoot = (() => {
       webSideLinkOpen: true,
       webSideResume: true,
       webQueuePreview: true,
+      webModelSummary: true,
       webBinaryPromptFiles: true,
       webSavedOpening: true,
       webDaemonDrain: true,
