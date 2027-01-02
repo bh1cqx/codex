@@ -1800,8 +1800,11 @@ const ccxBoot = (() => {
     boundedCatalog = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
-        try { if (updateOpeningNotice(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
-        catch { clearPreview(); }
+        try {
+          // The application receives the same event while the preview is visible.
+          const message = event.catalogMessage ??= JSON.parse(event.data);
+          if (updateOpeningNotice(message)) clearPreview();
+        } catch { clearPreview(); }
       }, { signal: previewEvents.signal });
     } else if (!catalogPeer) clearPreview();
     pending?.removeEventListener("open", initialize);

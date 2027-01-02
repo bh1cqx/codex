@@ -9,7 +9,7 @@ const preview = "Saved <b>preview</b>";
 
 async function verify(browser, mode) {
   const page = await browser.newPage();
-  let release, opening, savedPeer, freshPeer, finishResume;
+  let release, opening, savedPeer, freshPeer, finishResume, adopted;
   const held = new Promise(resolve => { release = resolve; });
   const resumes = [];
   const combined = (mode.startsWith("combined") || mode === "pushed");
@@ -20,6 +20,14 @@ async function verify(browser, mode) {
   });
   const denied = ["logout", "archive", "new token", "pagehide", "disconnect", "overflow"].includes(mode);
   try {
+    if (mode === "handoff snapshot") await page.addInitScript(() => {
+      const parse = JSON.parse;
+      window.snapshotParses = 0;
+      JSON.parse = function (text, ...args) {
+        if (typeof text === "string" && text.startsWith('{"id":"web-boot-resume","result":')) window.snapshotParses++;
+        return parse.call(this, text, ...args);
+      };
+    });
     if (mode.startsWith("handoff")) await page.addInitScript(() => {
       const frame = requestAnimationFrame;
       window.requestAnimationFrame = callback => frame.call(window, time => {
@@ -79,12 +87,19 @@ async function verify(browser, mode) {
       } else if (method === "thread/resume") {
         resumes.push(params);
         const finish = () => {
-          reply(result(params.threadId));
+          const snapshot = result(params.threadId);
+          if (mode === "handoff snapshot") snapshot.initialTurnsPage.data[0].items.unshift({
+            id:"log", type:"commandExecution", command:"build", status:"completed", aggregatedOutput:"Build output\n".repeat(100_000),
+          });
+          reply(snapshot);
           peer.send(JSON.stringify({method:"item/agentMessage/delta",params:{threadId:params.threadId,turnId:"t",itemId:"a",delta:" and more"}}));
         };
         if (mode.startsWith("handoff") && mode !== "handoff") finishResume = finish;
         else finish();
-      } else return false;
+      } else {
+        if (method === "web/preferences/get") adopted = true;
+        return false;
+      }
       return true;
     })(page);
     await page.route("**/app.js", async route => {
@@ -171,6 +186,18 @@ async function verify(browser, mode) {
       await page.waitForFunction(() => typeof window.resumeRendering === "function");
       await expect(excerpt).toBeVisible();
       await expect(excerpt).toHaveText(preview);
+      if (mode === "handoff snapshot") {
+        await expect.poll(() => adopted).toBe(true);
+        finishResume();
+        await page.waitForFunction(() => window.snapshotParses > 0);
+        assert.equal(await page.evaluate(() => window.snapshotParses), 1, "The adopted socket parses the resume once");
+        await page.evaluate(() => window.resumeRendering());
+        await expect(page.locator("#messages")).toContainText("First reply and more");
+        await expect(excerpt).toBeHidden();
+        assert.equal(resumes.length, 1);
+        assert.equal(freshPeer, undefined);
+        return;
+      }
       if (mode === "handoff hidden") await page.evaluate(() => {
         Object.defineProperty(document, "hidden", {configurable:true, value:true});
         document.dispatchEvent(new Event("visibilitychange"));
@@ -381,7 +408,7 @@ async function linkedOpening(browser, mode, historyMode = "paginated") {
       await linkedOpening(browser, mode);
     for (const mode of ["early", "updated", "repeated", "wrong cursor"])
       try { await linkedOpening(browser, mode, "legacy"); } catch (error) { throw new Error("legacy " + mode, {cause:error}); }
-    for (const mode of ["valid", "session window", "combined", "pushed", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer",
+    for (const mode of ["valid", "session window", "combined", "pushed", "combined turn", "combined session window", "combined denied", "legacy", "old gateway", "wrong member", "empty", "turn", "hidden", "handoff", "handoff logout", "handoff hidden", "handoff route", "handoff writer", "handoff snapshot",
       "no navigation", "logout", "archive", "new token", "route", "back", "pagehide", "disconnect", "overflow", "module failure"]) {
       try { await verify(browser, mode); } catch (error) { throw new Error(mode, {cause:error}); }
     }
