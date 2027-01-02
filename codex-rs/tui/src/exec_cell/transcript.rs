@@ -5,10 +5,12 @@ use super::model::ExecCell;
 use crate::exec_command::strip_bash_lc_and_escape;
 use crate::history_cell::HistoryRenderMode;
 use crate::render::highlight::highlight_bash_to_lines;
+use crate::render::line_utils::line_to_static;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::adaptive_wrap_hyperlink_lines;
 use crate::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::wrapping::RtOptions;
+use crate::wrapping::adaptive_wrap_line;
 use codex_ansi_escape::ansi_escape_line;
 use codex_utils_elapsed::format_duration;
 use ratatui::prelude::*;
@@ -38,14 +40,29 @@ impl ExecCell {
                 if !call.is_unified_exec_interaction() {
                     let wrap_width = width.max(/*other*/ 1) as usize;
                     let wrap_opts = RtOptions::new(wrap_width);
-                    for unwrapped in output
-                        .transcript_lines()
-                        .map(|line| ansi_escape_line(line.as_ref()))
-                    {
-                        lines.extend(adaptive_wrap_hyperlink_lines(
-                            &[unwrapped.into()],
-                            wrap_opts.clone(),
-                        ));
+                    for raw in output.transcript_lines() {
+                        // Printable ASCII fits a raw row without escape parsing or source mapping.
+                        if mode == HistoryRenderMode::Raw
+                            && raw.len() <= wrap_width
+                            && raw.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+                            && !raw.ends_with(' ')
+                        {
+                            lines.push(raw.into_owned().into());
+                            continue;
+                        }
+                        let unwrapped = ansi_escape_line(&raw);
+                        if mode == HistoryRenderMode::Raw {
+                            lines.extend(
+                                adaptive_wrap_line(&unwrapped, wrap_opts.clone())
+                                    .iter()
+                                    .map(|line| line_to_static(line).into()),
+                            );
+                        } else {
+                            lines.extend(adaptive_wrap_hyperlink_lines(
+                                &[unwrapped.into()],
+                                wrap_opts.clone(),
+                            ));
+                        }
                     }
                 }
                 if call.is_declined() {

@@ -88,3 +88,27 @@ fn raw_grouped_history_retains_terminal_input_and_omits_reasoning() {
         expected_rich
     );
 }
+
+#[test]
+fn raw_command_output_matches_visible_wrapped_rows() {
+    let output = [
+        "    plain output with leading spaces",
+        "a  b   c",
+        "trailing  ",
+        "  ",
+        "",
+        "reading https://example.org/logs now",
+        "https://example.org/logs",
+        "café 東京 🌊",
+        "before\tafter",
+        "\x1b[32mcolor\x1b[0m",
+        "progress 73%\rDone!",
+        &"a".repeat(usize::from(u16::MAX) + 1),
+    ]
+    .join("\n");
+    let cell = completed_read("log.txt", &output);
+    let visible = crate::history_cell::plain_lines(crate::terminal_hyperlinks::visible_lines(
+        cell.transcript_hyperlink_lines(u16::MAX),
+    ));
+    assert_eq!(cell.raw_lines(), visible);
+}
