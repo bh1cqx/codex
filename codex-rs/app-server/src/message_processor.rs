@@ -1914,6 +1914,11 @@ impl MessageProcessor {
                     .thread_list(params, ThreadListDelivery::TitleMatches)
                     .await
             }
+            ClientRequest::ThreadListTitleMatchIds { params, .. } => {
+                self.thread_processor
+                    .thread_list(params, ThreadListDelivery::TitleMatchIds)
+                    .await
+            }
             ClientRequest::ThreadListTable { params, .. } => {
                 self.thread_processor
                     .thread_list(params, ThreadListDelivery::Table)

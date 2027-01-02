@@ -124,6 +124,7 @@ pub(crate) enum ThreadListDelivery {
     Metadata,
     ByLabel,
     TitleMatches,
+    TitleMatchIds,
     LabelMetadata,
     SavedIds,
     SavedCount,
@@ -3860,12 +3861,15 @@ impl ThreadRequestProcessor {
                 "includeAttachedThreads requires a non-empty searchTerm or includedThreadIds",
             ));
         }
-        let title_matcher = if matches!(delivery, ThreadListDelivery::TitleMatches) {
+        let title_matcher = if matches!(
+            delivery,
+            ThreadListDelivery::TitleMatches | ThreadListDelivery::TitleMatchIds
+        ) {
             let term = search_term
                 .take()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    invalid_params("thread/list/titleMatches requires a nonempty searchTerm")
+                    invalid_params("case-insensitive title search requires a nonempty searchTerm")
                 })?;
             Some(codex_thread_store::LiteralMatcher::new(&term))
         } else {
@@ -4155,6 +4159,16 @@ impl ThreadRequestProcessor {
                     break;
                 }
                 (stored_threads, next_cursor) = read_page(next_cursor.take()).await?;
+            }
+            if matches!(delivery, ThreadListDelivery::TitleMatchIds) {
+                return Ok(Some(ClientResponsePayload::ThreadListTitleMatchIds(
+                    saved_ids_page(
+                        stored_threads.into_iter().filter_map(saved_root_id),
+                        next_cursor,
+                        model_provider_filter_applied,
+                        false,
+                    ),
+                )));
             }
         }
         let creation_times_ms = (store_sort_key == StoreThreadSortKey::CreatedAt

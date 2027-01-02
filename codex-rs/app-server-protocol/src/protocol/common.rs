@@ -939,6 +939,14 @@ client_request_definitions! {
         manual_payload_conversion: manual,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/titleMatchIds")]
+    /// List saved root session IDs whose titles match the case-folded search term.
+    ThreadListTitleMatchIds => "thread/list/titleMatchIds" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedIdsResponse,
+    },
     #[experimental("thread/list/byLabel")]
     /// Match the exact displayed label in `searchTerm` after resolving catalog names.
     ThreadListByLabel => "thread/list/byLabel" {

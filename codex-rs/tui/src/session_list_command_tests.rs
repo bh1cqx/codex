@@ -159,6 +159,80 @@ async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
 }
 
 #[tokio::test]
+async fn insensitive_title_count_reads_ids_and_accepts_an_older_peer() -> color_eyre::Result<()> {
+    for legacy in [false, true] {
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let CloudOperation::Request(rpc) = request.operation else {
+                panic!("expected ID lookup")
+            };
+            let ClientRequest::ThreadListTitleMatchIds { params, .. } = *rpc else {
+                panic!("expected title IDs")
+            };
+            assert_eq!(params.search_term.as_deref(), Some("RÉSUMÉ"));
+            assert_eq!(params.limit, Some(2));
+            if legacy {
+                request
+                    .response
+                    .send(Ok(Err(JSONRPCErrorError {
+                        code: -32601,
+                        message: "Method not found".into(),
+                        data: None,
+                    })))
+                    .unwrap();
+                let request = requests.recv().await.unwrap();
+                assert!(
+                    matches!(request.operation,CloudOperation::Request(rpc) if matches!(*rpc,ClientRequest::ThreadListTitleMatches {..}))
+                );
+                request
+                    .response
+                    .send(Ok(Ok(
+                        json!({"data":[row(9,1,json!("cli"))], "nextCursor":null}),
+                    )))
+                    .unwrap();
+            } else {
+                request
+                    .response
+                    .send(Ok(Ok(json!({"ids":[thread_id(9)],"nextCursor":null}))))
+                    .unwrap();
+            }
+        });
+        let mut count = 0usize;
+        read_session_pages(
+            &mut server,
+            &SavedSessionScope {
+                current_account_only: false,
+                activity: None,
+                archived: false,
+                cwds: &[],
+                model_providers: &[],
+                git_branch: None,
+                range: Default::default(),
+                created: Default::default(),
+                sort: SavedSessionSort::Updated,
+                sort_direction: SortDirection::Desc,
+                sources: &[],
+            },
+            &SavedSessionQuery::TitlesIgnoringCase(codex_thread_store::LiteralMatcher::new(
+                "RÉSUMÉ",
+            )),
+            Some(2),
+            &mut count,
+        )
+        .await?;
+        assert_eq!(count, 1);
+        replies.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn merges_short_pages_and_falls_back_only_for_an_older_source_enum() -> color_eyre::Result<()>
 {
     for (archived, sort_direction) in [

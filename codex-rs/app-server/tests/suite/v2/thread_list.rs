@@ -327,10 +327,18 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
         .into_iter()
         .enumerate()
     {
-        let request = server.send_raw_request("thread/list/titleMatches", Some(serde_json::json!({
+        let params = json!({
             "searchTerm":"STRASSE", "useStateDbOnly":true, "cursor":cursor, "limit":1,
             "modelProviders":["mock_provider"], "sortKey":"created_at", "sortDirection":"desc",
-        }))).await?;
+        });
+        let request = server
+            .send_raw_request("thread/list/titleMatchIds", Some(params.clone()))
+            .await?;
+        let ids_page: codex_app_server_protocol::ThreadSavedIdsResponse =
+            timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        let request = server
+            .send_raw_request("thread/list/titleMatches", Some(params))
+            .await?;
         let page: ThreadListResponse =
             timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
         let ids = page
@@ -339,6 +347,9 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
             .map(|thread| &thread.id)
             .collect::<Vec<_>>();
         assert_eq!(ids, expected.into_iter().collect::<Vec<_>>());
+        assert_eq!(ids_page.ids.iter().collect::<Vec<_>>(), ids);
+        assert_eq!(ids_page.next_cursor, page.next_cursor);
+        assert!(ids_page.model_provider_filter_applied);
         if page_no == 0 {
             assert_eq!(page.backwards_cursor, first.backwards_cursor);
         }

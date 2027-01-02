@@ -925,7 +925,15 @@ async fn visit_id_pages(
     while ids.len() < maximum {
         let request_id = server.next_request_id();
         let request = match query {
-            SavedSessionQuery::TitlesIgnoringCase(_) => return Ok(false),
+            SavedSessionQuery::TitlesIgnoringCase(matcher) => {
+                let Some(term) = matcher.insensitive_substring() else {
+                    return Ok(false);
+                };
+                ClientRequest::ThreadListTitleMatchIds {
+                    request_id,
+                    params: list_params(scope, kinds, Some(term.to_owned()), cursor, Some(limit)),
+                }
+            }
             SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedIds {
                 request_id,
                 params: list_params(scope, kinds, title.clone(), cursor, Some(limit)),
