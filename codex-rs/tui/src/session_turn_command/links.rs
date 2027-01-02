@@ -13,8 +13,10 @@ use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::saved_side_of;
+use crate::session_export_command::locate_turn;
 use crate::session_export_command::same_history_build;
 use crate::session_list_command::compact_method_unavailable;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -27,9 +29,12 @@ use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::ensure;
+use color_eyre::eyre::eyre;
 use serde::de::IgnoredAny;
 
 pub(super) const REPEATED_TURN_ID: &str = "A matching turn ID belongs to multiple attempts. Use ccx turns --export N to select an attempt by position.";
+
+const MISSING_TURN_ID: &str = "A matching turn disappeared from saved history. Search again.";
 
 /// Visit matching turn IDs with their main session and optional saved side chat.
 pub async fn visit_filtered_saved_turn_targets<'a>(
@@ -94,6 +99,13 @@ pub(crate) async fn check_legacy_search_ids(
     if selected.is_empty() {
         return Ok(());
     }
+    if let [target] = selected
+        && !target.trim().is_empty()
+        && same_history_build(server)
+        && check_located_search_id(server, ThreadId::from_string(&thread.id)?, target).await?
+    {
+        return Ok(());
+    }
     let mut counts: HashMap<&str, usize> = selected.iter().map(|id| (id.as_str(), 0)).collect();
     read_turn_headers::<IgnoredAny>(
         server,
@@ -110,11 +122,32 @@ pub(crate) async fn check_legacy_search_ids(
     )
     .await?;
     ensure!(counts.values().all(|count| *count <= 1), REPEATED_TURN_ID);
-    ensure!(
-        counts.values().all(|count| *count != 0),
-        "A matching turn disappeared from saved history. Search again."
-    );
+    ensure!(counts.values().all(|count| *count != 0), MISSING_TURN_ID);
     Ok(())
+}
+
+// Legacy locate checks the whole session for repeated attempts in one request.
+async fn check_located_search_id(
+    server: &mut AppServerSession,
+    id: ThreadId,
+    target: &str,
+) -> Result<bool> {
+    match locate_turn(server, id, target).await {
+        Ok(Some(cursor)) => {
+            ensure!(!cursor.is_empty(), "Invalid saved history cursor.");
+            Ok(true)
+        }
+        Ok(None) => Err(eyre!(MISSING_TURN_ID)),
+        Err(error) if compact_method_unavailable(&error) => Ok(false),
+        Err(TypedRequestError::Server { source, .. })
+            if source.code == -32600
+                && source.message
+                    == "This turn ID belongs to multiple attempts. Choose another turn." =>
+        {
+            Err(eyre!(REPEATED_TURN_ID))
+        }
+        Err(error) => Err(error).wrap_err("Could not locate the saved turn."),
+    }
 }
 
 async fn read_legacy_link_ids(
@@ -280,6 +313,69 @@ mod tests {
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::TurnStatus;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn single_legacy_search_link_requires_a_unique_saved_turn() -> Result<()> {
+        use codex_app_server_protocol::JSONRPCErrorError;
+
+        let id = ThreadId::new();
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let rpc_error = |code, message: &str| JSONRPCErrorError {
+            code,
+            message: message.to_owned(),
+            data: None,
+        };
+        let replies = tokio::spawn(async move {
+            for reply in [
+                Ok(json!({"turnCursor":"at-chosen"})),
+                Ok(json!({"turnCursor":null})),
+                Ok(json!({"turnCursor":""})),
+                Err(rpc_error(
+                    -32600,
+                    "This turn ID belongs to multiple attempts. Choose another turn.",
+                )),
+                Err(rpc_error(-32601, "Method not found")),
+                Err(rpc_error(-32600, "Access denied")),
+            ] {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = request.operation else {
+                    panic!("expected lookup")
+                };
+                let ClientRequest::ThreadTurnsLocate { params, .. } = *call else {
+                    panic!("expected locate")
+                };
+                assert_eq!(params.thread_id, id.to_string());
+                assert_eq!(params.turn_id, "chosen");
+                request.response.send(Ok(reply)).unwrap();
+            }
+        });
+        assert!(check_located_search_id(&mut server, id, "chosen").await?);
+        for error in [
+            MISSING_TURN_ID,
+            "Invalid saved history cursor.",
+            REPEATED_TURN_ID,
+        ] {
+            assert_eq!(
+                check_located_search_id(&mut server, id, "chosen")
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                error
+            );
+        }
+        assert!(!check_located_search_id(&mut server, id, "chosen").await?);
+        let error = check_located_search_id(&mut server, id, "chosen")
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("Access denied"));
+        replies.await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn compact_legacy_links_require_confirmation_for_selected_ids_only() -> Result<()> {
