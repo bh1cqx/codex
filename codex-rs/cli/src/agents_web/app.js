@@ -6693,7 +6693,8 @@ function reconcile(container, entries, detachedRows) {
   }
   const catalog = container.id === "session-list";
   let batchAppend = catalog || container.id === "queued-list" || container.id === "side-chat-list" ||
-    (container.id === "messages" && !container.firstElementChild);
+    (!container.firstElementChild && (container.id === "messages" ||
+      (container.classList.contains("activity-items") && !container.parentElement.open)));
   let next = container.firstElementChild;
   const prefixEnd = container.id === "messages" ? next : null;
   let fragment;
@@ -11589,7 +11590,7 @@ function savedOutputControl(item, turnId) {
   return panel;
 }
 
-function toolContent(item, turnId) {
+function toolContent(item, turnId, latestOutput) {
   const body = el("div", "tool-content");
   if (item.type === "hookPrompt") {
     const runs = el("dl", "hook-prompt");
@@ -11618,8 +11619,9 @@ function toolContent(item, turnId) {
       body.append(directory);
     }
     if (item.command) body.append(toolCode(item.command, "sh", "command"));
-    if (item.webOutputDeferred) body.append(savedOutputControl(item, turnId));
-    else if (item.aggregatedOutput) appendCommandOutput(body, item.aggregatedOutput);
+    const output = latestOutput ?? item.aggregatedOutput;
+    if (item.webOutputDeferred && latestOutput === undefined) body.append(savedOutputControl(item, turnId));
+    else if (output) appendCommandOutput(body, output);
   } else if (item.type === "mcpToolCall" || item.type === "dynamicToolCall") {
     const result = item.error ?? item.result ?? item.contentItems;
     const dynamic = item.type === "dynamicToolCall";
@@ -11677,10 +11679,14 @@ function disclosure(kind, label, title, content, meta = "") {
   glyph.firstElementChild.setAttribute("href", `#${symbol}`);
   if (meta) chevron.before(el("span", "tool-meta", meta));
   details.ensureBody = () => {
+    if (details.closest("details:not([open])")) return;
     const created = details.children.length === 1;
-    if (created) details.append(content());
-    if (details.latestCommandText !== undefined)
+    if (created) {
+      details.append(content(details.latestCommandText));
+      delete details.latestCommandText;
+    } else if (details.latestCommandText !== undefined) {
       updateCommandOutput(details, details.latestCommandText);
+    }
     if (kind === "commandExecution") {
       const pre = details.querySelector(".command-output");
       if (pre) syncOutputWrap(pre);
@@ -12009,10 +12015,10 @@ function renderItem(
     item.type,
     command?.label ?? toolLabel(item),
     title,
-    () =>
+    latestOutput =>
       item.type === "fileChange"
         ? fileChanges(item, turn.id)
-        : toolContent(item, turn?.id ?? item.turnId),
+        : toolContent(item, turn?.id ?? item.turnId, latestOutput),
     [toolStatus(item), durationText(duration)].filter(Boolean).join(" · "),
   );
   details.dataset.itemId = item.id;
@@ -14249,7 +14255,7 @@ function newActivityGroup() {
   box.append(summary, el("div", "activity-items"));
   box.ontoggle = () => {
     if (!box.open) return;
-    for (const command of box.querySelectorAll(openCommands)) command.ensureBody();
+    for (const tool of box.querySelectorAll(".tool[open]")) tool.ensureBody();
   };
   return box;
 }

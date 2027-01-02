@@ -285,6 +285,43 @@ async function verify(browser, width, touch) {
     await context.close();
   }
 }
+async function initiallyFolded(browser) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    const prefs = mockPreferences();
+    prefs.replaceOnDisk({ ...prefs.current, desktopActivityGroups: "collapsed", desktopKeepCurrentGroupCollapsed: true });
+    const live = source(prefs);
+    await fixture([id, other], live.handle)(page);
+    await page.goto(origin + "/?thread=" + id + "#token=test");
+    const group = groups(page).first();
+    async function hiddenBody(itemId) {
+      await openState(group, false);
+      const row = group.locator(`details.tool[open][data-item-id="${itemId}"]`);
+      await row.waitFor({ state: "attached" });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await row.locator(".tool-content").count(), 0, "a folded group must defer its live tool body");
+      return row;
+    }
+    const active = await hiddenBody("one-new");
+    live.notify("item/commandExecution/outputDelta", { itemId: "one-new", delta: "First line\nLast line" });
+    await latest(group, /Last line/);
+    assert.deepEqual(await bodyIds(group), ["one-new", "r1"]);
+    await summary(group).click();
+    const output = active.locator(".command-output");
+    await output.waitFor();
+    assert.equal(await output.textContent(), "First line\nLast line");
+    await summary(group).click();
+    live.notify("item/started", { item: {
+      id: "lookup", type: "mcpToolCall", server: "fixture", tool: "lookup",
+      status: "inProgress", arguments: { path: "report.md" },
+    } });
+    const call = await hiddenBody("lookup");
+    await summary(group).click();
+    await call.locator(".tool-content").getByText(/report\.md/).waitFor();
+  } finally {
+    await page.close();
+  }
+}
 async function currentGroupPreferences(browser) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 810 } });
   try {
@@ -428,6 +465,7 @@ if (require.main === module)
       engine === chromium ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {},
     );
     try {
+      await initiallyFolded(b);
       await currentGroupPreferences(b);
       await independent(b);
       for (const [width, touch] of [
