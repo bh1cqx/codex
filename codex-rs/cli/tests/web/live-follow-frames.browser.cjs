@@ -16,9 +16,9 @@ const tool = (id, status) => ({
   ).join("\n"),
   ...(status === "completed" && { exitCode: 0 }),
 });
-function earlierAnswers() {
+function earlierAnswers(phase) {
   return Array.from({ length: 32 }, (_, i) => ({
-    id: `m${i}`, type: "agentMessage", text: `Previous answer ${i}. ` + "Recorded text. ".repeat(16),
+    id: `m${i}`, type: "agentMessage", phase, text: `Previous answer ${i}. ` + "Recorded text. ".repeat(16),
   }));
 }
 async function openSession(page, items, prefs) {
@@ -130,18 +130,20 @@ async function checkCollapse(browser, width, mode) {
   try {
     const prefs = mockPreferences();
     const formatted = mode === "formatted" || mode === "scrollable-code";
+    const recap = mode === "recap";
     prefs.replaceOnDisk({
       ...prefs.current, desktopActivityGroups: "collapsed", mobileActivityGroups: "collapsed",
-      desktopPinTurnPrompt: formatted, mobilePinTurnPrompt: formatted,
+      desktopPinTurnPrompt: formatted || recap, mobilePinTurnPrompt: formatted || recap,
     });
-    const oversized = formatted || mode === "oversized" || mode === "resize";
+    const oversized = formatted || recap || mode === "oversized" || mode === "resize";
     const count = oversized ? 44 : 2;
     const commands = Array.from({ length: count }, (_, i) => ({
       ...tool("step-" + i, i === count - 1 ? "inProgress" : "completed"),
       aggregatedOutput: i === count - 1 ? Array.from({ length: 3 }, (_, n) => "Current output " + n).join("\n") : "",
     }));
     const prompt = { id: "question", type: "userMessage", content: [{ type: "text", text: "Check the output." }] };
-    const items = [prompt, ...earlierAnswers(), ...commands];
+    if (recap) Object.assign(commands[0], { status: "failed", exitCode: 1 });
+    const items = [prompt, ...earlierAnswers(recap ? "commentary" : undefined), ...commands];
     if (formatted) {
       const code = mode === "scrollable-code" ? "output\n".repeat(80) : "ready\n";
       items.push({ id: "formatted", type: "agentMessage", text: "```\n" + code + "```\n\n---" });
@@ -204,7 +206,12 @@ async function checkCollapse(browser, width, mode) {
       };
       sample();
     });
-    send("item/completed", { item: { ...live, status: "completed", exitCode: 0 } });
+    const completed = { ...live, status: "completed", exitCode: 0 };
+    if (recap) {
+      send("turn/completed", { turn: {
+        id: turnId, status: "completed", durationMs: 1_691_000, items: [...items.slice(0, -1), completed],
+      } });
+    } else send("item/completed", { item: completed });
     await page.waitForFunction(() => !document.querySelector("#messages .activity-group").open);
     const after = await measure();
     const tops = await page.evaluate(() => {
@@ -212,6 +219,23 @@ async function checkCollapse(browser, width, mode) {
       delete window.collapseTops;
       return result;
     });
+    if (recap) {
+      const geometry = await page.locator(".turn-recap").evaluate(row => {
+        const range = new Range();
+        range.selectNodeContents(row.querySelector(".recap-outcome"));
+        const outcome = range.getBoundingClientRect();
+        range.selectNodeContents(row.querySelector("button[data-session-tool]"));
+        return {
+          top: outcome.top, bottom: outcome.bottom, actionTop: range.getBoundingClientRect().top,
+          dock: document.getElementById("pinned-turn-prompt").getBoundingClientRect().bottom,
+          end: document.getElementById("history").getBoundingClientRect().bottom,
+        };
+      });
+      assert(geometry.top >= geometry.dock - 1 && geometry.bottom < (geometry.end + geometry.dock) / 2,
+        "turn completion must keep its outcome visible below the pinned prompt, with room below it");
+      if (width < 600) assert(geometry.actionTop > geometry.bottom, "the phone recap actions must wrap");
+      return;
+    }
     if (formatted) {
       const visible = await page.locator('[data-item-id="formatted"] pre').evaluate(pre => {
         const history = document.getElementById("history").getBoundingClientRect();
@@ -296,7 +320,7 @@ if (require.main === module)
     try {
       await run(b);
       for (const width of [1200, 390])
-        for (const mode of ["following", "oversized", "formatted", "scrollable-code", "resize", "older", "manual"])
+        for (const mode of ["following", "oversized", "formatted", "scrollable-code", "recap", "resize", "older", "manual"])
           await checkCollapse(b, width, mode);
     } finally {
       await b.close();

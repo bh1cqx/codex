@@ -13029,6 +13029,8 @@ function fitActivitySpace() {
   let visibleTop = rect.top;
   if (last.matches(".message")) {
     if (rect.top < bodyTop + reservedHistoryTop + pinned) visibleTop = lastMessageLineTop(last);
+  } else if (last.matches(".turn-recap[data-outcome]")) {
+    visibleTop = last.querySelector(".recap-outcome").getBoundingClientRect().top;
   } else if (!last.matches("details:not([open])")) {
     const style = getComputedStyle(last);
     const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
