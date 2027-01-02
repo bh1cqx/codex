@@ -60,6 +60,29 @@ async function longFence(page, append) {
   await block.locator(".copy-code").press("Enter");
   await block.getByRole("button", { name: "Code copied" }).waitFor();
   assert.equal(await page.evaluate(() => window.copiedCode), expected);
+
+  const minified = 'const n = "sample"; '.repeat(1800).slice(0, 32760);
+  append("~~~javascript\n" + minified);
+  const single = page.locator(rich + ' .code-block[data-language="javascript"] pre');
+  await single.locator(".tool-token-keyword").first().waitFor({ state: "attached" });
+  await single.evaluate(pre => {
+    const keyword = pre.querySelector(".tool-token-keyword").firstChild;
+    const string = pre.querySelector(".tool-token-string").firstChild;
+    const selection = getSelection();
+    selection.setBaseAndExtent(string, 7, keyword, 1);
+    pre.scrollLeft = 100;
+    window.minifiedReading = { left: pre.scrollLeft, text: selection.toString() };
+  });
+  append(" final expression");
+  await page.waitForFunction(() => document.querySelector('.code-block[data-language="javascript"] pre')
+    ?.textContent.endsWith(" final expression"));
+  assert.deepEqual(await single.evaluate(pre => {
+    const selection = getSelection();
+    return [!pre.querySelector(".tool-token-keyword"), minifiedReading.left > 0 &&
+      pre.scrollLeft === minifiedReading.left, selection.toString() === minifiedReading.text &&
+      selection.anchorNode === selection.focusNode && selection.anchorOffset > selection.focusOffset];
+  }), [true, true, true]);
+  append("\n~~~\n");
 }
 
 async function verify(browser, phone) {

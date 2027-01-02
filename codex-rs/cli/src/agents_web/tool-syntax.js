@@ -253,7 +253,7 @@ function appendCodeLines(code, added, last) {
   let tail = code.plainTail;
   const doc = code.ownerDocument;
   while (added) {
-    if (tail.parentNode === code) {
+    if (tail.parentNode === code && tail !== code.firstChild) {
       const lines = doc.createElement("span");
       tail = lines.appendChild(doc.createTextNode(""));
       code.append(lines);
@@ -279,7 +279,7 @@ function appendCodeLines(code, added, last) {
 
 function trimCodeLines(code, removed) {
   let tail = code.plainTail;
-  while (removed >= tail.length && tail.parentNode !== code.firstChild) {
+  while (removed >= tail.length && tail !== code.firstChild && tail.parentNode !== code.firstChild) {
     removed -= tail.length;
     const part = tail.parentNode === code ? tail : tail.parentNode;
     const prior = part.previousSibling;
@@ -289,6 +289,25 @@ function trimCodeLines(code, removed) {
   if (removed) tail.deleteData(tail.length - removed, removed);
   code.plainTail = tail;
   if (!code.firstChild.nextSibling) code.classList.remove("split-code");
+}
+
+function replaceWithPlainCode(head, text, selection) {
+  const raw = head.ownerDocument.createTextNode(text);
+  let anchor, focus;
+  if (selection?.rangeCount && (head.contains(selection.anchorNode) || head.contains(selection.focusNode))) {
+    const range = head.ownerDocument.createRange();
+    const endpoint = (node, offset) => {
+      if (!head.contains(node)) return [node, offset];
+      range.selectNodeContents(head);
+      range.setEnd(node, offset);
+      return [raw, range.toString().length];
+    };
+    anchor = endpoint(selection.anchorNode, selection.anchorOffset);
+    focus = endpoint(selection.focusNode, selection.focusOffset);
+  }
+  head.replaceChildren(raw);
+  if (anchor) selection.setBaseAndExtent(...anchor, ...focus);
+  return raw;
 }
 
 export function highlightFencedCode(code, source, language, previous, added) {
@@ -307,18 +326,25 @@ export function highlightFencedCode(code, source, language, previous, added) {
       return;
     }
   }
-  const head = code.firstChild || code.appendChild(code.ownerDocument.createElement("span"));
   if (code.plainTail) {
     delete code.plainTail;
     code.classList.remove("split-code");
   }
+  if (long && !source.includes("\n")) {
+    // A single long line has no line boundary for isolating the highlighted prefix.
+    const selection = previous && source.startsWith(previous) && code.ownerDocument.getSelection();
+    code.plainTail = replaceWithPlainCode(code, source, selection);
+    return;
+  }
+  let head = code.firstChild;
+  if (head?.nodeType !== 1) {
+    head = code.ownerDocument.createElement("span");
+    code.replaceChildren(head);
+  }
   while (head.nextSibling) head.nextSibling.remove();
   if (!long) return highlightToolText(head, source, language);
   if (!previous || previous.length > MAX_SOURCE) {
-    // Historical blocks open as plain text without laying out tokens or line groups.
-    const raw = code.ownerDocument.createTextNode(source);
-    head.replaceChildren(raw);
-    code.plainTail = raw;
+    code.plainTail = replaceWithPlainCode(head, source);
     return;
   }
   // Keep a complete code point at the boundary between colored and plain text.
