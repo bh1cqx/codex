@@ -11,6 +11,7 @@ import {
   catalogOperationLabel,
   createAgentClient,
   MAX_WEB_FRAME_BYTES,
+  PROMPT_FILE_URL,
   promptUploadFits,
   earlyStreamClose,
   exactSessionId,
@@ -7264,6 +7265,35 @@ test("overlaps two file uploads, preserves order and stops a failed batch before
   assert.deepEqual(turns[0].params.input, parts.map(part => part === image ? image : {
     type: "text", text: "Attached file " + JSON.stringify("/uploads/" + part.name), text_elements: [],
   }));
+});
+
+test("preflights recovered files across an upload request ID width change", async t => {
+  const uploads = [];
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "thread/resume") p.respond(q, {thread: row(sideParent), initialTurnsPage: page()});
+    else if (q.method === "turn/start") p.respond(q, {});
+    else if (q.method === "web/promptAttachment/upload") {
+      uploads.push(q.params.name);
+      p.respond(q, {path: "/files/" + q.params.name});
+    } else return;
+    return true;
+  });
+  await client.openThread(sideParent);
+  const next = () => Number(peer.messages.at(-1).id.slice(4)) + 1;
+  const rollover = 10 ** String(next()).length - 1;
+  while (next() < rollover) await client.send("Advance the request ID");
+  const method = "web/promptAttachment/upload";
+  let name = 'Résumé "集".docx';
+  const room = id => MAX_WEB_FRAME_BYTES - Buffer.byteLength(JSON.stringify({
+    id: "web-" + id, method, params: {threadId: sideParent, name, dataBase64: ""},
+  }));
+  name += "x".repeat(room(rollover) % 4);
+  const file = (name, length) => ({type: "file", name, url: PROMPT_FILE_URL + "A".repeat(length)});
+  const first = file("small", 4);
+  await assert.rejects(client.send("", [first, file(name, room(rollover))]), /16 MiB encoded upload limit/);
+  assert.deepEqual(uploads, []);
+  await client.send("", [first, file(name, 4 * Math.floor(room(Number.MAX_SAFE_INTEGER) / 4))]);
+  assert.deepEqual(uploads, ["small", name]);
 });
 
 test("preserves recovered native attachments and skill identities on send, steer and requeue", async (t) => {

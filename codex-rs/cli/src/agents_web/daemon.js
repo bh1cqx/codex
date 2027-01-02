@@ -39,18 +39,18 @@ function binaryFileHeader(id, threadId, name) {
   return JSON.stringify({ id, threadId, name }) + "\n";
 }
 
-function promptFrameFits(id, threadId, name, dataBytes, binary) {
+// Other requests can advance the ID between file selection, preflight and upload.
+function promptFrameFits(threadId, name, dataBytes, binary) {
   if (dataBytes >= MAX_WEB_FRAME_BYTES) return false;
-  if (binary) return fitsWebFrame(binaryFileHeader(id, threadId, name), dataBytes);
+  if (binary) return fitsWebFrame(binaryFileHeader(longestWebRequestId, threadId, name), dataBytes);
   const params = { threadId, name, dataBase64: "" };
-  const envelope = JSON.stringify({ id, method: promptUploadMethod, params });
+  const envelope = JSON.stringify({ id: longestWebRequestId, method: promptUploadMethod, params });
   return fitsWebFrame(envelope, dataBytes);
 }
 
 export function promptUploadFits(threadId, file, binary = false) {
-  // The request ID can grow between selection and Send.
   const bytes = binary ? file.size : 4 * Math.ceil(file.size / 3);
-  return promptFrameFits(longestWebRequestId, threadId, file.name, bytes, binary);
+  return promptFrameFits(threadId, file.name, bytes, binary);
 }
 
 function uploadLimit(name, binary) {
@@ -14107,7 +14107,6 @@ export function createAgentClient({
     }
     checkDelivery();
     if (parts.some(part => part?.type === "file")) {
-      const nextId = `web-${serial + 1}`;
       for (const part of parts) {
         if (part?.type !== "file") continue;
         const blob = part.blob instanceof Blob;
@@ -14117,7 +14116,7 @@ export function createAgentClient({
         const bytes = blob
           ? (binary ? part.blob.size : 4 * Math.ceil(part.blob.size / 3))
           : part.url.length - PROMPT_FILE_URL.length;
-        if (!promptFrameFits(nextId, threadId, part.name, bytes, binary))
+        if (!promptFrameFits(threadId, part.name, bytes, binary))
           throw new Error(uploadLimit(part.name, binary));
       }
       const entries = parts.entries();
