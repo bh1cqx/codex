@@ -1793,7 +1793,9 @@ pub struct ThreadSectionDeleteParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadSectionDeleteResponse {}
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[derive(
+    Serialize, Deserialize, Debug, Default, Clone, PartialEq, JsonSchema, TS, ExperimentalApi,
+)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadListParams {
@@ -2160,6 +2162,25 @@ pub struct ThreadSideChatCountParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub status: Option<SideChatCountStatus>,
+}
+
+impl ThreadSideChatCountParams {
+    /// Verify one saved side chat in its active-account parent's catalog.
+    pub fn for_link(main: String, side: String) -> Self {
+        Self {
+            list: ThreadListParams {
+                current_account_only: true,
+                archived: Some(false),
+                use_state_db_only: true,
+                model_providers: Some(Vec::new()),
+                included_thread_ids: Some(vec![side]),
+                limit: Some(1),
+                attached_to_thread_id: Some(ThreadListAttachedParentFilter::One(main)),
+                ..Default::default()
+            },
+            status: None,
+        }
+    }
 }
 
 /// Number of distinct saved sessions matching the supplied filters and limit.

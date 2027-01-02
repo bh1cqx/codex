@@ -41,6 +41,127 @@ fn worktree_uses_a_thread_uuid_when_the_session_is_omitted() -> anyhow::Result<(
     Ok(())
 }
 
+#[tokio::test]
+async fn copied_worktree_links_verify_the_saved_parent_before_returning_a_checkout()
+-> anyhow::Result<()> {
+    use anyhow::Context;
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use serde_json::Value;
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message;
+    const MAIN: &str = "123e4567-e89b-12d3-a456-426614174000";
+    const SIDE: &str = "123e4567-e89b-12d3-a456-426614174001";
+    let home = tempfile::tempdir()?;
+    for (legacy, visible, linked_side) in [
+        (false, true, true),
+        (false, false, true),
+        (false, true, false),
+        (true, true, true),
+        (true, false, true),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("ws://{}", listener.local_addr()?);
+        let root = home.path().to_path_buf();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut socket = tokio_tungstenite::accept_async(stream).await?;
+            let mut methods = Vec::new();
+            while let Some(msg) = socket.next().await {
+                let msg = msg?;
+                if !msg.is_text() {
+                    break;
+                }
+                let req: Value = serde_json::from_str(msg.to_text()?)?;
+                let method = req["method"].as_str().context("request method")?;
+                let result = json!({"result":{"worktree":{"path":"/checkout","branch":null,"source":"command"}}});
+                let mut reply = match method {
+                    "initialize" => json!({"result":{"userAgent":"ccx/0.181.0","codexHome":root}}),
+                    "initialized" => continue,
+                    "thread/worktree/readLinked" => {
+                        methods.push(method.to_owned());
+                        assert_eq!(req["params"]["threadId"], MAIN);
+                        assert_eq!(
+                            req["params"]["sideThreadId"].as_str(),
+                            linked_side.then_some(SIDE)
+                        );
+                        if legacy {
+                            json!({"error":{"code":-32601,"message":"Method not found"}})
+                        } else if !visible {
+                            json!({"error":{"code":-32602,"message":"The saved session is unavailable."}})
+                        } else {
+                            result
+                        }
+                    }
+                    "thread/list/sideChatIds" => {
+                        methods.push(method.to_owned());
+                        assert_eq!(req["params"]["includedThreadIds"], json!([SIDE]));
+                        assert_eq!(req["params"]["attachedToThreadId"], MAIN);
+                        assert_eq!(req["params"]["currentAccountOnly"], true);
+                        json!({"result":{"ids":if visible {vec![SIDE]} else {vec![]},"nextCursor":null}})
+                    }
+                    "thread/worktree/read" => {
+                        methods.push(method.to_owned());
+                        assert!(legacy && visible);
+                        assert_eq!(req["params"]["threadId"], SIDE);
+                        result
+                    }
+                    _ => anyhow::bail!("unexpected worktree request: {method}"),
+                };
+                reply["id"] = req["id"].clone();
+                socket.send(Message::text(reply.to_string())).await?;
+                if !(method == "initialize"
+                    || (legacy && method == "thread/worktree/readLinked")
+                    || (visible && method == "thread/list/sideChatIds"))
+                {
+                    break;
+                }
+            }
+            anyhow::Ok(methods)
+        });
+        let mut link = format!("https://ccx.example/?thread={MAIN}&focusTurn=earlier");
+        if linked_side {
+            link.push_str(&format!("&side={SIDE}"));
+        }
+        let output = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+            .env("CODEX_HOME", home.path())
+            .args([
+                "--remote",
+                &endpoint,
+                "worktree",
+                "--json",
+                "--from-link",
+                &link,
+            ])
+            .output()
+            .await?;
+        let methods = server.await??;
+        let mut expected = vec!["thread/worktree/readLinked"];
+        if legacy {
+            expected.push("thread/list/sideChatIds");
+            if visible {
+                expected.push("thread/worktree/read");
+            }
+        }
+        assert_eq!(methods, expected);
+        assert_eq!(
+            output.status.success(),
+            visible,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if visible {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout)?,
+                json!({"path":"/checkout","branch":null,"source":"command"})
+            );
+        } else {
+            assert!(output.stdout.is_empty());
+        }
+    }
+    Ok(())
+}
+
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
         .current_dir(cwd)

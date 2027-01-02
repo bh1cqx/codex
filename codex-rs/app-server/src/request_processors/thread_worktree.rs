@@ -1,3 +1,4 @@
+use super::ThreadListDelivery;
 use super::ThreadRequestProcessor;
 use super::thread_read_view_error;
 use super::unmaterialized_turns_message;
@@ -5,25 +6,68 @@ use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::ThreadSideChatCountParams;
+use codex_app_server_protocol::ThreadWorktreeReadLinkedParams;
 use codex_app_server_protocol::ThreadWorktreeReadParams;
 use codex_app_server_protocol::ThreadWorktreeReadResponse;
 use codex_protocol::ThreadId;
 
 impl ThreadRequestProcessor {
+    pub(crate) async fn thread_worktree_read_linked(
+        &self,
+        params: ThreadWorktreeReadLinkedParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let Some(side) = params.side_thread_id else {
+            let id = ThreadId::from_string(&params.thread_id)
+                .map_err(|err| invalid_request(format!("invalid main session id: {err}")))?;
+            let result = self.active_main_worktree(id).await?;
+            return Ok(Some(ClientResponsePayload::ThreadWorktreeReadLinked(
+                result,
+            )));
+        };
+        let main = ThreadId::from_string(&params.thread_id)
+            .map_err(|err| invalid_request(format!("invalid main session id: {err}")))?;
+        let child = ThreadId::from_string(&side)
+            .map_err(|err| invalid_request(format!("invalid side chat id: {err}")))?;
+        let visible = || async {
+            let query = ThreadSideChatCountParams::for_link(main.to_string(), child.to_string());
+            let page = self
+                .thread_list(query.list, ThreadListDelivery::SideIds(None))
+                .await?;
+            Ok(
+                matches!(page,Some(ClientResponsePayload::ThreadListSideChatIds(list)) if list.ids.as_slice()==[child.to_string()]),
+            )
+        };
+        let result = catalog_worktree(visible, self.resolve_thread_worktree(child)).await?;
+        Ok(Some(ClientResponsePayload::ThreadWorktreeReadLinked(
+            result,
+        )))
+    }
+
     pub(crate) async fn thread_worktree_read(
         &self,
         params: ThreadWorktreeReadParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let id = ThreadId::from_string(&params.thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
-        let lookup = self.resolve_thread_worktree(id);
         let result = if params.current_account_only == Some(true) {
-            let db = self.saved_membership_db("thread/worktree/read").await?;
-            catalog_worktree(|| self.saved_thread_visible(&db, id), lookup).await?
+            self.active_main_worktree(id).await?
         } else {
-            lookup.await?
+            self.resolve_thread_worktree(id).await?
         };
         Ok(Some(result.into()))
+    }
+
+    async fn active_main_worktree(
+        &self,
+        id: ThreadId,
+    ) -> Result<ThreadWorktreeReadResponse, JSONRPCErrorError> {
+        let db = self.saved_membership_db("thread/worktree/read").await?;
+        catalog_worktree(
+            || self.saved_thread_visible(&db, id),
+            self.resolve_thread_worktree(id),
+        )
+        .await
     }
 
     async fn resolve_thread_worktree(

@@ -439,7 +439,7 @@ Run `ccx worktree` in a shell command executed by a session or in its **New term
 
 To continue a conversation from the Command Center, copy its link and run `ccx resume --from-link 'COPIED_URL'`. A saved side-chat link selects the child. A turn link continues the conversation from its current state. You can append an initial prompt. Run the command on the host of the owning daemon, or select that daemon with `--remote`. The URL supplies the session IDs. CCX verifies that the main session and any child are still active on the selected account before requesting write access. The daemon enforces its usual writer lock.
 
-Use `ccx worktree --from-link 'COPIED_URL'` with a copied session, saved side-chat or turn link. The command reports the conversation’s current checkout, including when the link points to an older turn.
+Use `ccx worktree --from-link 'COPIED_URL'` with a copied session, saved side-chat or turn link. CCX checks the active account’s catalog and the saved side chat’s parent. The command reports the conversation’s current checkout, including when the link points to an older turn.
 
 The terminal table displays sessions as pages arrive. If a later page fails, the rows already shown stay on screen and the command exits with an error. If the daemon switches to an older session-list format during a search, the table checks the rows already shown before continuing. A changed result asks you to run the list again.
 

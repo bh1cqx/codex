@@ -1209,6 +1209,13 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadWorktreeReadResponse,
     },
+    #[experimental("thread/worktree/readLinked")]
+    ThreadWorktreeReadLinked => "thread/worktree/readLinked" {
+        params: v2::ThreadWorktreeReadLinkedParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadWorktreeReadResponse,
+    },
     #[experimental("thread/firstPrompt")]
     ThreadFirstPrompt => "thread/firstPrompt" {
         params: v2::ThreadFirstPromptParams,

@@ -7,9 +7,12 @@ use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::app_server_session::is_method_not_found;
+use crate::named_session_lookup::lookup_saved_side_chat;
+use crate::named_session_lookup::saved_side_of;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
+use crate::session_turn_command::active_link_child;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -18,7 +21,10 @@ use codex_app_server_protocol::SessionWorktree;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadLatestCommandCwdParams;
 use codex_app_server_protocol::ThreadLatestCommandCwdResponse;
+use codex_app_server_protocol::ThreadSavedIdsResponse;
+use codex_app_server_protocol::ThreadSideChatCountParams;
 use codex_app_server_protocol::ThreadTurnsListParams;
+use codex_app_server_protocol::ThreadWorktreeReadLinkedParams;
 use codex_app_server_protocol::ThreadWorktreeReadParams;
 use codex_app_server_protocol::ThreadWorktreeReadResponse;
 use codex_app_server_protocol::TurnItemsView;
@@ -81,19 +87,44 @@ pub async fn session_worktree<'a>(
         start_app_server_for_session_command(options, home.to_path_buf(), SessionCommand::List)
             .await?;
     let mut metadata = None;
-    let id = if let SavedSessionTarget::NameOrId(name) = target
-        && let Ok(id) = ThreadId::from_string(name)
-    {
-        id.to_string()
-    } else {
-        let thread = target.read(&mut server, home.as_path()).await?;
-        let id = thread.id.clone();
-        metadata = Some(thread);
-        id
+    let id = match target {
+        SavedSessionTarget::Linked { main, side } => {
+            let request = ClientRequest::ThreadWorktreeReadLinked {
+                request_id: server.next_request_id(),
+                params: ThreadWorktreeReadLinkedParams {
+                    thread_id: main.to_string(),
+                    side_thread_id: side.map(|id| id.to_string()),
+                },
+            };
+            let result = server
+                .request_handle()
+                .request_typed::<ThreadWorktreeReadResponse>(request)
+                .await;
+            match result {
+                Ok(result) => {
+                    return Ok(SessionWorktreeLookup::Verified(checked_worktree(result)?));
+                }
+                Err(err) if is_method_not_found(&err) => {}
+                Err(err) => {
+                    return Err(err).wrap_err("Could not read the linked session worktree.");
+                }
+            }
+            verify_legacy_worktree_link(&mut server, home.as_path(), main, side).await?;
+            side.unwrap_or(main).to_string()
+        }
+        SavedSessionTarget::NameOrId(name) => match ThreadId::from_string(name) {
+            Ok(id) => id.to_string(),
+            Err(_) => {
+                let thread = target.read(&mut server, home.as_path()).await?;
+                let id = thread.id.clone();
+                metadata = Some(thread);
+                id
+            }
+        },
     };
     let handle = server.request_handle();
     let request = server.next_request_id();
-    match verified_worktree(&handle, request, id).await {
+    match verified_worktree(&handle, request, id.clone()).await {
         Ok(worktree) => return Ok(SessionWorktreeLookup::Verified(worktree)),
         Err(err) if err.downcast_ref().is_some_and(is_method_not_found) => {
             ensure!(
@@ -105,7 +136,11 @@ pub async fn session_worktree<'a>(
     }
     let thread = match metadata {
         Some(thread) => thread,
-        None => target.read(&mut server, home.as_path()).await?,
+        None => {
+            SavedSessionTarget::NameOrId(&id)
+                .read(&mut server, home.as_path())
+                .await?
+        }
     };
     let cwd = match thread.environments.as_deref() {
         None | Some([]) => thread.cwd.as_path(),
@@ -139,6 +174,41 @@ pub async fn session_worktree<'a>(
     })
 }
 
+async fn verify_legacy_worktree_link(
+    server: &mut AppServerSession,
+    home: &std::path::Path,
+    main: ThreadId,
+    side: Option<ThreadId>,
+) -> Result<()> {
+    if let Some(child) = side {
+        let request = ClientRequest::ThreadListSideChatIds {
+            request_id: server.next_request_id(),
+            params: ThreadSideChatCountParams::for_link(main.to_string(), child.to_string()),
+        };
+        match server
+            .request_handle()
+            .request_typed::<ThreadSavedIdsResponse>(request)
+            .await
+        {
+            Ok(page) => {
+                ensure!(
+                    page.ids.as_slice() == [child.to_string()],
+                    "The saved side chat is unavailable for this link."
+                );
+                return Ok(());
+            }
+            Err(error) if is_method_not_found(&error) => {}
+            Err(error) => return Err(error).wrap_err("Could not check the saved side chat."),
+        }
+    }
+    if let Some(child) = active_link_child(server, main, side).await?
+        && !saved_side_of(&child, &main.to_string())
+    {
+        lookup_saved_side_chat(server, home, main, &child.id).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn verified_worktree(
     handle: &AppServerRequestHandle,
     request_id: RequestId,
@@ -151,9 +221,10 @@ pub(crate) async fn verified_worktree(
             current_account_only: None,
         },
     };
-    let result = handle
-        .request_typed::<ThreadWorktreeReadResponse>(request)
-        .await?;
+    checked_worktree(handle.request_typed(request).await?)
+}
+
+fn checked_worktree(result: ThreadWorktreeReadResponse) -> Result<Option<SessionWorktree>> {
     if let Some(worktree) = &result.worktree {
         ensure!(
             worktree.path.to_inferred_path_uri().is_some(),

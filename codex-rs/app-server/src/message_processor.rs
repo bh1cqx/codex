@@ -2099,6 +2099,11 @@ impl MessageProcessor {
             ClientRequest::ThreadWorktreeRead { params, .. } => {
                 self.thread_processor.thread_worktree_read(params).await
             }
+            ClientRequest::ThreadWorktreeReadLinked { params, .. } => {
+                self.thread_processor
+                    .thread_worktree_read_linked(params)
+                    .await
+            }
             ClientRequest::ThreadLatestCommandCwd { params, .. } => {
                 self.thread_processor
                     .thread_latest_command_cwd(params)

@@ -385,6 +385,10 @@ if the parent is unloaded. An invisible session does not return feature state.
 
 With `experimentalApi`, `thread/worktree/read` accepts a saved `threadId` and resolves its Git checkout on the daemon host. The response contains `worktree` with the canonical `path`, current `branch` (null for detached HEAD), and `source` (`session` or `command`). The worktree is null outside Git. Set `currentAccountOnly` to require a visible main session in the active catalog.
 
+Experimental `thread/worktree/readLinked` takes the main session’s `threadId`
+and an optional `sideThreadId` from a copied link. It returns the same worktree
+after verifying the active catalog and, for a side chat, its saved parent.
+
 With `experimentalApi`, `thread/latestCommandCwd` accepts a `threadId` and returns
 `{ cwd }`. It checks the newest eight visible turns for the most recent command
 with a recorded absolute working directory. A session with no such command returns

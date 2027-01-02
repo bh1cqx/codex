@@ -101,6 +101,17 @@ pub struct ThreadWorktreeReadParams {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct ThreadWorktreeReadLinkedParams {
+    /// The active main session named in the link.
+    pub thread_id: String,
+    /// Read this saved side chat after checking its current main session and account.
+    #[ts(optional = nullable)]
+    pub side_thread_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadWorktreeReadResponse {
