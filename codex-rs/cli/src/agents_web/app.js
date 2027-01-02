@@ -708,6 +708,7 @@ const client = createAgentClient({
       // Rendering can wait a frame. Conceal the departing transcript before switching the draft.
       $("history").toggleAttribute("data-switching-session", Boolean(selected && next.selectedId && disclosureThread !== next.selectedId));
       selected = next.selectedId;
+      plainDraftAtCaret = undefined;
       messageBox.value = readDraft(selected);
       composerState();
     } else if (!diffWindow && sideSelected() && !draftScope.pending && messageBox.disabled !== messageBoxDisabled()) {
@@ -1315,6 +1316,7 @@ const savedViewPicker = {};
 let reconnectFilter;
 let unverifiedDirectory = "";
 let selected;
+let plainDraftAtCaret;
 let renderedThread;
 let catalogReturn;
 let pendingCatalogReturn;
@@ -16542,6 +16544,8 @@ function completionAtCaret() {
     return { kind: "command", query: "", start, end, manual: true };
   if (document.activeElement !== messageBox || start !== end) return null;
   const text = messageBox.value;
+  if (plainDraftAtCaret?.text === text && plainDraftAtCaret.start === start) return null;
+  plainDraftAtCaret = undefined;
   // A command starts at the beginning. Mentions cannot cross a line break.
   const lineStart = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
   const left = text.slice(lineStart, start),
@@ -16592,6 +16596,7 @@ function completionAtCaret() {
       start: start - file[1].length - 1,
       end: end + right.match(/^[^\s@,;()]*/)[0].length,
     };
+  if (!argument) plainDraftAtCaret = { text, start };
   return null;
 }
 function hidePicker() {

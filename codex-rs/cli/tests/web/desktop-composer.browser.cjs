@@ -239,6 +239,21 @@ async function verify(browser) {
       { threadId: main, model: "sample-large", effort: "high" },
     ]);
     const paragraphs = "Earlier instructions.\n".repeat(128);
+    await draft.fill(paragraphs + "Keep these notes.");
+    await p.evaluate(() => {
+      const original = RegExp.prototype.exec;
+      const mention = /\$([\w:-]*)$/.source;
+      window.draftScans = 0;
+      RegExp.prototype.exec = function (text) {
+        if (this.source === mention) window.draftScans++;
+        return original.call(this, text);
+      };
+    });
+    socket.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: main, threadName: "Updated planning" } }));
+    await p.locator("#conversation-title").getByText("Updated planning", { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.draftScans), 0, "an unchanged draft must not be searched again on a thread update");
+    socket.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: main, threadName: "Sample planning" } }));
+    await p.locator("#conversation-title").getByText("Sample planning", { exact: true }).waitFor();
     await draft.fill(paragraphs + "/goal ");
     assert(await p.locator("#composer-picker").isHidden(), "slash commands begin at the start of the draft");
     await draft.fill(paragraphs + "@plan");
