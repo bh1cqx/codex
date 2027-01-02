@@ -95,6 +95,31 @@ fn encode(out: &Path, name: &str, body: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn encode_page_styles(out: &Path, stylesheet: &str) -> io::Result<()> {
+    const BEGIN: &str = "/* Load after the catalog paints. */\n";
+    const END: &str = "/* End deferred styles. */\n";
+    let mut catalog = String::new();
+    let mut deferred = Vec::new();
+    let mut tail = stylesheet;
+    while let Some((before, section)) = tail.split_once(BEGIN) {
+        let (rules, after) = section
+            .split_once(END)
+            .expect("unterminated deferred stylesheet section");
+        catalog.push_str(before);
+        catalog.push_str("@media all {}\n");
+        deferred.push(rules);
+        tail = after;
+    }
+    catalog.push_str(tail);
+    encode(out, "catalog.css", catalog.as_bytes())?;
+    encode(out, "catalog-styles.json", &serde_json::to_vec(&deferred)?)?;
+    encode(
+        out,
+        "style.css",
+        stylesheet.replace(BEGIN, "").replace(END, "").as_bytes(),
+    )
+}
+
 fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io::Result<()> {
     let mut imports = BTreeMap::new();
     let mut preloads = String::new();
@@ -162,6 +187,11 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
     ] {
         let mut page = html.replacen("<html ", &format!("<html {attributes}"), 1);
         if file == "catalog.html" {
+            page = page.replace(
+                &format!(r#"<link rel="stylesheet" href="{}" />"#, urls["/style.css"]),
+                &format!(r#"<link rel="stylesheet" href="{}" data-deferred-css="{}" data-full-css="{}" />"#,
+                    urls["/catalog.css"], urls["/catalog-styles.json"], urls["/style.css"]),
+            );
             page = page.replacen(
                 r#"<script id="browser-app" type="module" src="#,
                 r#"<script id="browser-app" type="module" data-after-css="#,
@@ -225,7 +255,11 @@ fn main() -> io::Result<()> {
             .map(|file| fs::read_to_string(assets.join(file)))
             .collect::<io::Result<Vec<_>>>()?
             .join("\n");
-        encode(out, name, stylesheet.as_bytes())?;
+        if name == "style.css" {
+            encode_page_styles(out, &stylesheet)?;
+        } else {
+            encode(out, name, stylesheet.as_bytes())?;
+        }
     }
     let mut modules = BTreeMap::new();
     for entry in fs::read_dir(assets)? {
@@ -252,7 +286,14 @@ fn main() -> io::Result<()> {
     }
     declaration.push_str("}\n");
     write_if_changed(&out.join("web-modules.rs"), declaration.as_bytes())?;
-    for name in ["style.css", "terminal.css", "viewer.css", "file-window.css"] {
+    for name in [
+        "style.css",
+        "catalog.css",
+        "catalog-styles.json",
+        "terminal.css",
+        "viewer.css",
+        "file-window.css",
+    ] {
         modules.insert(name.into(), name.into());
     }
     let mut urls = BTreeMap::new();

@@ -128,6 +128,7 @@
     color: var(--bar-interaction);
   }
 }
+/* Load after the catalog paints. */
 #navigator {
   /* Keep the search field in place as filtered and live results change height. */
   --navigator-top: max(7.5dvh, env(safe-area-inset-top));
@@ -751,6 +752,7 @@
 #navigator-retry {
   margin-block: 4px 0;
 }
+/* End deferred styles. */
 @media (max-width: 760px) {
   .bar-preferences span,
   .switch-session span {
@@ -1286,6 +1288,7 @@
 #inbox-decision-check {
   border-bottom: 1px solid var(--line);
 }
+/* Load after the catalog paints. */
 #decision-inbox {
   width: min(1040px, calc(100% - 36px));
   height: min(700px, calc(100dvh - 70px));
@@ -1619,6 +1622,7 @@ bdi.inbox-cwd {
   text-decoration: underline;
 }
 
+/* End deferred styles. */
 #host-resources {
   display: inline-flex;
   flex: none;
@@ -1840,6 +1844,7 @@ bdi.inbox-cwd {
     text-overflow: ellipsis;
   }
 }
+/* Load after the catalog paints. */
 #dialog:has(#resource-details) {
   width: min(670px, calc(100% - 24px));
   padding: 0;
@@ -2203,6 +2208,7 @@ bdi.inbox-cwd {
   }
 }
 
+/* End deferred styles. */
 #reconnect-review {
   flex: none;
   align-self: center;

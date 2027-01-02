@@ -556,6 +556,7 @@ const client = createAgentClient({
     reconnectInputs.capture(current);
   },
   onConnected(revision) {
+    ccxBoot.retryCatalogStyles?.();
     filePreviewConnected = true;
     filePreview?.connect();
     draftScope.connected();

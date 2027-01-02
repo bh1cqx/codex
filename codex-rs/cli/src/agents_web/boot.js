@@ -1938,7 +1938,42 @@ const ccxBoot = (() => {
 
 {
   const sheetSelector = 'head > link[rel="stylesheet"]';
-  let sheetSettled = false, entryPreloaded = false;
+  let sheetSettled = false, entryPreloaded = false, completingStyles;
+  function restoreFullStyles(link) {
+    return new Promise(resolve => {
+      const full = document.createElement("link");
+      full.rel = "stylesheet";
+      full.href = link.dataset.fullCss;
+      full.onload = () => { link.remove(); resolve(); };
+      full.onerror = () => {
+        full.remove();
+        const retry = () => {
+          window.removeEventListener("online", retry);
+          delete ccxBoot.retryCatalogStyles;
+          if (link.isConnected) void restoreFullStyles(link);
+        };
+        ccxBoot.retryCatalogStyles = retry;
+        window.addEventListener("online", retry, { once: true });
+        resolve();
+      };
+      link.after(full);
+    });
+  }
+  async function completeCatalogStyles(link) {
+    try {
+      const slots = Array.from(link.sheet.cssRules).filter(rule =>
+        rule.type === CSSRule.MEDIA_RULE && rule.conditionText === "all" && !rule.cssRules.length);
+      const response = await fetch(link.dataset.deferredCss, { mode: "same-origin", redirect: "error" });
+      if (!response.ok) throw Error("Catalog styles unavailable.");
+      const sections = await response.json();
+      if (!Array.isArray(sections) || sections.length !== slots.length || sections.some(rules => typeof rules !== "string"))
+        throw Error("Incomplete catalog styles.");
+      // Keep later overrides in their original cascade order.
+      slots.forEach((slot, i) => slot.insertRule(`@media all { ${sections[i]} }`));
+    } catch {
+      await restoreFullStyles(link);
+    }
+  }
   function loadModules() {
     const entry = document.getElementById("browser-app");
     const entryUrl = entry?.dataset.afterCss;
@@ -1948,7 +1983,13 @@ const ccxBoot = (() => {
     const styled = sheetSettled || sheet?.sheet || (!sheet && document.body);
     const parsed = document.readyState !== "loading";
     if (entryUrl && styled) {
-      if (parsed) {
+      if (sheet?.dataset.deferredCss && !completingStyles) {
+        completingStyles = completeCatalogStyles(sheet).then(() => {
+          delete sheet.dataset.deferredCss;
+          loadModules();
+        });
+      }
+      if (parsed && !sheet?.dataset.deferredCss) {
         delete entry.dataset.afterCss;
         entry.src = entryUrl;
       } else if (!entryPreloaded) {

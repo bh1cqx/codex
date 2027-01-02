@@ -863,6 +863,9 @@ async fn browser_assets_report_the_same_revision_in_each_window() -> anyhow::Res
     ] {
         let response = static_asset(location.parse()?, HeaderMap::new()).await;
         let expected = match location {
+            _ if entry_attr == "data-after-css" => {
+                format!("<{}>; rel=preload; as=style", urls["/catalog.css"])
+            }
             "/?view=file" => format!(
                 "{hints}, <{}>; rel=preload; as=style, </file-preview.js>; rel=preload; as=script; crossorigin=anonymous",
                 urls["/file-window.css"]
@@ -1073,7 +1076,9 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         .split_once("</script>")
         .context("boot script end")?;
     let style = format!(
-        r#"<link rel="stylesheet" href="{}" />"#,
+        r#"<link rel="stylesheet" href="{}" data-deferred-css="{}" data-full-css="{}" />"#,
+        ASSET_MANIFEST.urls["/catalog.css"],
+        ASSET_MANIFEST.urls["/catalog-styles.json"],
         ASSET_MANIFEST.urls["/style.css"]
     );
     let (_, after_style) = after_boot
@@ -1148,6 +1153,8 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
     assert_eq!(panel.text().await?, include_str!("resource-details.js"));
     for (path, body) in JS_MODULES.iter().copied().chain([
         ("/style.css", STYLESHEET),
+        ("/catalog.css", CATALOG_STYLESHEET),
+        ("/catalog-styles.json", DEFERRED_CATALOG_STYLES),
         ("/terminal.css", TERMINAL_STYLESHEET),
         ("/viewer.css", VIEWER_STYLESHEET),
         ("/file-window.css", FILE_WINDOW_STYLESHEET),
@@ -1174,7 +1181,7 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         } else {
             assert_eq!(
                 html.contains(&format!(r#"href="{url}""#)),
-                path == "/style.css"
+                path == "/catalog.css"
             );
         }
         let response = get(&url).send().await?;
@@ -1185,6 +1192,14 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         );
         assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
     }
+    let mut catalog = CATALOG_STYLESHEET.split("@media all {}\n");
+    let mut full = String::from(catalog.next().context("first catalog section")?);
+    for section in serde_json::from_str::<Vec<String>>(DEFERRED_CATALOG_STYLES)? {
+        full.push_str(&section);
+        full.push_str(catalog.next().context("deferred catalog section")?);
+    }
+    assert_eq!(catalog.next(), None);
+    assert_eq!(full, STYLESHEET);
     assert!(FILE_WINDOW_STYLESHEET.contains("#file-preview[open]"));
     assert!(FILE_WINDOW_STYLESHEET.contains(".viewer-wrap"));
     assert!(!FILE_WINDOW_STYLESHEET.contains(".diff-patch"));

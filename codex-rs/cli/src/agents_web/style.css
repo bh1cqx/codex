@@ -3472,6 +3472,7 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   max-inline-size: calc(100% - 2 * var(--history-inset));
   padding-block: 10px;
 }
+/* Load after the catalog paints. */
 #session-goal {
   flex: none;
   min-inline-size: 0;
@@ -3963,11 +3964,13 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
     contain-intrinsic-block-size: auto 110em;
   }
 }
+/* End deferred styles. */
 .rich p,
 .plain {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Load after the catalog paints. */
 .user-content > .plain {
   font-size: var(--prompt-font-size, calc(1em - 1px));
   line-height: 1.5;
@@ -4946,6 +4949,7 @@ approval-command[data-wrap] code {
     gap: 4px;
   }
 }
+/* End deferred styles. */
 .answer-field {
   width: 100%;
   min-height: 44px;

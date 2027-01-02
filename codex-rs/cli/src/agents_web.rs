@@ -656,6 +656,9 @@ const UI_REVISION: &str = include_str!(concat!(env!("OUT_DIR"), "/web-revision")
 const BOOT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/boot.js"));
 const UI_REVISION_HEADER: &str = "x-codex-web-revision";
 const STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/style.css"));
+const CATALOG_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/catalog.css"));
+const DEFERRED_CATALOG_STYLES: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/catalog-styles.json"));
 const VIEWER_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/viewer.css"));
 const FILE_WINDOW_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/file-window.css"));
 const TERMINAL_STYLESHEET: &str = include_str!(concat!(env!("OUT_DIR"), "/terminal.css"));
@@ -697,6 +700,10 @@ macro_rules! web_modules {
 include!(concat!(env!("OUT_DIR"), "/web-modules.rs"));
 
 static CSS_ASSET: LazyLock<StaticAsset> = LazyLock::new(|| bundled_asset!(STYLESHEET, "style.css"));
+static CATALOG_CSS_ASSET: LazyLock<StaticAsset> =
+    LazyLock::new(|| bundled_asset!(CATALOG_STYLESHEET, "catalog.css"));
+static DEFERRED_CATALOG_ASSET: LazyLock<StaticAsset> =
+    LazyLock::new(|| bundled_asset!(DEFERRED_CATALOG_STYLES, "catalog-styles.json"));
 static VIEWER_CSS_ASSET: LazyLock<StaticAsset> =
     LazyLock::new(|| bundled_asset!(VIEWER_STYLESHEET, "viewer.css"));
 static FILE_WINDOW_CSS_ASSET: LazyLock<StaticAsset> =
@@ -716,6 +723,14 @@ static ASSET_MANIFEST: LazyLock<AssetManifest> = LazyLock::new(|| {
         (
             "/style.css",
             include_str!(concat!(env!("OUT_DIR"), "/style.css.sha256")),
+        ),
+        (
+            "/catalog.css",
+            include_str!(concat!(env!("OUT_DIR"), "/catalog.css.sha256")),
+        ),
+        (
+            "/catalog-styles.json",
+            include_str!(concat!(env!("OUT_DIR"), "/catalog-styles.json.sha256")),
         ),
         (
             "/file-window.css",
@@ -794,6 +809,14 @@ static STYLESHEET_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
     HeaderValue::from_str(&format!(
         "<{}>; rel=preload; as=style",
         ASSET_MANIFEST.urls["/style.css"]
+    ))
+    .expect("bundled asset URLs are valid header values")
+});
+
+static CATALOG_STYLESHEET_PRELOAD: LazyLock<HeaderValue> = LazyLock::new(|| {
+    HeaderValue::from_str(&format!(
+        "<{}>; rel=preload; as=style",
+        ASSET_MANIFEST.urls["/catalog.css"]
     ))
     .expect("bundled asset URLs are valid header values")
 });
@@ -940,6 +963,7 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
             let mut params =
                 url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes());
             let index = if params.clone().all(|(name, _)| name == "open") {
+                preload = &CATALOG_STYLESHEET_PRELOAD;
                 0
             } else {
                 let view = params.find(|(name, _)| name == "view");
@@ -961,6 +985,8 @@ async fn static_asset(uri: http::Uri, headers: HeaderMap) -> Response {
         "/viewer.css" => (&*VIEWER_CSS_ASSET, "text/css; charset=utf-8"),
         "/file-window.css" => (&*FILE_WINDOW_CSS_ASSET, "text/css; charset=utf-8"),
         "/style.css" => (&*CSS_ASSET, "text/css; charset=utf-8"),
+        "/catalog.css" => (&*CATALOG_CSS_ASSET, "text/css; charset=utf-8"),
+        "/catalog-styles.json" => (&*DEFERRED_CATALOG_ASSET, "application/json"),
         "/terminal.css" => (&*TERMINAL_CSS_ASSET, "text/css; charset=utf-8"),
         path => match JS_ASSETS.get(path) {
             Some(asset) => (asset, "text/javascript; charset=utf-8"),
