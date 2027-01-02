@@ -7862,6 +7862,53 @@ test("an active legacy page without a cursor still recovers earlier instances of
   assert.equal(client.state.hasOlderTurns,false);
 });
 
+test("a hidden session defers its older page and retires a superseded read", async t => {
+  const doc = globalThis.document = { hidden: true };
+  t.after(() => { delete globalThis.document; });
+  const scheduled = [], pages = [];
+  const { client } = await fixture(t, (peer, req) => {
+    const id = req.params?.threadId;
+    if (req.method === "thread/resume") peer.respond(req, {
+      thread: row(id, 1, { historyMode: "paginated" }),
+      initialTurnsPage: page([turn("latest", [assistant("reply", "An update")])], "older-" + id),
+    });
+    else if (req.method === "thread/turns/list" && req.params.cursor === "older-" + id) {
+      pages.push(id);
+      peer.respond(req, page([turn("earlier")]));
+    } else return false;
+    return true;
+  }, { scheduleHistory(read, purpose) {
+    if (purpose === "catalog") read();
+    else scheduled.push(read);
+  } });
+  await client.openThread("one");
+  const first = client.initialHistory;
+  assert.equal(scheduled.length, 0);
+  assert.deepEqual(pages, []);
+  doc.hidden = false;
+  client.resumeVisibleHistory();
+  const stale = scheduled.shift();
+  doc.hidden = true;
+  await client.openThread("two");
+  await first;
+  stale();
+  client.resumeVisibleHistory();
+  assert.equal(scheduled.length, 0);
+  doc.hidden = false;
+  client.resumeVisibleHistory();
+  client.resumeVisibleHistory();
+  assert.equal(scheduled.length, 1);
+  doc.hidden = true;
+  scheduled.shift()();
+  assert.deepEqual(pages, []);
+  doc.hidden = false;
+  client.resumeVisibleHistory();
+  scheduled.shift()();
+  await client.initialHistory;
+  assert.deepEqual(pages, ["two"]);
+  assert.deepEqual(client.state.turns.map(t => t.id), ["earlier", "latest"]);
+});
+
 test("a long opening turn leaves earlier paginated history available on demand", async t => {
   const items = Array.from({ length: 80 }, (_, i) => assistant(`reply-${i}`, "An update"));
   const older = [];

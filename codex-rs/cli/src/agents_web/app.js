@@ -23733,6 +23733,7 @@ document.addEventListener("visibilitychange", () => {
     if (!catalogViewHidden) rememberCatalogView();
   } else {
     if (state?.loadingThread) schedule();
+    client.resumeVisibleHistory();
     retryVisibleConnection();
     checkViewedResult();
   }

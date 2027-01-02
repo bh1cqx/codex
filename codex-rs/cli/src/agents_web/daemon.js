@@ -3038,7 +3038,7 @@ export function createAgentClient({
       changed();
     }
   }
-  let olderCursor, olderRequest, initialHistory;
+  let olderCursor, olderRequest, initialHistory, initialPageTask;
   const streamedItemPositions = new WeakMap();
   const executingToolByItems = new WeakMap();
 
@@ -9269,7 +9269,27 @@ export function createAgentClient({
     drainQueueVisit = null;
   }
 
+  function discardInitialPage() {
+    initialPageTask?.done();
+    initialPageTask = null;
+  }
+
+  function resumeVisibleHistory() {
+    const task = initialPageTask;
+    // A legacy resume may need its unpaged history to distinguish repeated turn IDs.
+    if (!task || task.scheduled || (task.paginated && globalThis.document?.hidden)) return;
+    task.scheduled = true;
+    scheduleHistory(() => {
+      if (initialPageTask !== task) return;
+      task.scheduled = false;
+      if (task.paginated && globalThis.document?.hidden) return;
+      initialPageTask = null;
+      task.read();
+    });
+  }
+
   function clearThread() {
+    discardInitialPage();
     openingPreview = null;
     worktreeCommand = undefined;
     worktreeScopeChanged = false;
@@ -9627,18 +9647,18 @@ export function createAgentClient({
             (thread.historyMode !== "paginated" || recent.length !== 1 || latest.items.length < INITIAL_HISTORY_ITEM_BUDGET);
           if (!earlier && (prefetchOlder || checkLegacyTail)) {
             const cursor = olderCursor;
+            discardInitialPage();
             initialHistory = new Promise((done) => {
-              scheduleHistory(() => {
-                const hydration =
-                  current() && olderCursor === cursor
-                    ? loadOlderTurns(Math.max(1, remaining))
-                    : Promise.resolve();
-                hydration
+              function read() {
+                if (!current() || olderCursor !== cursor) return done();
+                loadOlderTurns(Math.max(1, remaining))
                   .catch((error) => {
                     if (current()) report(error);
                   })
                   .then(done);
-              });
+              }
+              initialPageTask = { read, done, paginated: thread.historyMode === "paginated" };
+              resumeVisibleHistory();
             });
           }
         }
@@ -13249,6 +13269,7 @@ export function createAgentClient({
 
   function disconnected(peer) {
     if (peer !== socket) return;
+    discardInitialPage();
     bootCatalog = linkedLocation = null;
     state.openingMessage = null;
     directAccount = null;
@@ -14629,6 +14650,7 @@ export function createAgentClient({
     get initialHistory() {
       return initialHistory;
     },
+    resumeVisibleHistory,
     readingPageCursors,
     restoreReadingPages,
     locateStart,

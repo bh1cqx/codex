@@ -664,6 +664,45 @@ async function verifyAnswerNavigation(browser) {
   }
 }
 
+async function backgroundHistory(browser) {
+  const page = await browser.newPage();
+  const id = "00000000-0000-4000-8000-000000000073", pages = [];
+  let peer;
+  try {
+    await page.addInitScript(() => Object.defineProperty(document, "hidden", { configurable: true, value: true }));
+    await fixture([id], request => {
+      peer = request.peer;
+      const send = result => peer.send(JSON.stringify({ id: request.id, result }));
+      if (request.method === "thread/resume") send({
+        thread: { id, name: "Background session", cwd: "/sample", historyMode: "paginated",
+          status: { type: "active" }, canAcceptDirectInput: true },
+        initialTurnsPage: { data: [{ id: "live", status: "inProgress",
+          items: [{ id: "answer", type: "agentMessage", text: "Live reply." }] }], nextCursor: "prior" },
+      });
+      else if (request.method === "thread/turns/list" && request.params.cursor === "prior") {
+        pages.push(request.params.limit);
+        send({ data: [{ id: "earlier", status: "completed",
+          items: [{ id: "old", type: "agentMessage", text: "Earlier reply." }] }], nextCursor: null });
+      } else return false;
+      return true;
+    })(page);
+    await page.goto(origin + "/?view=session&thread=" + id + "#token=test");
+    await page.locator('[data-item-id="answer"]').waitFor({ state: "attached" });
+    assert.deepEqual(pages, []);
+    peer.send(JSON.stringify({ method: "item/agentMessage/delta",
+      params: { threadId: id, turnId: "live", itemId: "answer", delta: " New text." } }));
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.getByText("Earlier reply.", { exact: true }).waitFor();
+    await page.getByText("Live reply. New text.", { exact: true }).waitFor();
+    assert.deepEqual(pages, [7]);
+  } finally {
+    await page.close();
+  }
+}
+
 if (require.main === module)
   (async () => {
     const engine = process.argv.includes("--webkit") ? webkit : chromium;
@@ -673,6 +712,7 @@ if (require.main === module)
         : {},
     );
     try {
+      await backgroundHistory(browser);
       await checkEmptyFollow(browser);
       await verifyAnswerNavigation(browser);
       for (const width of [390, 1280]) await verify(browser, width);
