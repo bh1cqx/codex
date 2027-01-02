@@ -33,7 +33,9 @@ async function run(browser, mobile) {
   try {
     const sent = [],
       requests = [];
+    let socket;
     await fixture(ids, ({ peer, id, method, params }) => {
+      socket = peer;
       requests.push(params);
       if (method !== "turn/start") return false;
       sent.push(params);
@@ -87,6 +89,18 @@ async function run(browser, mobile) {
     ]);
     await list.locator("img").nth(1).waitFor();
     assert.equal(await p.evaluate(() => imageIO.writes), 2);
+    await p.evaluate(async () => {
+      const { TabAttachmentDrafts } = await import("/attachment-drafts.js");
+      const isVolatile = TabAttachmentDrafts.prototype.isVolatile;
+      window.attachmentChecks = 0;
+      TabAttachmentDrafts.prototype.isVolatile = function (file) {
+        window.attachmentChecks++;
+        return isVolatile.call(this, file);
+      };
+    });
+    socket.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: ids[0], threadName: "Renamed fixture" } }));
+    await p.locator("#conversation-title").getByText("Renamed fixture", { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.attachmentChecks), 0, "a session rename must reuse the attached file rows");
     await field.press("End");
     await field.pressSequentially(" edited");
     assert.equal(await p.evaluate(() => imageIO.writes), 2);

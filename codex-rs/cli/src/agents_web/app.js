@@ -18762,8 +18762,10 @@ async function runCommand(name, args, manual = false, parts, deliveryId) {
   }
 }
 
+let renderedAttachments, attachmentButtonsDisabled, attachmentReattachDisabled;
 let attachmentUpdatePending = false;
 function attachmentDraftChanged(thread) {
+  if (!thread || thread === state?.selectedId) renderedAttachments = undefined;
   if (thread && thread === state?.selectedId && !attachmentUpdatePending) {
     attachmentUpdatePending = true;
     // A suspended animation frame must not keep a saved attachment from being sent.
@@ -18771,8 +18773,9 @@ function attachmentDraftChanged(thread) {
       attachmentUpdatePending = false;
       if (!state?.selectedId || selected !== state.selectedId || accountResetting || draftScope.pending) return;
       const images = attachmentsFor(selected);
-      renderAttachments(images);
-      renderDraftActions(canCompose(true), images);
+      const writable = canCompose(true);
+      renderComposerAttachments(images, writable, canDraftWhileWaiting());
+      renderDraftActions(writable, images);
     });
   }
   schedule();
@@ -19025,8 +19028,20 @@ function addFiles(files, replacementId) {
     }
   });
 }
-function renderAttachments(images) {
+function renderComposerAttachments(images, writable, waitingDraft) {
+  const disabled = messageBox.readOnly || sending.get(state.selectedId) === "command";
+  const reattachDisabled = disabled || (!writable && !waitingDraft);
+  if (images === renderedAttachments && disabled === attachmentButtonsDisabled &&
+      reattachDisabled === attachmentReattachDisabled) return;
   const list = $("attachments");
+  if (images !== renderedAttachments) renderAttachments(list, images);
+  renderedAttachments = images;
+  attachmentButtonsDisabled = disabled;
+  attachmentReattachDisabled = reattachDisabled;
+  for (const action of list.querySelectorAll("button"))
+    action.disabled = action.classList.contains("reattach-image") ? reattachDisabled : disabled;
+}
+function renderAttachments(list, images) {
   list.hidden = !images.length;
   reconcile(
     list,
@@ -19304,7 +19319,7 @@ function composerState() {
   if (!reopen.hidden) setText(reopen, waitingDraft ? "Retry write access" : "Reopen session");
   reopen.disabled = !online || state.loadingThread || client.waitingForWriterRelease || pendingButtons.has(reopen);
   const images = attachmentsFor(state.selectedId);
-  renderAttachments(images);
+  renderComposerAttachments(images, writable, waitingDraft);
   undoAttachment.hidden = !canUndoAttachment();
   if (!undoAttachment.hidden) {
     const label = `Undo removal of ${removedAttachment.image.name}`;
@@ -19317,11 +19332,6 @@ function composerState() {
       messageBox.readOnly ||
       sending.get(selected) === "command";
   }
-  for (const action of $("attachments").querySelectorAll("button"))
-    action.disabled =
-      messageBox.readOnly ||
-      sending.get(state.selectedId) === "command" ||
-      (!writable && !waitingDraft && action.classList.contains("reattach-image"));
   $("attach-image").disabled = !writable && !waitingDraft;
   renderDraftActions(writable, images);
   $("command-trigger").disabled = $("skill-trigger").disabled =
