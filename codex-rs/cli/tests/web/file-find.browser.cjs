@@ -446,6 +446,26 @@ async function verify(browser, mobile, detached) {
     await pane.locator("pre.preview-source").waitFor();
     await page.keyboard.press("Control+f");
     await query.waitFor();
+    await pane.evaluate(box => {
+      const next = TreeWalker.prototype.nextNode;
+      window.sourceVisits = [];
+      TreeWalker.prototype.nextNode = function () {
+        const node = next.call(this);
+        if (node && box.contains(this.root)) window.sourceVisits.push(node);
+        return node;
+      };
+      window.restoreWalker = () => { TreeWalker.prototype.nextNode = next; };
+    });
+    await query.fill("missing source phrase");
+    await count("No matches");
+    assert.equal(await page.evaluate(() => window.sourceVisits.length), 0);
+    await query.fill("function main");
+    await count("1 of 1");
+    assert.equal(await highlighted(), "function main");
+    assert(await page.evaluate(() => {
+      window.restoreWalker();
+      return !window.sourceVisits.some(node => node.textContent.includes("source_cobalt"));
+    }));
     await query.fill("source_cobalt");
     await count("1 of 1");
     await hit(wholeWords);
@@ -469,6 +489,16 @@ async function verify(browser, mobile, detached) {
     assert.equal(await onePerLine.isChecked(), false);
     await query.fill("cobalt");
     await count("1 of 6");
+    await hit(close);
+    await pane.locator("code .tool-token-string").last().evaluate(span => {
+      const text = span.firstChild;
+      const term = "COBALT";
+      const start = text.data.indexOf(term);
+      getSelection().setBaseAndExtent(text, start, text, start + term.length);
+    });
+    await hit(find);
+    assert.equal(await query.inputValue(), "COBALT");
+    await count("6 of 6");
     await page.goBack();
     await pane
       .getByRole("link", { name: "Source file", exact: true })

@@ -491,10 +491,32 @@ function samePreview(a, b) {
   );
 }
 
+const renderedSourceText = new WeakMap();
+
 // Preserve inline formatting boundaries but keep separate paragraphs, cells and code blocks apart.
 function previewSearchText(pane, tableRows) {
   const parts = [];
   if (pane.firstElementChild?.classList.contains("preview-empty")) return { text: "", parts };
+  const source = renderedSourceText.get(pane.firstElementChild);
+  if (source !== undefined) {
+    const walker = document.createTreeWalker(pane.firstElementChild, NodeFilter.SHOW_TEXT);
+    let end = 0;
+    return {
+      text: source,
+      parts,
+      // Map syntax spans up to the displayed match or the reader's selection.
+      indexThrough(offset, selectedNode) {
+        while (end < offset && walker.nextNode()) {
+          const node = walker.currentNode;
+          if (!node.length) continue;
+          const part = { node, start: end };
+          parts.push(part);
+          end += node.length;
+          if (node === selectedNode) return part;
+        }
+      },
+    };
+  }
   let text = "";
   if (tableRows) {
     // Every column uses offsets in the same row-major text.
@@ -1343,6 +1365,7 @@ export function installFilePreview({
     if (!matches.starts.length) return;
     const start = matches.starts[matchIndex],
       end = matches.ends[matchIndex];
+    searchBody.indexThrough?.(end);
     const first = searchTextPart(searchBody.parts, start);
     const last = searchTextPart(searchBody.parts, end - 1);
     const textNode = part => part.node ?? searchBody.table.rows[part.row].cells[part.column].firstChild;
@@ -1442,7 +1465,8 @@ export function installFilePreview({
           const row = cell?.parentElement?.rowIndex;
           part = searchBody.columns[cell?.cellIndex]?.find(field => field.row === row);
         } else {
-          part = searchBody.parts.find(({ node }) => node === range.startContainer);
+          part = searchBody.parts.find(({ node }) => node === range.startContainer) ??
+            searchBody.indexThrough?.(searchBody.text.length, range.startContainer);
         }
         const at = part && part.start + range.startOffset;
         if (at !== undefined && searchBody.text.startsWith(text, at)) {
@@ -2377,6 +2401,7 @@ export function installFilePreview({
       body.append(code);
       const text = showFormatted ? formatted.text : requested || position.lineHash === undefined ? data.text : gitSourceText(data);
       highlightToolText(code, text, syntax, { filePreview: true });
+      renderedSourceText.set(body, text);
       if (!requested && !showFormatted && current.line && current.lineHash === undefined) {
         const span = previewLineSpan(text, current.line, current.endLine);
         const missingEnd = span && position.endLine > span.endLine;
