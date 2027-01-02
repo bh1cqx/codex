@@ -706,7 +706,7 @@ const client = createAgentClient({
       rowMenu.dismissPending(false);
       catalogReturnInteraction = null;
       // Rendering can wait a frame. Conceal the departing transcript before switching the draft.
-      $("history").hidden = Boolean(selected && next.selectedId && disclosureThread !== next.selectedId);
+      $("history").toggleAttribute("data-switching-session", Boolean(selected && next.selectedId && disclosureThread !== next.selectedId));
       selected = next.selectedId;
       messageBox.value = readDraft(selected);
       composerState();
@@ -15690,7 +15690,7 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
   if (disclosureThread !== state.selectedId) {
     disclosureThread = state.selectedId;
     reconcile($("messages"), []);
-    $("history").hidden = false;
+    $("history").removeAttribute("data-switching-session");
     toolChoices.clear();
     groupChoices.clear();
   }

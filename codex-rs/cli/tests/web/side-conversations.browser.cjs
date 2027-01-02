@@ -1274,7 +1274,7 @@ async function sideOwnerBeforePaint(browser) {
     const transition = await page.evaluate(() => ({
       draft:document.getElementById("message").value,
       interactive:!document.getElementById("message").disabled && !document.getElementById("message").readOnly,
-      old:[...document.querySelectorAll("#messages article")].some(a=>a.getClientRects().length && a.textContent.includes("Saved side response")),
+      old:[...document.querySelectorAll("#messages article")].some(a=>a.checkVisibility({ visibilityProperty: true }) && a.textContent.includes("Saved side response")),
     }));
     assert(!transition.old, "the destination displayed the previous side's history");
     assert(transition.interactive, "a confirmed side should accept a draft before its scheduled render");

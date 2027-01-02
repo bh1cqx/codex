@@ -3468,6 +3468,9 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   overflow-anchor: none;
   scrollbar-gutter: stable;
 }
+.history[data-switching-session] {
+  visibility: hidden;
+}
 .history > .reading-width {
   max-inline-size: calc(100% - 2 * var(--history-inset));
   padding-block: 10px;
