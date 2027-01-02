@@ -35,7 +35,9 @@ enum ReadMode {
 
 enum QueueResponse {
     Success,
-    Linked,
+    Linked {
+        parent: Option<&'static str>,
+    },
     Read {
         mode: ReadMode,
         wrong_id: bool,
@@ -133,14 +135,14 @@ where
     let initialized: Value = serde_json::from_str(initialized.to_text()?)?;
     assert_eq!(initialized["method"], "initialized");
 
-    if matches!(response, QueueResponse::Linked) {
+    if let QueueResponse::Linked { parent } = response {
         let check = websocket
             .next()
             .await
             .context("missing linked-session check")??;
         let check: Value = serde_json::from_str(check.to_text()?)?;
         assert_eq!(check["method"], "thread/savedMembership");
-        assert_eq!(check["params"]["threadId"], THREAD_ID);
+        assert_eq!(check["params"]["threadId"], parent.unwrap_or(THREAD_ID));
         assert!(check["params"]["includeSideWorkspace"].is_null());
         assert!(check["params"]["includeLatestReply"].is_null());
         websocket
@@ -148,6 +150,36 @@ where
                 json!({"id":check["id"],"result":{"visible":true}}).to_string(),
             ))
             .await?;
+        if let Some(parent) = parent {
+            let page = websocket
+                .next()
+                .await
+                .context("missing child catalog lookup")??;
+            let page: Value = serde_json::from_str(page.to_text()?)?;
+            assert_eq!(page["method"], "thread/list");
+            assert_eq!(page["params"]["currentAccountOnly"], true);
+            assert_eq!(page["params"]["archived"], false);
+            assert_eq!(page["params"]["includedThreadIds"], json!([THREAD_ID]));
+            assert_eq!(page["params"]["attachedToThreadId"], parent);
+            let row = json!({
+                "id": THREAD_ID,
+                "sessionId": THREAD_ID,
+                "attachedToThreadId": parent,
+                "threadSource": "tui_side_chat",
+                "ephemeral": false,
+                "cwd": "/notes",
+                "source": "cli",
+                "cliVersion": "test",
+                "modelProvider": "example",
+                "createdAt": 1,
+                "updatedAt": 2,
+                "preview": "",
+                "status": {"type": "idle"},
+                "turns": [],
+            });
+            let reply = json!({"id": page["id"], "result": {"data": [row], "nextCursor": null}});
+            websocket.send(Message::text(reply.to_string())).await?;
+        }
     }
     if matches!(
         response,
@@ -306,7 +338,7 @@ where
             ]}
         }),
         QueueResponse::Success
-        | QueueResponse::Linked
+        | QueueResponse::Linked { .. }
         | QueueResponse::ResumeRejected { .. }
         | QueueResponse::SameIdDifferentInput => json!({
             "id": request["id"],
@@ -441,13 +473,16 @@ async fn queue_submits_message_to_remote_app_server() -> Result<()> {
 
 #[tokio::test]
 async fn queue_uses_the_linked_conversation_before_the_session_shell_default() -> Result<()> {
-    let (output, request) = run_remote_queue_command(QueueResponse::Linked, None).await?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(request["params"]["threadId"], THREAD_ID);
+    for parent in [None, Some("00000000-0000-4000-8000-000000000001")] {
+        let (output, request) =
+            run_remote_queue_command(QueueResponse::Linked { parent }, None).await?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(request["params"]["threadId"], THREAD_ID);
+    }
     Ok(())
 }
 
@@ -788,7 +823,17 @@ async fn run_remote_queue_command(
     let remote_first = matches!(response, QueueResponse::MethodNotFound);
     let resume = matches!(response, QueueResponse::ResumeRejected { .. });
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
-    let linked = matches!(response, QueueResponse::Linked);
+    let link = match response {
+        QueueResponse::Linked {
+            parent: Some(parent),
+        } => Some(format!(
+            "https://ccx.example/?thread={parent}&side={THREAD_ID}"
+        )),
+        QueueResponse::Linked { parent: None } => Some(format!(
+            "https://ccx.example/?thread={THREAD_ID}&focusTurn=earlier"
+        )),
+        _ => None,
+    };
     let read = matches!(response, QueueResponse::Read { .. });
     let remove = matches!(response, QueueResponse::Remove(_));
     let edit = matches!(response, QueueResponse::Edit(_));
@@ -835,15 +880,12 @@ async fn run_remote_queue_command(
         .args(resume.then_some("--resume"));
     if stdin.is_some() {
         command.env(CODEX_THREAD_ID_ENV_VAR, THREAD_ID);
-    } else if linked {
+    } else if let Some(link) = link {
         command.env(
             CODEX_THREAD_ID_ENV_VAR,
             "00000000-0000-4000-8000-000000000002",
         );
-        command.args([
-            "--from-link",
-            &format!("https://ccx.example/?thread={THREAD_ID}&focusTurn=earlier"),
-        ]);
+        command.args(["--from-link", &link]);
     } else {
         command.args(["--thread", THREAD_ID]);
     }
