@@ -243,6 +243,12 @@ function* sourceTokens(source, language) {
   }
 }
 
+function retainText(node, value) {
+  if (node?.nodeType !== 3 || !value.startsWith(node.data)) return false;
+  if (value.length > node.length) node.appendData(value.slice(node.length));
+  return true;
+}
+
 export function highlightToolText(
   pre,
   source,
@@ -269,24 +275,43 @@ export function highlightToolText(
     (!extra && !["shell", "python", "json"].includes(syntax)) ||
     source.length > (filePreview ? MAX_FILE_SOURCE : MAX_SOURCE)
   ) {
-    pre.textContent = source;
+    if (!pre.firstChild || pre.firstChild.nextSibling || !retainText(pre.firstChild, source))
+      pre.textContent = source;
     return;
   }
   const doc = pre.ownerDocument;
   const fragment = doc.createDocumentFragment();
+  let current = pre.firstChild;
+  function append(value, kind) {
+    const cls = kind && `tool-token-${kind}`;
+    const text = cls ? current?.className === cls && current.firstChild : current;
+    if (!fragment.firstChild && retainText(text, value)) {
+      current = current.nextSibling;
+    } else if (cls) {
+      const node = doc.createElement("span");
+      node.className = cls;
+      node.textContent = value;
+      fragment.append(node);
+    } else fragment.append(value);
+  }
   let start = 0,
     count = 0;
   for (const token of extra
     ? fileTokens(source, syntax)
     : sourceTokens(source, syntax)) {
     if (++count > MAX_TOKENS) break;
-    if (start < token.start) fragment.append(source.slice(start, token.start));
-    const node = doc.createElement("span");
-    node.className = `tool-token-${token.kind}`;
-    node.textContent = source.slice(token.start, token.end);
-    fragment.append(node);
+    if (start < token.start) append(source.slice(start, token.start));
+    append(source.slice(token.start, token.end), token.kind);
     start = token.end;
   }
-  if (start < source.length) fragment.append(source.slice(start));
-  pre.replaceChildren(fragment);
+  if (start < source.length) append(source.slice(start));
+  if (!pre.firstChild) pre.replaceChildren(fragment);
+  else {
+    while (current) {
+      const next = current.nextSibling;
+      current.remove();
+      current = next;
+    }
+    if (fragment.firstChild) pre.append(fragment);
+  }
 }

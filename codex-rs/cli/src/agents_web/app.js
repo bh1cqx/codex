@@ -10598,18 +10598,25 @@ function inlineText(
   }
   appendPlain(text.length);
 }
-function fencedCode(language, text, inTranscript) {
+function fencedCode(language, text, inTranscript, defer) {
   const block = el("div", "code-block");
   block.dataset.language = language;
+  block.codeText = text;
+  if (!defer) fillFencedCode(block, inTranscript);
+  return block;
+}
+function fillFencedCode(block, inTranscript) {
+  const { language } = block.dataset;
   const header = el("div", "code-header");
   if (language) header.append(el("span", "", language));
   const copy = button("Copy", "copy-code", async () => {
+    const text = block.codeText;
     const copied = await copyText(
       text,
       "Code copied",
       "Copy this code block",
       true,
-      () => copy.getClientRects().length > 0,
+      () => block.codeText === text && copy.getClientRects().length > 0,
     );
     if (copied === undefined) return;
     copy.textContent = copied ? "Copied" : "Copy";
@@ -10618,17 +10625,28 @@ function fencedCode(language, text, inTranscript) {
   copy.setAttribute("aria-label", "Copy code");
   header.append(copy);
   if (inTranscript)
-    header.append(slackShareButton("code", "snippet-slack", () => text));
+    header.append(slackShareButton("code", "snippet-slack", () => block.codeText));
   block.append(header);
-  if (["diff", "patch"].includes(language)) block.append(diffBlock(text));
+  if (["diff", "patch"].includes(language)) block.append(diffBlock(block.codeText));
   else {
     const pre = el("pre");
     const code = el("code");
-    highlightToolText(code, text, language);
+    highlightToolText(code, block.codeText, language);
     pre.append(code);
     block.append(pre);
   }
-  return block;
+}
+function updateFencedCode(block, text) {
+  if (text === block.codeText) return;
+  const pre = block.lastElementChild;
+  if (pre.classList.contains("diff")) updateMarkdownChildren(pre, diffBlock(text));
+  else highlightToolText(pre.firstElementChild, text, block.dataset.language);
+  block.codeText = text;
+  const copy = block.firstElementChild.querySelector(".copy-code");
+  if (copy.textContent !== "Copy") {
+    copy.textContent = "Copy";
+    copy.setAttribute("aria-label", "Copy code");
+  }
 }
 function tableCells(line) {
   if (!line?.includes("|")) return null;
@@ -10710,7 +10728,7 @@ class MarkdownTableScroll extends HTMLElement {
 }
 customElements.define("markdown-table-scroll", MarkdownTableScroll);
 
-function markdown(text, documentTarget, citations, ranges = false, tail, fileEnvironment) {
+function markdown(text, documentTarget, citations, ranges = false, tail, fileEnvironment, deferCode = false) {
   const inline = (parent, part) =>
     inlineText(parent, part, documentTarget, true, citations, ranges, fileEnvironment);
   const body = el("div", "rich");
@@ -10758,6 +10776,7 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
           fence[2],
           code.join("\n") + (i < lines.length && code.length ? "\n" : ""),
           !documentTarget,
+          deferCode,
         ),
       );
       markBlockEnd(i);
@@ -10973,6 +10992,7 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     true,
     tail,
     fileEnvironment,
+    Boolean(body),
   );
   // A paragraph already on screen may contain the reader's selection or focused link.
   if (!live && !body && text?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
@@ -11904,6 +11924,14 @@ function toolStatus(item) {
 // Keep selected text and focused links in the unchanged prefix when later Markdown arrives.
 function updateMarkdownChildren(parent, fresh, current = parent.firstChild) {
   for (const next of [...fresh.childNodes]) {
+    if (next.codeText !== undefined && !next.firstChild) {
+      if (current?.codeText !== undefined && current.dataset.language === next.dataset.language) {
+        updateFencedCode(current, next.codeText);
+        current = current.nextSibling;
+        continue;
+      }
+      fillFencedCode(next, true);
+    }
     if (!current) {
       parent.append(next);
       continue;
@@ -11934,6 +11962,7 @@ function updateMarkdownChildren(parent, fresh, current = parent.firstChild) {
     } else if (
       previous.cloneNode(false).isEqualNode(next.cloneNode(false)) &&
       (["P", "UL", "OL", "LI", "BLOCKQUOTE", "THEAD", "TBODY", "TR", "TH", "TD"].includes(previous.nodeName) ||
+        (parent.matches("pre.diff") && previous.nodeName === "SPAN") ||
         previous.querySelector?.('.markdown-image-toggle[aria-expanded="true"]'))
     ) {
       updateMarkdownChildren(previous, next);

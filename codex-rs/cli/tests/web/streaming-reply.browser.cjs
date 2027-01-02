@@ -248,28 +248,67 @@ async function verify(browser, phone) {
     );
     append("](src/example.rs)");
     await page.locator(rich).getByRole("link", { name: "Local" }).waitFor();
-    append("\n\n```sh\necho current");
+    const prefix = "echo recorded output\n".repeat(70);
+    append("\n\n```sh\n" + prefix + "echo current");
     await page
       .locator(rich)
       .locator("pre")
       .getByText(/current/)
       .waitFor();
+    const block = page.locator(rich + " .code-block");
+    const copy = block.locator(".copy-code");
+    await copy.evaluate(button => button.focus({ preventScroll: true }));
+    await block.evaluate(box => {
+      const pre = box.querySelector("pre");
+      pre.scrollTop = 70;
+      const token = pre.querySelector(".tool-token-command").firstChild;
+      const selection = getSelection();
+      selection.setBaseAndExtent(token, 0, token, token.length);
+      window.readingCode = { pre, token, top: pre.scrollTop };
+      window.newCodeBlocks = 0;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async text => { window.copiedCode = text; } },
+      });
+    });
     append(" value\r\n\r\nmore");
     await page.locator(rich).locator("pre").getByText(/more/).waitFor();
+    assert.deepEqual(await block.evaluate(box => [
+      box.querySelector("pre") === readingCode.pre,
+      readingCode.top > 0 && readingCode.pre.scrollTop === readingCode.top,
+      getSelection().anchorNode === readingCode.token && getSelection().toString(),
+      document.activeElement === box.querySelector(".copy-code"), window.newCodeBlocks,
+    ]), [true, true, "echo", true, 0]);
+    await copy.press("Enter");
+    await block.getByRole("button", { name: "Code copied" }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedCode), prefix + "echo current value\n\nmore");
     append(" lines\r\n```");
     await page.waitForFunction(
-      () =>
+      prefix =>
         document.querySelector('[data-item-id="reply"] pre')?.textContent ===
-        "echo current value\n\nmore lines\n",
+        prefix + "echo current value\n\nmore lines\n",
+      prefix,
     );
+    assert.equal(await copy.getAttribute("aria-label"), "Copy code");
     append(" still inside");
     await page.locator(rich).locator("pre").getByText(/still inside/).waitFor();
     append("\r\n```\r\n");
     await page.waitForFunction(
-      () =>
+      prefix =>
         document.querySelector('[data-item-id="reply"] pre')?.textContent ===
-        "echo current value\n\nmore lines\n``` still inside\n",
+        prefix + "echo current value\n\nmore lines\n``` still inside\n",
+      prefix,
     );
+    append('~~~json\n{"reading"');
+    const json = page.locator(rich + ' .code-block[data-language="json"]');
+    await json.locator(".tool-token-string").filter({ hasText: '"reading"' }).waitFor();
+    append(': true}\n~~~\n~~~diff\n+First line');
+    await json.locator(".tool-token-key").filter({ hasText: '"reading"' }).waitFor();
+    const diff = page.locator(rich + " pre.diff");
+    await diff.getByText("+First line", { exact: true }).waitFor();
+    await diff.evaluate(pre => { window.diffText = pre.firstChild.firstChild; });
+    append("\n+Second line\n~~~\n");
+    await diff.getByText(/Second line/).waitFor();
+    assert(await diff.evaluate(pre => pre.firstChild.firstChild === window.diffText));
     await page.evaluate(() => { window.newCodeBlocks = 0; });
     append("Column A | Column B\r\n---");
     await page.locator(rich).getByText("Column A | Column B", { exact: true }).waitFor();
