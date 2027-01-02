@@ -27,6 +27,7 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 
 #[derive(Debug, Args)]
 #[command(mut_arg("worktree", |arg| arg.hide(true)))]
@@ -137,28 +138,32 @@ pub(super) async fn run(
     let limit = search.output.limit();
     if let Some(address) = &search.links {
         let page = session_link::page_address(address)?;
-        let (main, side, turns) =
-            codex_tui::find_saved_turn_targets(target, &text, filter, direction, limit, options)
-                .await
-                .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let mut array = JsonRows::default();
-        let mut links = session_link::TurnLinkWriter::new(&page, main, side);
+        let mut links = None;
         let mut out = io::stdout().lock();
-        for turn in turns {
-            let url = links.link(&turn)?;
-            if search.output.json {
-                array.push(url, serde_json::ser::CompactFormatter)?;
-            } else {
-                let result = if search.output.jsonl {
-                    write_json_line(&mut out, &url)
+        codex_tui::visit_saved_search_turn_targets(
+            target,
+            &text,
+            filter,
+            direction,
+            limit,
+            options,
+            |main, side, turn| {
+                let links = links
+                    .get_or_insert_with(|| session_link::TurnLinkWriter::new(&page, main, side));
+                let url = links.link(turn)?;
+                if search.output.json {
+                    array.push(url, serde_json::ser::CompactFormatter)?;
+                    Ok(ControlFlow::Continue(()))
+                } else if search.output.jsonl {
+                    stream_result(write_json_line(&mut out, &url))
                 } else {
-                    writeln!(out, "{url}")
-                };
-                if stream_result(result)?.is_break() {
-                    break;
+                    stream_result(writeln!(out, "{url}"))
                 }
-            }
-        }
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         if search.output.json {
             finish_output(array.finish(out))?;
         } else {

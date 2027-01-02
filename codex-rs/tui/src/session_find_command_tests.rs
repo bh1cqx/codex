@@ -104,20 +104,90 @@ async fn turn_links_limit_distinct_turns_and_keep_the_newest_match_order() -> Re
                 }
             );
         });
-        assert_eq!(
-            matching_turn_ids(
-                &mut server,
-                &thread,
-                "tide",
-                Default::default(),
-                direction,
-                Some(2)
-            )
-            .await?,
-            expected
-        );
+        let mut ids = Vec::new();
+        visit_matching_turn_ids(
+            &mut server,
+            &thread,
+            "tide",
+            Default::default(),
+            direction,
+            Some(2),
+            |id| {
+                ids.push(id.to_owned());
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await?;
+        assert_eq!(ids, expected);
         drop(server);
         peer.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_link_replay_checks_the_written_reverse_prefix_before_emitting_more() -> Result<()> {
+    for changed in [false, true] {
+        let (mut server, mut requests) = server();
+        let thread = saved_thread(ThreadId::new())?;
+        let worker = tokio::spawn(async move {
+            for call in 0..3 {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(method) = request.operation else {
+                    panic!("expected lookup")
+                };
+                let hit = |turn: &str| {
+                    let mut hit = occurrence("item", Some(ThreadSearchRole::User));
+                    hit["turnId"] = json!(turn);
+                    hit
+                };
+                let result = match (call, *method) {
+                    (0, ClientRequest::ThreadSearchOccurrencesReverse { params, .. }) => {
+                        assert!(params.cursor.is_none());
+                        Ok(json!({"data":[hit("b"),hit("b")],"nextCursor":"more"}))
+                    }
+                    (1, ClientRequest::ThreadSearchOccurrencesReverse { params, .. }) => {
+                        assert_eq!(params.cursor.as_deref(), Some("more"));
+                        Err(error(-32601, "Method not found"))
+                    }
+                    (2, ClientRequest::ThreadSearchOccurrences { params, .. }) => {
+                        assert!(params.cursor.is_none());
+                        Ok(
+                            json!({"data":[hit("a"),hit("b"),hit(if changed { "a" } else { "b" })],"nextCursor":null}),
+                        )
+                    }
+                    _ => panic!("unexpected lookup"),
+                };
+                request.response.send(Ok(result)).unwrap();
+            }
+        });
+        let mut ids = Vec::new();
+        let result = visit_matching_turn_ids(
+            &mut server,
+            &thread,
+            "tide",
+            Default::default(),
+            SortDirection::Desc,
+            None,
+            |id| {
+                ids.push(id.to_owned());
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .await;
+        if changed {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("saved search results changed")
+            );
+            assert_eq!(ids, ["b"]);
+        } else {
+            result?;
+            assert_eq!(ids, ["b", "a"]);
+        }
+        worker.await?;
     }
     Ok(())
 }

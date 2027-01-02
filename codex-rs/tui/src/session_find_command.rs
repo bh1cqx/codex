@@ -127,33 +127,82 @@ pub async fn find_saved_turn_targets<'a>(
     limit: Option<usize>,
     options: SessionArchiveCommandOptions,
 ) -> Result<(ThreadId, Option<ThreadId>, Vec<String>)> {
-    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
-    let (main, side) = checked_link_owner(&mut server, &thread).await?;
-    let selected =
-        matching_turn_ids(&mut server, &thread, search_term, filter, direction, limit).await?;
-    if thread.history_mode == ThreadHistoryMode::Legacy {
-        check_legacy_search_ids(&mut server, &thread, &selected).await?;
-    }
+    let mut selected = Vec::new();
+    let (main, side) = visit_saved_search_turn_targets(
+        target,
+        search_term,
+        filter,
+        direction,
+        limit,
+        options,
+        |_, _, id| {
+            selected.push(id.to_owned());
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
     Ok((main, side, selected))
 }
 
-async fn matching_turn_ids(
+/// Visit distinct turn links in match order. Legacy history is checked for repeated turn IDs first.
+pub async fn visit_saved_search_turn_targets<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
+    search_term: &str,
+    filter: SavedOccurrenceFilter<'a>,
+    direction: SortDirection,
+    limit: Option<usize>,
+    options: SessionArchiveCommandOptions,
+    mut visit: impl FnMut(ThreadId, Option<ThreadId>, &str) -> io::Result<ControlFlow<()>>,
+) -> Result<(ThreadId, Option<ThreadId>)> {
+    let (mut server, thread) = open_search(target.into(), search_term, filter, options).await?;
+    let (main, side) = checked_link_owner(&mut server, &thread).await?;
+    let mut deferred = Vec::new();
+    visit_matching_turn_ids(
+        &mut server,
+        &thread,
+        search_term,
+        filter,
+        direction,
+        limit,
+        |id| {
+            if thread.history_mode == ThreadHistoryMode::Paginated {
+                visit(main, side, id)
+            } else {
+                deferred.push(id.to_owned());
+                Ok(ControlFlow::Continue(()))
+            }
+        },
+    )
+    .await?;
+    if !deferred.is_empty() {
+        check_legacy_search_ids(&mut server, &thread, &deferred).await?;
+        for id in deferred {
+            if visit(main, side, &id)?.is_break() {
+                break;
+            }
+        }
+    }
+    Ok((main, side))
+}
+
+async fn visit_matching_turn_ids(
     server: &mut AppServerSession,
     thread: &Thread,
     search_term: &str,
     filter: SavedOccurrenceFilter<'_>,
     direction: SortDirection,
     limit: Option<usize>,
-) -> Result<Vec<String>> {
-    let mut selected = Vec::new();
-    let mut seen = HashSet::new();
+    mut visit: impl FnMut(&str) -> io::Result<ControlFlow<()>>,
+) -> Result<()> {
     let mut maximum = limit.unwrap_or(usize::MAX);
     if filter.turn_id.is_some() {
         maximum = maximum.min(1);
     }
     if maximum == 0 {
-        return Ok(selected);
+        return Ok(());
     }
+    let mut seen = HashSet::new();
+    let mut prefix = Sha256::new();
     let result = stream_pages(
         server,
         &thread.id,
@@ -163,55 +212,69 @@ async fn matching_turn_ids(
         SearchLimit::DistinctTurns(maximum),
         thread.history_mode,
         |hit| {
-            if !seen.contains(&hit.turn_id) {
-                seen.insert(hit.turn_id.clone());
-                selected.push(hit.turn_id);
+            if seen.contains(&hit.turn_id) {
+                return Ok(ControlFlow::Continue(()));
             }
-            Ok(if selected.len() >= maximum {
+            if direction == SortDirection::Desc {
+                serde_json::to_writer(&mut prefix, &hit.turn_id)?;
+            }
+            let result = visit(&hit.turn_id)?;
+            seen.insert(hit.turn_id);
+            Ok(if seen.len() >= maximum {
                 ControlFlow::Break(())
             } else {
-                ControlFlow::Continue(())
+                result
             })
         },
     )
     .await;
-    if result
-        .as_ref()
-        .is_err_and(|error| direction == SortDirection::Desc && reverse_unavailable(error, filter))
-    {
-        // Keep the most recent distinct IDs while an older peer searches forwards.
-        let mut tail = BTreeSet::new();
-        let mut last_seen = HashMap::new();
-        let mut sequence = 0usize;
-        stream_pages(
-            server,
-            &thread.id,
-            search_term,
-            filter,
-            SortDirection::Asc,
-            usize::MAX,
-            thread.history_mode,
-            |hit| {
-                if let Some(previous) = last_seen.insert(hit.turn_id.clone(), sequence) {
-                    tail.remove(&(previous, hit.turn_id.clone()));
-                }
-                tail.insert((sequence, hit.turn_id));
-                sequence += 1;
-                if tail.len() > maximum
-                    && let Some((_, expired)) = tail.pop_first()
-                {
-                    last_seen.remove(&expired);
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )
-        .await?;
-        selected.clear();
-        selected.extend(tail.into_iter().rev().map(|(_, id)| id));
-    } else {
-        result?;
+    match result {
+        Err(ref error)
+            if direction == SortDirection::Desc && reverse_unavailable(error, filter) => {}
+        result => return result.map(|_| ()),
     }
-    Ok(selected)
+    // Keep the most recent distinct IDs while an older peer searches forwards.
+    let mut tail = BTreeSet::new();
+    let mut last_seen = HashMap::new();
+    let mut sequence = 0usize;
+    stream_pages(
+        server,
+        &thread.id,
+        search_term,
+        filter,
+        SortDirection::Asc,
+        usize::MAX,
+        thread.history_mode,
+        |hit| {
+            if let Some(previous) = last_seen.insert(hit.turn_id.clone(), sequence) {
+                tail.remove(&(previous, hit.turn_id.clone()));
+            }
+            tail.insert((sequence, hit.turn_id));
+            sequence += 1;
+            if tail.len() > maximum
+                && let Some((_, expired)) = tail.pop_first()
+            {
+                last_seen.remove(&expired);
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .await?;
+    // A peer may lose reverse paging after it has already sent some links.
+    let mut replay = Sha256::new();
+    for (_, id) in tail.iter().rev().take(seen.len()) {
+        serde_json::to_writer(&mut replay, id)?;
+    }
+    ensure!(
+        tail.len() >= seen.len() && prefix.finalize() == replay.finalize(),
+        "The saved search results changed while reading them. Search again."
+    );
+    for (_, id) in tail.into_iter().rev().skip(seen.len()) {
+        if visit(&id)?.is_break() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Count visible message occurrences without requesting their excerpts on supporting servers.
