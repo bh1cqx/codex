@@ -2356,15 +2356,18 @@ recentSideNav.addEventListener("keydown", event => {
   next?.focus();
 });
 let recentSideHeader, selectedSideObserver;
+function sideScrollDelta(pick) {
+  const strip = recentSideNav.getBoundingClientRect(), chip = pick.getBoundingClientRect();
+  if (!strip.width || !chip.width) return null;
+  return chip.right > strip.right ? chip.right - strip.right : Math.min(0, chip.left - strip.left);
+}
 function revealSelectedSide([entry], observer) {
   // The chooser hides this strip while switching chats.
   if (!entry.contentRect.width) return;
   observer.disconnect();
   const pick = recentSideNav.querySelector('[aria-current="page"]');
-  if (!pick) return;
-  const strip = recentSideNav.getBoundingClientRect(), chip = pick.getBoundingClientRect();
-  if (chip.right > strip.right) recentSideNav.scrollLeft += chip.right - strip.right;
-  else if (chip.left < strip.left) recentSideNav.scrollLeft += chip.left - strip.left;
+  const delta = pick && sideScrollDelta(pick);
+  if (delta) recentSideNav.scrollLeft += delta;
 }
 function sideBadge(label = "Active", status = "working") {
   const badge = el("span", "pill", label);
@@ -2376,8 +2379,13 @@ function renderRecentSideChats(parent) {
   const busy = state.creatingSide || client.historyAvailability(state.selectedId) !== "online";
   const version = [parent, account, chats, state.selectedId, busy];
   if (sameRowVersion(recentSideHeader, version)) return;
+  const previous = recentSideHeader;
   recentSideHeader = version;
   const focused = recentSideNav.contains(document.activeElement) && document.activeElement;
+  // Keep a visible shortcut on screen when sibling activity changes its position.
+  const sameChat = previous && previous[0] === parent && previous[1] === account && previous[3] === state.selectedId;
+  const anchor = sameChat && previous[2] !== chats && (focused || recentSideNav.querySelector('[aria-current="page"]'));
+  const before = anchor ? sideScrollDelta(anchor) : null;
   recentSideNav.hidden = !chats?.length;
   reconcile(recentSideNav, (chats ?? []).map(chat => ({
     key: chat.id,
@@ -2412,6 +2420,10 @@ function renderRecentSideChats(parent) {
   })));
   if (focused && document.activeElement === document.body)
     (focused.isConnected ? focused : $("side-conversations")).focus({ preventScroll: true });
+  if (before !== null && Math.abs(before) <= 1 && anchor.isConnected) {
+    const delta = sideScrollDelta(anchor);
+    if (delta) recentSideNav.scrollLeft += delta;
+  }
 }
 function renderSideNavigation(checkAvailability = true) {
   const side = sideSelected();

@@ -8817,6 +8817,11 @@ export function createAgentClient({
       recentSideRequest.activity.set(id, active);
     }
     if (status && !active && !chat?.active && (!chat || (chat.idle === true) === idle)) return;
+    if (status && active && chat?.active && !chat.idle) {
+      // Keep this live status ahead of a recent-page reply already in flight.
+      if (recentSideRequest?.ids.has(parent)) recentSideRequest.updated.add(id);
+      return;
+    }
     if (!chat && (start || end || status || prompt)) {
       const listed = state.sideChats.find(item => item.id === id);
       if (listed && state.mainId && state.sideStorage) {

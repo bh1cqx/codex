@@ -15978,7 +15978,12 @@ test("refreshing active side chats keeps previews and live edits without rescann
     const id = chat.id;
     Object.defineProperty(chat, "id", { get() { idReads++; return id; } });
   }
-  const returned = chats.slice(1).reverse().map(chat => ({ ...chat, preview: "" }));
+  const unchanged = chats[2].id;
+  for (let i = 0; i < 64; i++) {
+    peer.notify("thread/status/changed", { threadId: unchanged, status: { type: "active" } });
+  }
+  assert.equal(idReads, 0, "repeated active status should not scan sibling IDs");
+  const returned = chats.slice(1).reverse().map(chat => ({ ...chat, preview: "", active: chat.id !== unchanged }));
   returned[0].preview = "Updated prompt";
   peer.respond(calls[1], { chats: returned });
   await until(() => recent() !== before);

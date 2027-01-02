@@ -782,7 +782,7 @@ async function distinguishRecentSideChats(browser, sharedTail) {
     await expect(page.locator("#recent-side-chats .recent-side-id")).toHaveCount(0);
   } finally { await page.close(); }
 }
-async function revealLinkedSide(browser, dir) {
+async function revealLinkedSide(browser, dir, reorder = false) {
   const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
   try {
     const now = Math.floor(Date.now() / 1000);
@@ -813,6 +813,34 @@ async function revealLinkedSide(browser, dir) {
     }, chat.name);
     await visible(target);
     await input(page).fill("Side draft");
+    if (reorder) {
+      const originalTop = await page.locator("#history").evaluate(history => history.scrollTop);
+      const chip = nav.locator('[aria-current="page"]');
+      // A new turn keeps this chat active and can move it to the front.
+      api.rpc.at(-1).peer.send(JSON.stringify({ method: "turn/started", params: {
+        threadId: target.id, turn: { id: "ongoing-side", status: "inProgress", items: [] },
+      } }));
+      await expect(nav.locator("button bdi").first()).toHaveText(target.name);
+      await visible(target);
+      await expect(chip).toHaveAttribute("aria-current", "page");
+      await expect(input(page)).toBeFocused();
+      assert.equal(await input(page).inputValue(), "Side draft");
+      assert.equal(await page.locator("#history").evaluate(history => history.scrollTop), originalTop);
+      const sibling = nav.getByRole("button", { name: next.name + " Active", exact: true });
+      await sibling.focus();
+      await page.clock.setFixedTime(new Date((now + 60) * 1000));
+      api.rpc.at(-1).peer.send(JSON.stringify({ method: "turn/started", params: {
+        threadId: next.id, turn: { id: "sibling-work", status: "inProgress", items: [] },
+      } }));
+      await expect(nav.locator("button bdi").first()).toHaveText(next.name);
+      await expect(sibling).toBeFocused();
+      const rects = await sibling.evaluate(button => {
+        const chip = button.getBoundingClientRect(), strip = button.parentElement.getBoundingClientRect();
+        return [chip.left-strip.left, chip.right-strip.right];
+      });
+      assert(rects[0] >= -1 && rects[1] <= 1, "the focused sibling stays visible when its turn moves it");
+      return;
+    }
     await nav.evaluate(strip => { strip.scrollLeft = 0; });
     api.status(chats[0].id, { type: "idle" });
     await page.waitForFunction(count => document.querySelectorAll("#recent-side-chats button").length === count, chats.length - 1);
@@ -2093,7 +2121,10 @@ if (require.main === module)
       for (const key of ["Enter", "Space"]) {
         for (const fallback of [false, true]) await heldRecentSide(b, key, fallback);
       }
-      for (const dir of ["ltr", "rtl"]) await revealLinkedSide(b, dir);
+      for (const dir of ["ltr", "rtl"]) {
+        await revealLinkedSide(b, dir);
+        await revealLinkedSide(b, dir, true);
+      }
       for (const sharedTail of [false, true]) await distinguishRecentSideChats(b, sharedTail);
       await openSavedSideInTab(b);
       await openChooserWhileReturning(b);
