@@ -62,6 +62,7 @@ enum QueueResponse {
 #[derive(Clone, Copy, PartialEq)]
 enum EditReply {
     Updated,
+    Listed,
     ConcurrentEdit,
     Unguarded,
     FutureField,
@@ -167,6 +168,26 @@ where
             "id":probe["id"],"error":{"code":-32600,"message":"Invalid request: unknown variant `thread/queue/readText`"}
         }).to_string())).await?;
     }
+    if let QueueResponse::Edit(kind) = response {
+        let frame = websocket
+            .next()
+            .await
+            .context("missing queue capability check")??;
+        let probe: Value = serde_json::from_str(frame.to_text()?)?;
+        assert_eq!(probe["method"], "thread/queue/listPreview");
+        assert_eq!(probe["params"]["limit"], 1);
+        let supported = if kind == EditReply::Listed {
+            json!({"id":probe["id"],"error":{"code":-32601,"message":"Method not found"}})
+        } else {
+            json!({"id":probe["id"],"result":{"data":[],"nextCursor":null,"supportsExpectedInput":kind!=EditReply::Unguarded}})
+        };
+        websocket.send(Message::text(supported.to_string())).await?;
+        if kind == EditReply::Unguarded {
+            let next = websocket.next().await;
+            assert!(!matches!(next, Some(Ok(Message::Text(_)))));
+            return Ok(probe);
+        }
+    }
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
     let method = match response {
@@ -180,7 +201,8 @@ where
         }
         QueueResponse::List { .. } => "thread/queue/list",
         QueueResponse::Remove(_) => "thread/queue/delete",
-        QueueResponse::Edit(_) => "thread/queue/list",
+        QueueResponse::Edit(EditReply::Listed) => "thread/queue/list",
+        QueueResponse::Edit(_) => "thread/queue/read",
         _ => "thread/queue/add",
     };
     assert_eq!(request["method"], method);
@@ -198,9 +220,14 @@ where
                 input[0]["futureField"] = true.into();
             }
             let row = json!({"id":"opaque/島","input":input});
-            let page = json!({"id":request["id"],"result":{"data":[row],"nextCursor":null,"supportsExpectedInput":kind!=EditReply::Unguarded}});
+            let page = if kind == EditReply::Listed {
+                json!({"id":request["id"],"result":{"data":[row],"nextCursor":null,"supportsExpectedInput":true}})
+            } else {
+                assert_eq!(request["params"]["queuedSubmissionId"], "opaque/島");
+                json!({"id":request["id"],"result":{"queuedSubmission":row}})
+            };
             websocket.send(Message::text(page.to_string())).await?;
-            if matches!(kind, EditReply::Unguarded | EditReply::FutureField) {
+            if kind == EditReply::FutureField {
                 let next = websocket.next().await;
                 assert!(
                     !matches!(next, Some(Ok(Message::Text(_)))),
@@ -478,6 +505,7 @@ async fn queue_lists_opaque_ids_in_order() -> Result<()> {
 async fn queue_edits_only_the_selected_text_with_an_atomic_condition() -> Result<()> {
     for (kind, error) in [
         (EditReply::Updated, None),
+        (EditReply::Listed, None),
         (EditReply::ConcurrentEdit, Some("queued input changed")),
         (
             EditReply::Unguarded,

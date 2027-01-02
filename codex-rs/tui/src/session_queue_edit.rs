@@ -33,9 +33,42 @@ struct Reply {
     queued_submission: Entry,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditSupport {
+    #[serde(default)]
+    supports_expected_input: bool,
+}
+
 async fn edit_snapshot(server: &mut AppServerSession, thread: ThreadId, id: &str) -> Result<Entry> {
     let handle = server.request_handle();
-    if same_history_build(server) {
+    let mut targeted = same_history_build(server);
+    if !targeted {
+        // Only the capability matters here. The preview omits inline attachment bytes.
+        match handle
+            .request_typed::<EditSupport>(ClientRequest::ThreadQueueListPreview {
+                request_id: server.next_request_id(),
+                params: ThreadQueueListParams {
+                    thread_id: thread.to_string(),
+                    limit: Some(1),
+                    cursor: None,
+                    watch_during_drain: false,
+                },
+            })
+            .await
+        {
+            Ok(support) => {
+                ensure!(support.supports_expected_input, GUARDED);
+                targeted = true;
+            }
+            Err(error) if is_method_not_found(&error) => {}
+            Err(error) => {
+                return Err(error)
+                    .wrap_err("Could not verify support for conditional queue edits.");
+            }
+        }
+    }
+    if targeted {
         let row = handle
             .request_typed::<Reply>(ClientRequest::ThreadQueueRead {
                 request_id: server.next_request_id(),
@@ -77,10 +110,7 @@ async fn edit_snapshot(server: &mut AppServerSession, thread: ThreadId, id: &str
             })
             .await
             .wrap_err("Could not verify support for conditional queue edits.")?;
-        ensure!(
-            page.supports_expected_input,
-            "This server does not support conditional queue edits. Update the server to use --edit."
-        );
+        ensure!(page.supports_expected_input, GUARDED);
         if let Some(row) = page.data.into_iter().find(|row| row.id == id) {
             return Ok(row);
         }
@@ -94,6 +124,9 @@ async fn edit_snapshot(server: &mut AppServerSession, thread: ThreadId, id: &str
         cursor = Some(next);
     }
 }
+
+const GUARDED: &str =
+    "This server does not support conditional queue edits. Update the server to use --edit.";
 
 pub async fn edit_session_queue_text(
     target: SavedSessionTarget<'_>,
