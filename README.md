@@ -177,6 +177,8 @@ In a session shell with access to its daemon, run `ccx queue --message "Check th
 
 Use `ccx queue --remove ID` to withdraw one pending prompt. If it has already started or the ID is absent, the command reports that no pending message matched.
 
+Use `ccx queue --edit ID --message "Corrected text"` to change a pending prompt in place, or use `--message-stdin` for multiline text. Attached files, images, formatted text and the queue position stay in place. If the prompt has several plain-text parts, pass `--part N` to choose one, starting at 1. The daemon checks that the original input still matches before saving.
+
 Use `ccx queue --from-link 'COPIED_URL' --message "Check the remaining items"` to queue for a session in the active Command Center catalog. A saved side-chat link selects the child. A turn link queues for its conversation. Use `--list` in place of `--message` to inspect its queue. For a remote daemon, put `--remote ENDPOINT` before `queue`.
 
 Use `ccx queue --attach ./report.pdf --message "Review the totals"` to queue a file, or omit `--message` to queue just the file. Repeat `--attach FILE` to include several, in order. The CLI uploads the original bytes to the selected daemon, including with `--remote`, and queues its quoted file paths. Each CLI attachment can contain up to 12 MB (12,000,000 bytes). Retrying the same filenames and contents reuses their stored paths.

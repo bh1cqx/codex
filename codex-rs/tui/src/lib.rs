@@ -133,6 +133,7 @@ pub use session_list_command::visit_saved_side_chat_ids;
 pub use session_list_command::visit_saved_side_chat_targets;
 pub use session_list_command::visit_saved_side_chats;
 pub use session_queue_commands::SessionQueueItem;
+pub use session_queue_commands::edit_session_queue_text;
 pub use session_queue_commands::list_session_queue;
 pub use session_queue_commands::list_session_queue_ids;
 pub use session_queue_commands::list_session_queue_text;

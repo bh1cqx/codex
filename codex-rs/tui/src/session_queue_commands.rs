@@ -50,6 +50,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[path = "session_queue_edit.rs"]
+mod edit;
+pub use edit::edit_session_queue_text;
+
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const THREAD_QUEUE_ADD_METHOD: &str = "thread/queue/add";

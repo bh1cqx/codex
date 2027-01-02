@@ -49,6 +49,7 @@ enum QueueResponse {
         unsafe_id: bool,
     },
     Remove(Option<bool>),
+    Edit(EditReply),
     SameIdDifferentInput,
     ResumeRejected {
         matched_build: bool,
@@ -56,6 +57,15 @@ enum QueueResponse {
     MethodNotFound,
     #[cfg(unix)]
     UnknownMethodVariant,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EditReply {
+    Updated,
+    ConcurrentEdit,
+    Unguarded,
+    FutureField,
+    WrongReceipt,
 }
 
 #[cfg(unix)]
@@ -170,12 +180,54 @@ where
         }
         QueueResponse::List { .. } => "thread/queue/list",
         QueueResponse::Remove(_) => "thread/queue/delete",
+        QueueResponse::Edit(_) => "thread/queue/list",
         _ => "thread/queue/add",
     };
     assert_eq!(request["method"], method);
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
+        QueueResponse::Edit(kind) => {
+            let mut input = json!([
+                {"type":"text","text":"Keep this first part","text_elements":[]},
+                {"type":"text","text":FILE_REFERENCE,"text_elements":[]},
+                {"type":"text","text":"Old text","text_elements":[]},
+                {"type":"image","url":"data:image/png;base64,aQ==","detail":null}
+            ]);
+            if kind == EditReply::FutureField {
+                input[0]["futureField"] = true.into();
+            }
+            let row = json!({"id":"opaque/島","input":input});
+            let page = json!({"id":request["id"],"result":{"data":[row],"nextCursor":null,"supportsExpectedInput":kind!=EditReply::Unguarded}});
+            websocket.send(Message::text(page.to_string())).await?;
+            if matches!(kind, EditReply::Unguarded | EditReply::FutureField) {
+                let next = websocket.next().await;
+                assert!(
+                    !matches!(next, Some(Ok(Message::Text(_)))),
+                    "Unsafe queue edit was sent"
+                );
+                return Ok(request);
+            }
+            let next = websocket.next().await.context("missing queue update")??;
+            let update: Value = serde_json::from_str(next.to_text()?)?;
+            assert_eq!(update["method"], "thread/queue/update");
+            assert_eq!(update["params"]["threadId"], THREAD_ID);
+            assert_eq!(update["params"]["queuedSubmissionId"], "opaque/島");
+            assert_eq!(update["params"]["expectedInput"], input);
+            assert!(update["params"]["responsesapiClientMetadata"].is_null());
+            input[2]["text"] = "Corrected\nline".into();
+            assert_eq!(update["params"]["input"], input);
+            let result = match kind {
+                EditReply::ConcurrentEdit => {
+                    json!({"error":{"code":-32600,"message":"queued input changed"}})
+                }
+                EditReply::WrongReceipt => json!({"result":{"queuedSubmission":row}}),
+                _ => json!({"result":{"queuedSubmission":{"id":"opaque/島","input":input}}}),
+            };
+            let mut result = result;
+            result["id"] = update["id"].clone();
+            result
+        }
         QueueResponse::Remove(deleted) => {
             assert_eq!(
                 request["params"],
@@ -417,6 +469,38 @@ async fn queue_lists_opaque_ids_in_order() -> Result<()> {
                 String::from_utf8(out.stdout)?,
                 "  first\titem  \nopaque/島\n"
             );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_edits_only_the_selected_text_with_an_atomic_condition() -> Result<()> {
+    for (kind, error) in [
+        (EditReply::Updated, None),
+        (EditReply::ConcurrentEdit, Some("queued input changed")),
+        (
+            EditReply::Unguarded,
+            Some("does not support conditional queue edits"),
+        ),
+        (EditReply::FutureField, Some("cannot preserve all fields")),
+        (
+            EditReply::WrongReceipt,
+            Some("did not confirm this queue edit"),
+        ),
+    ] {
+        let (out, _) = run_remote_queue_command(QueueResponse::Edit(kind), None).await?;
+        if let Some(error) = error {
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8(out.stderr)?.contains(error));
+        } else {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8(out.stdout)?, "Updated queued message.\n");
         }
     }
     Ok(())
@@ -679,6 +763,7 @@ async fn run_remote_queue_command(
     let linked = matches!(response, QueueResponse::Linked);
     let read = matches!(response, QueueResponse::Read { .. });
     let remove = matches!(response, QueueResponse::Remove(_));
+    let edit = matches!(response, QueueResponse::Edit(_));
     let ids = matches!(response, QueueResponse::Ids { .. });
     let list = read || ids || matches!(response, QueueResponse::List { .. });
     let json = matches!(
@@ -737,7 +822,16 @@ async fn run_remote_queue_command(
     if explicit_id {
         command.args(["--client-message-id", "sample-retry"]);
     }
-    if remove {
+    if edit {
+        command.args([
+            "--edit",
+            "opaque/島",
+            "--part",
+            "2",
+            "--message",
+            "Corrected\nline",
+        ]);
+    } else if remove {
         command.args(["--remove", "opaque/島"]);
     } else if list {
         command

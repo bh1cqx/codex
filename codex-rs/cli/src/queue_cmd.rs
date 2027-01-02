@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -64,6 +65,15 @@ pub(crate) struct QueueCommand {
     #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new(),
         conflicts_with_all = ["list", "id", "ids", "json", "message", "message_stdin", "attachments", "client_message_id", "resume"])]
     remove: Option<String>,
+
+    /// Correct the text of a pending message by its queue ID, keeping its attachments and place.
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new(),
+        conflicts_with_all = ["list", "remove", "id", "ids", "json", "attachments", "client_message_id", "resume"])]
+    edit: Option<String>,
+
+    /// Choose which editable text part to change, starting at 1. Required when there are several.
+    #[arg(long, requires = "edit", value_name = "N")]
+    part: Option<NonZeroUsize>,
 
     /// Read one pending submission from --list by its queue ID. Plain output preserves line breaks.
     #[arg(long, requires = "list", value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
@@ -197,6 +207,8 @@ pub(crate) async fn run_queue_command(
         attachments,
         list,
         remove,
+        edit,
+        part,
         id,
         ids,
         json,
@@ -280,14 +292,31 @@ pub(crate) async fn run_queue_command(
         return Ok(finish_output(result.and_then(|()| out.flush()))?);
     }
     let message = if message_stdin {
-        let text = read_queue_message(std::io::stdin().lock(), !attachments.is_empty())?;
-        (!text.is_empty()).then_some(text)
+        Some(read_queue_message(
+            std::io::stdin().lock(),
+            edit.is_some() || !attachments.is_empty(),
+        )?)
     } else {
         message
     };
+    if let Some(id) = edit {
+        let text = message.context("Supply the new text with --message or --message-stdin.")?;
+        let changed = codex_tui::edit_session_queue_text(target, &id, part, text, options)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let receipt = if changed {
+            "Updated queued message."
+        } else {
+            "Queued text already matches."
+        };
+        return Ok(finish_output(writeln!(
+            std::io::stdout().lock(),
+            "{receipt}"
+        ))?);
+    }
     let output = codex_tui::run_session_queue_for_target(
         target,
-        message,
+        message.filter(|text| !text.is_empty()),
         &attachments,
         client_message_id,
         resume,
