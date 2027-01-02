@@ -137,6 +137,7 @@ pub use session_queue_commands::list_session_queue;
 pub use session_queue_commands::list_session_queue_ids;
 pub use session_queue_commands::list_session_queue_text;
 pub use session_queue_commands::read_session_queue_item;
+pub use session_queue_commands::remove_session_queue_item;
 pub use session_queue_commands::run_session_queue_command;
 pub use session_queue_commands::run_session_queue_command_with_client_id;
 pub use session_queue_commands::run_session_queue_command_with_files;

@@ -48,6 +48,7 @@ enum QueueResponse {
         json: bool,
         unsafe_id: bool,
     },
+    Remove(Option<bool>),
     SameIdDifferentInput,
     ResumeRejected {
         matched_build: bool,
@@ -168,12 +169,25 @@ where
             "thread/queue/listText"
         }
         QueueResponse::List { .. } => "thread/queue/list",
+        QueueResponse::Remove(_) => "thread/queue/delete",
         _ => "thread/queue/add",
     };
     assert_eq!(request["method"], method);
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
+        QueueResponse::Remove(deleted) => {
+            assert_eq!(
+                request["params"],
+                json!({"threadId":THREAD_ID,"queuedSubmissionId":"opaque/島"})
+            );
+            match deleted {
+                Some(deleted) => json!({"id":request["id"], "result":{"deleted":deleted}}),
+                None => {
+                    json!({"id":request["id"], "error":{"code":-32601,"message":"Method not found"}})
+                }
+            }
+        }
         QueueResponse::Ids { unsafe_id, .. } => {
             assert_eq!(request["params"]["idsOnly"], true);
             assert!(request["params"]["attachmentNames"].is_null());
@@ -403,6 +417,28 @@ async fn queue_lists_opaque_ids_in_order() -> Result<()> {
                 String::from_utf8(out.stdout)?,
                 "  first\titem  \nopaque/島\n"
             );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_removes_one_pending_id() -> Result<()> {
+    for deleted in [Some(true), Some(false), None] {
+        let (out, _) = run_remote_queue_command(QueueResponse::Remove(deleted), None).await?;
+        assert_eq!(out.status.success(), deleted.is_some());
+        match deleted {
+            Some(true) => assert_eq!(String::from_utf8(out.stdout)?, "Removed queued message.\n"),
+            Some(false) => assert_eq!(
+                String::from_utf8(out.stdout)?,
+                "No pending message matched that ID.\n"
+            ),
+            None => {
+                assert!(out.stdout.is_empty());
+                assert!(
+                    String::from_utf8(out.stderr)?.contains("does not support thread/queue/delete")
+                );
+            }
         }
     }
     Ok(())
@@ -642,6 +678,7 @@ async fn run_remote_queue_command(
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
     let linked = matches!(response, QueueResponse::Linked);
     let read = matches!(response, QueueResponse::Read { .. });
+    let remove = matches!(response, QueueResponse::Remove(_));
     let ids = matches!(response, QueueResponse::Ids { .. });
     let list = read || ids || matches!(response, QueueResponse::List { .. });
     let json = matches!(
@@ -700,7 +737,9 @@ async fn run_remote_queue_command(
     if explicit_id {
         command.args(["--client-message-id", "sample-retry"]);
     }
-    if list {
+    if remove {
+        command.args(["--remove", "opaque/島"]);
+    } else if list {
         command
             .arg("--list")
             .args(json.then_some("--json"))

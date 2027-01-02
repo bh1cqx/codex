@@ -175,6 +175,8 @@ You can write your next reply while the daemon confirms a submission, including 
 
 In a session shell with access to its daemon, run `ccx queue --message "Check the remaining items"` to queue a follow-up, or `ccx queue --list` to see pending prompts. Both use the session UUID in `CODEX_THREAD_ID`. Pass `--thread` with a UUID or exact name to select another session or use an ordinary shell. Use `ccx queue --list --ids` for one submission ID per line in queue order, or add `--json` for an array. Pass a listed ID to `ccx queue --list --id ID` to read the prompt. During a managed restart, queued prompts can run after the successor daemon restores the session.
 
+Use `ccx queue --remove ID` to withdraw one pending prompt. If it has already started or the ID is absent, the command reports that no pending message matched.
+
 Use `ccx queue --from-link 'COPIED_URL' --message "Check the remaining items"` to queue for a session in the active Command Center catalog. A saved side-chat link selects the child. A turn link queues for its conversation. Use `--list` in place of `--message` to inspect its queue. For a remote daemon, put `--remote ENDPOINT` before `queue`.
 
 Use `ccx queue --attach ./report.pdf --message "Review the totals"` to queue a file, or omit `--message` to queue just the file. Repeat `--attach FILE` to include several, in order. The CLI uploads the original bytes to the selected daemon, including with `--remote`, and queues its quoted file paths. Each CLI attachment can contain up to 12 MB (12,000,000 bytes). Retrying the same filenames and contents reuses their stored paths.

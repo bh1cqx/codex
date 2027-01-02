@@ -19,6 +19,8 @@ use codex_app_server_protocol::QueuedSubmission;
 use codex_app_server_protocol::QueuedSubmissionText;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueAddResponse;
+use codex_app_server_protocol::ThreadQueueDeleteParams;
+use codex_app_server_protocol::ThreadQueueDeleteResponse;
 use codex_app_server_protocol::ThreadQueueListParams;
 use codex_app_server_protocol::ThreadQueueListResponse;
 use codex_app_server_protocol::ThreadQueueListTextParams;
@@ -203,6 +205,31 @@ async fn connect_queue_server(
         ensure_no_local_daemon(codex_home.as_path()).await?;
     }
     Ok((codex_home, app_server))
+}
+
+pub async fn remove_session_queue_item(
+    target: SavedSessionTarget<'_>,
+    id: String,
+    options: SessionArchiveCommandOptions,
+) -> Result<bool> {
+    let (mut server, thread_id) = connect_queue_target(target, options).await?;
+    let result = server
+        .request_handle()
+        .request_typed::<ThreadQueueDeleteResponse>(ClientRequest::ThreadQueueDelete {
+            request_id: server.next_request_id(),
+            params: ThreadQueueDeleteParams {
+                thread_id: thread_id.to_string(),
+                queued_submission_id: id,
+            },
+        })
+        .await;
+    match result {
+        Ok(response) => Ok(response.deleted),
+        Err(error) if is_method_not_found(&error) => {
+            Err(error).wrap_err("this server does not support thread/queue/delete")
+        }
+        Err(error) => Err(error).wrap_err("failed to remove queued message"),
+    }
 }
 
 pub async fn list_session_queue<'a, T: PartialEq>(

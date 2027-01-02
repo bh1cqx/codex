@@ -42,7 +42,7 @@ pub(crate) struct QueueCommand {
         long,
         value_name = "TEXT",
         value_parser = NonEmptyStringValueParser::new(),
-        required_unless_present_any = ["message_stdin", "attachments", "list"],
+        required_unless_present_any = ["message_stdin", "attachments", "list", "remove"],
         conflicts_with = "message_stdin"
     )]
     message: Option<String>,
@@ -59,6 +59,11 @@ pub(crate) struct QueueCommand {
     /// Uploaded files appear by name. Use --id to see their paths.
     #[arg(long, conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
     list: bool,
+
+    /// Remove one pending message by its queue ID.
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new(),
+        conflicts_with_all = ["list", "id", "ids", "json", "message", "message_stdin", "attachments", "client_message_id", "resume"])]
+    remove: Option<String>,
 
     /// Read one pending submission from --list by its queue ID. Plain output preserves line breaks.
     #[arg(long, requires = "list", value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
@@ -191,6 +196,7 @@ pub(crate) async fn run_queue_command(
         message_stdin,
         attachments,
         list,
+        remove,
         id,
         ids,
         json,
@@ -220,6 +226,20 @@ pub(crate) async fn run_queue_command(
         arg0_paths,
         explicit_remote_endpoint,
     };
+    if let Some(id) = remove {
+        let deleted = codex_tui::remove_session_queue_item(target, id, options)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let receipt = if deleted {
+            "Removed queued message."
+        } else {
+            "No pending message matched that ID."
+        };
+        return Ok(finish_output(writeln!(
+            std::io::stdout().lock(),
+            "{receipt}"
+        ))?);
+    }
     if list {
         if ids {
             let ids = codex_tui::list_session_queue_ids(target, options)
