@@ -268,6 +268,8 @@ async function multipartQueueLabels(browser) {
       [[text("x".repeat(238)), text("\u0301z")], "x".repeat(238) + "…"],
       [[{type:"localImage", path:"/tmp/example.png"}, {type:"localAudio"}], "/tmp/example.png local Audio"],
     ];
+    cases.push([[text(full), text("Review"), text(windows), text("Keep\r\nthese lines")],
+      name + " Review data.bin Keep\r\nthese lines"]);
     host.rows.get(first).push(...cases.map(([input],i) => item("edge-"+i,input)));
     await fixture([first, second], host.handle)(p);
     await p.goto(`${origin}/?thread=${first}#token=test`);
@@ -275,6 +277,34 @@ async function multipartQueueLabels(browser) {
     const labels=p.locator("#queued-list .queue-preview");
     await p.waitForFunction(n=>document.querySelectorAll("#queued-list .queue-preview").length===n,cases.length);
     assert.deepEqual(await labels.allTextContents(), cases.map(c=>c[1]));
+    const edit = i => p.locator(`#queued-list li[data-queue-id="edge-${i}"] .queue-edit`);
+    assert(await edit(0).isHidden(), "a document alone has no editable text");
+    assert(await edit(5).isHidden(), "annotated text is retained");
+    assert(await edit(2).isVisible() && await edit(3).isVisible(), "ordinary path mentions remain editable");
+    await edit(1).click();
+    const editor=p.getByRole("dialog",{name:"Edit queued message"});
+    const message=editor.getByRole("textbox");
+    assert.equal(await message.count(),1);
+    await expect(message).toHaveValue("Compare");
+    await expect(editor.getByText("File retained · "+name,{exact:true})).toBeVisible();
+    await expect(editor.getByText("File retained · data.bin",{exact:true})).toBeVisible();
+    assert(!(await editor.innerText()).includes(digest));
+    await message.fill("Compare the documents again.");
+    await editor.getByRole("button",{name:"Save changes"}).click();
+    await expect.poll(()=>host.edits.length).toBe(1);
+    host.edits[0]();
+    await expect(editor).toBeHidden();
+    assert.deepEqual(host.rows.get(first)[1].input,[text("Compare the documents again."),text(full),text(windows)]);
+    const mixed = cases.length - 1;
+    await edit(mixed).click();
+    await expect(editor.getByRole("textbox")).toHaveCount(2);
+    await editor.getByRole("textbox").first().fill("");
+    await editor.getByRole("button",{name:"Save changes"}).click();
+    await expect.poll(()=>host.edits.length).toBe(2);
+    host.edits[1]();
+    await expect(editor).toBeHidden();
+    assert.deepEqual(host.rows.get(first)[mixed].input,[text(full),text(""),text(windows),text("Keep\r\nthese lines")]);
+
     await p.getByRole("button", {name:"Read queued message: " + name, exact:true}).click();
     const reader = p.getByRole("dialog", {name:"Queued message", exact:true});
     assert.equal(await reader.locator(".plain").first().textContent(), full);

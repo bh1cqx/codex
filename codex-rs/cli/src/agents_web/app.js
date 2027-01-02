@@ -22705,7 +22705,15 @@ function editQueuedMessage(threadId, item) {
   const fields = [];
   let retainedContent = false;
   for (const part of edit.input) {
-    if (editableQueueText(part)) {
+    const file = promptInputFile(part);
+    if (file) {
+      retainedContent = true;
+      const row = el("p", "", "File retained · ");
+      const filename = el("bdi", "", file.name);
+      filename.dir = "auto";
+      row.append(filename);
+      body.append(row);
+    } else if (editableQueueText(part)) {
       const label = el(
         "label",
         "",
@@ -22968,7 +22976,7 @@ function renderQueue() {
           if (sameRowVersion(row.queueControls, controls)) return;
           row.queueControls = controls;
           const edit = row.querySelector(".queue-edit");
-          edit.hidden = !editable || !input.some(editableQueueText);
+          edit.hidden = !editable || !input.some(part => editableQueueText(part) && !promptInputFile(part));
           edit.disabled = state.queueStartingId === item.id;
           edit.onclick = () => {
             if (current()) editQueuedMessage(threadId, item);

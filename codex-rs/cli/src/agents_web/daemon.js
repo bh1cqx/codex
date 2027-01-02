@@ -2881,8 +2881,10 @@ export function createAgentClient({
     const input = item.input;
     let lastQueue, lastRow = item;
     let unchanged = true;
-    const original = input.filter(editableQueueText).map((part) => part.text);
-    if (!original.length) return null;
+    const plain = input.filter(editableQueueText);
+    const editable = plain.filter(part => !promptInputFile(part));
+    if (!editable.length) return null;
+    const original = editable.map(part => part.text);
     const present = () => {
       if (
         !current() ||
@@ -2906,7 +2908,11 @@ export function createAgentClient({
       present,
       original,
       input,
-      async save(texts, onConfirmed) {
+      async save(changes, onConfirmed) {
+        if (changes.length !== editable.length) throw new Error("The number of editable text parts changed.");
+        // The relay expects a value for each plain text part, including stored file references.
+        let next = 0;
+        const texts = plain.map(part => part === editable[next] ? changes[next++] : part.text);
         const stale = "This queued message changed or has already started. Reopen it to edit the current text.";
         if (!present()) throw new Error(stale);
         let expected = { expectedInput: input };
