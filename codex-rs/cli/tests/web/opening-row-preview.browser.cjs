@@ -11,7 +11,7 @@ const rows = ids.map((id, i) => ({
   historyMode: "paginated", canAcceptDirectInput: true,
 }));
 async function verify(browser, mode) {
-  const phone = mode === "tap" || mode === "preview-open";
+  const phone = ["tap", "preview-open", "page-touch"].includes(mode);
   const page = await browser.newPage({ viewport: { width: phone ? 390 : 1280, height: 850 }, hasTouch: phone, isMobile: phone });
   const gate = Promise.withResolvers(), writes = [], errors = [];
   let peer;
@@ -80,6 +80,58 @@ async function verify(browser, mode) {
       await expect(open).toBeVisible();
       await expect(tab).toBeVisible();
       assert.deepEqual(writes, []);
+      if (mode.startsWith("page-")) {
+        const next = preview.getByRole("button", { name: "Next session" });
+        const previous = preview.getByRole("button", { name: "Previous session" });
+        const title = preview.locator("#catalog-preview-title");
+        const position = preview.locator("#catalog-preview-position");
+        await expect(next).toBeVisible();
+        await expect(previous).toHaveAttribute("aria-disabled", "true");
+        if (mode === "page-held-open") {
+          await open.focus(); await page.keyboard.down("Space");
+        }
+        if (mode === "page-touch") await next.tap();
+        else if (mode === "page-held-open") await page.keyboard.press("ArrowRight");
+        else await close.press("ArrowRight");
+        await expect(title).toHaveText(rows[1].name);
+        await expect(position).toHaveText("2 of 2");
+        await expect(preview.locator("#catalog-preview-directory")).toHaveText(rows[1].cwd);
+        await expect(preview.locator("#catalog-preview-opening-excerpt p")).toHaveText(rows[1].preview);
+        await expect(next).toHaveAttribute("aria-disabled", "true");
+        assert.deepEqual(writes, []);
+        if (mode === "page-account") {
+          peer.send(JSON.stringify({ method: "account/updated", params: {} }));
+          await expect(preview).toBeHidden();
+          assert.deepEqual(writes, []);
+          return;
+        }
+        if (mode === "page-close") {
+          await close.press("Escape");
+          await expect(page.locator('.session-row[data-thread-id="' + ids[1] + '"]')).toBeFocused();
+          return;
+        }
+        if (mode === "page-open") {
+          await open.click();
+          await expect(preview).toBeHidden();
+          await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(ids[1]);
+          return;
+        }
+        gate.resolve();
+        await expect(page.locator("#session-list")).not.toHaveAttribute("data-boot-rows", "");
+        await expect(preview.locator("#catalog-preview-prompt")).toHaveText("Latest prompt");
+        if (mode === "page-held-open") {
+          await page.keyboard.up("Space");
+          await expect(preview).toBeVisible();
+          assert.equal(new URL(page.url()).searchParams.get("thread"), null);
+        }
+        await expect(title).toHaveText(rows[1].name);
+        await expect(position).toHaveText("2 of 2");
+        await close.press("ArrowLeft");
+        await expect(title).toHaveText(rows[0].name);
+        await expect(position).toHaveText("1 of 2");
+        assert.deepEqual(writes, []);
+        return;
+      }
       if (mode === "preview-open") {
         await open.tap();
         await expect(preview).toBeHidden();
@@ -195,6 +247,6 @@ async function verify(browser, mode) {
   const engine = process.argv.includes("--webkit") ? webkit : chromium;
   const browser = await engine.launch();
   try {
-    for (const mode of ["preview-open", "preview-tab", "hold-open", "hold-tab", "key", "tap", "search", "selection", "held-key", "held-pointer", "cancel", "account", "route", "discard", "another-dialog", "primary"]) await verify(browser, mode);
+    for (const mode of ["page-key", "page-touch", "page-close", "page-open", "page-account", "page-held-open", "preview-open", "preview-tab", "hold-open", "hold-tab", "key", "tap", "search", "selection", "held-key", "held-pointer", "cancel", "account", "route", "discard", "another-dialog", "primary"]) await verify(browser, mode);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

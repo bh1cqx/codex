@@ -5030,7 +5030,7 @@ for (const control of previewPanel.querySelectorAll(".preview-message-heading bu
 function openCatalogPreview(id, selection, opening) {
   if (draftScope.pending || accountResetting || !previewMember(id)) return;
   // Keep the browsing order fixed while the background list receives live updates.
-  const ids = selection || Array.from(
+  const ids = selection || opening?.ids || Array.from(
     $("session-list").querySelectorAll(
       ".session-entry:not([hidden]) .session-row[data-thread-id]",
     ),
@@ -5038,13 +5038,13 @@ function openCatalogPreview(id, selection, opening) {
   );
   const trigger = opening?.trigger ?? document.activeElement;
   catalogPreview = {
-    id, ids, trigger, origin: id, account: state.catalogAccount, selected: Boolean(selection),
+    id, ids, trigger, origin: opening?.origin ?? id, account: state.catalogAccount, selected: Boolean(selection),
   };
   previewPanel.toggleAttribute("data-paging", ids.length > 1);
   $("catalog-preview-heading").textContent = selection ? "Selected sessions" : "Session preview";
   syncCatalogPreview();
   if (!catalogPreview) return;
-  if (opening?.pressed) pressedPreviewAction = catalogPreview.primary;
+  if (opening) pressedPreviewAction = opening.pressed && catalogPreview.primary;
   if (!opening || !previewPanel.open) {
     previewPanel.querySelector(".catalog-preview-body").scrollTop = 0;
     previewPanel.showModal();
@@ -5279,16 +5279,7 @@ function syncCatalogPreview(calendarChanged = false) {
   const statusField = $("catalog-preview-status");
   if (statusField.textContent !== notice) statusField.textContent = notice;
   statusField.hidden = !notice;
-  const position = `${index + 1} of ${ids.length}`;
-  const counter = $("catalog-preview-position");
-  if (counter.textContent !== position) counter.textContent = position;
-  for (const [button, atEnd] of [
-    [$("catalog-preview-prev"), index <= 0],
-    [$("catalog-preview-next"), index >= ids.length - 1],
-  ]) {
-    button.setAttribute("aria-disabled", String(atEnd));
-    button.tabIndex = atEnd ? -1 : 0;
-  }
+  ccxBoot.paintPreviewPosition(index, ids.length);
 }
 function closeCatalogPreview(restore = true) {
   if (!catalogPreview) return;

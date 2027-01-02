@@ -1076,6 +1076,17 @@ const ccxBoot = (() => {
     else delete row.dataset.attention;
     if (openingDetails?.row === row) openingDetails.paint?.();
   }
+  function paintPreviewPosition(index, count) {
+    const position = document.getElementById("catalog-preview-position"), label = (index + 1) + " of " + count;
+    if (position.textContent !== label) position.textContent = label;
+    for (const [id, atEnd] of [["prev", index <= 0], ["next", index >= count - 1]]) {
+      const button = document.getElementById("catalog-preview-" + id);
+      if (button.getAttribute("aria-disabled") !== String(atEnd)) {
+        button.setAttribute("aria-disabled", String(atEnd));
+        button.tabIndex = atEnd ? -1 : 0;
+      }
+    }
+  }
   let openingDetails, openingDetailsChanged;
   function endOpeningDetails(adopt = false, restore = false) {
     const view = openingDetails;
@@ -1101,17 +1112,19 @@ const ccxBoot = (() => {
     if (adopt) return view;
     if (restore && !document.querySelector("dialog[open]")) {
       const row = view.row.isConnected ? view.row : document.getElementById("session-entry-" + view.id)?.querySelector(".session-row");
-      (view.trigger.isConnected && view.trigger.getClientRects().length ? view.trigger : row)?.focus({ preventScroll: true });
+      (view.id === view.origin && view.trigger.isConnected && view.trigger.getClientRects().length
+        ? view.trigger : row)?.focus({ preventScroll: true });
     }
   }
   function showOpeningDetails(entry, trigger) {
-    const row = entry.querySelector(".session-row"), peer = catalogPeer ?? pending;
+    const peer = catalogPeer ?? pending;
+    let row = entry.querySelector(".session-row");
     const current = () => !document.hidden && sameVisit() && !direct && peer?.readyState === WebSocket.OPEN &&
       openingCatalogRows?.get(row.dataset.threadId) === entry && entry.closest("#session-list[data-boot-rows]");
     if (!current() || document.querySelector("dialog[open]")) return;
     endOpeningDetails();
     const watch = new AbortController(), options = { signal: watch.signal };
-    const view = openingDetails = { id: row.dataset.threadId, row, trigger, watch };
+    const view = openingDetails = { id: row.dataset.threadId, origin: row.dataset.threadId, row, trigger, watch };
     const dismiss = () => endOpeningDetails();
     peer.addEventListener("close", dismiss, options);
     window.addEventListener("pagehide", dismiss, options);
@@ -1122,6 +1135,9 @@ const ccxBoot = (() => {
       const part = key => document.getElementById("catalog-preview-" + key);
       const directory = part("directory"), excerpt = part("opening-excerpt");
       const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+      const previous = part("prev"), next = part("next");
+      view.ids = Array.from(entry.parentElement.querySelectorAll(".session-row[data-thread-id]"), button => button.dataset.threadId);
+      const visibleIds = () => view.ids.filter(id => openingCatalogRows?.get(id)?.isConnected);
       view.paint = () => {
         const thread = entry.openingThread;
         if (!thread) return;
@@ -1134,9 +1150,36 @@ const ccxBoot = (() => {
         const preview = typeof thread.preview === "string" ? promptPreviewLabel(thread.preview.trim()) : "";
         text(excerpt.lastElementChild, preview !== entry.openingTitle.fullTitle ? catalogLabel(preview) : "");
         excerpt.hidden = !excerpt.lastElementChild.textContent;
-        const rows = Array.from(entry.parentElement.querySelectorAll(".session-row[data-thread-id]"));
-        text(part("position"), (rows.indexOf(row) + 1) + " of " + rows.length);
+        const ids = visibleIds(), index = ids.indexOf(view.id);
+        paintPreviewPosition(index, ids.length);
+        panel.toggleAttribute("data-paging", ids.length > 1);
       };
+      const step = direction => {
+        if (openingDetails !== view || !panel.open || !current()) return;
+        const ids = visibleIds(), id = ids[ids.indexOf(view.id) + direction];
+        const target = openingCatalogRows.get(id);
+        if (!target?.openingThread || !target.isConnected) return;
+        entry = target;
+        row = entry.querySelector(".session-row");
+        view.row = row;
+        view.id = id;
+        view.pressed = null;
+        view.paint();
+        panel.querySelector(".catalog-preview-body").scrollTop = 0;
+      };
+      for (const [control, direction] of [[previous, -1], [next, 1]]) {
+        control.addEventListener("click", event => {
+          event.stopImmediatePropagation();
+          step(direction);
+        }, { ...options, capture: true });
+      }
+      panel.addEventListener("keydown", event => {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey ||
+            event.metaKey || event.shiftKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        step(event.key === "ArrowLeft" ? -1 : 1);
+      }, { ...options, capture: true });
       view.paint();
       directory.disabled = true;
       const open = part("open"), tab = part("tab");
@@ -1770,7 +1813,7 @@ const ccxBoot = (() => {
   return {
     route: () => location.search === initialSearch ? initialRoute : route(), connect, canConnect, discard,
     preferencesLoading, loadPreferencesEditor, watchControlIntent, fileWindowStyles,
-    newSessionForm, stopCreateOffer, endOpeningDetails,
+    newSessionForm, stopCreateOffer, endOpeningDetails, paintPreviewPosition,
     get openingDetails() { return openingDetails; },
     handleNewSession(open, accept) {
       document.getElementById("new-session").onclick = open;
