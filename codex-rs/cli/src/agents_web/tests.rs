@@ -1192,6 +1192,24 @@ async fn document_pins_its_stylesheet_and_module_graph() -> anyhow::Result<()> {
         );
         assert_eq!(response.bytes().await?.as_ref(), body.as_bytes());
     }
+    for selector in [
+        ".appearance fieldset",
+        ".composer-picker-heading",
+        "#recorded-image[open]",
+        ".mcp-servers",
+        ".pin-destination {",
+        "#model-trial-name",
+    ] {
+        assert!(!CATALOG_STYLESHEET.contains(selector), "{selector}");
+        assert!(DEFERRED_CATALOG_STYLES.contains(selector), "{selector}");
+    }
+    for selector in [
+        ".catalog-preview-body",
+        ".directory-field-row",
+        "#dialog-body {",
+    ] {
+        assert!(CATALOG_STYLESHEET.contains(selector), "{selector}");
+    }
     let mut catalog = CATALOG_STYLESHEET.split("@media all {}\n");
     let mut full = String::from(catalog.next().context("first catalog section")?);
     for section in serde_json::from_str::<Vec<String>>(DEFERRED_CATALOG_STYLES)? {

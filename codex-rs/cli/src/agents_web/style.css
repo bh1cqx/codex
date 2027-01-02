@@ -4982,6 +4982,7 @@ approval-command[data-wrap] code {
   background: var(--surface);
   box-shadow: var(--soft-shadow);
 }
+/* Load after the catalog paints. */
 #model-trial:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -5043,6 +5044,7 @@ approval-command[data-wrap] code {
     width: 44px;
   }
 }
+/* End deferred styles. */
 .composer textarea {
   min-width: 0;
   width: 100%;
@@ -6589,6 +6591,7 @@ dialog h2 {
     min-height: 44px;
   }
 }
+/* Load after the catalog paints. */
 .pin-destination-picker {
   display: flex;
   flex-direction: column;
@@ -6644,12 +6647,14 @@ dialog h2 {
   color: var(--muted);
   font: var(--other-font-size, 12px) var(--mono);
 }
+/* End deferred styles. */
 #dialog-body {
   color: var(--muted);
   line-height: 1.5;
   font-size: var(--other-font-size, 14px);
   overflow-wrap: anywhere;
 }
+/* Load after the catalog paints. */
 #dialog:has(.background-commands, .mcp-tools) {
   width: min(620px, calc(100% - 24px));
   max-width: calc(100% - 24px);
@@ -6719,6 +6724,7 @@ dialog h2 {
   opacity: 0.55;
   cursor: default;
 }
+/* End deferred styles. */
 #show-diff {
   flex: none;
   color: var(--accent);
@@ -6764,6 +6770,7 @@ dialog h2 {
     min-block-size: 44px;
   }
 }
+/* Load after the catalog paints. */
 #file-preview,
 #recorded-image {
   position: fixed;
@@ -6941,6 +6948,7 @@ saved-image-loader:not([hidden]) {
   min-height: 0;
   object-fit: contain;
 }
+/* End deferred styles. */
 .file-review-link .icon {
   width: 14px;
   height: 14px;
@@ -7344,6 +7352,7 @@ saved-image-loader:not([hidden]) {
   color: var(--error);
   margin-top: 8px;
 }
+/* Load after the catalog paints. */
 .appearance {
   display: grid;
   gap: 12px;
@@ -7702,6 +7711,7 @@ saved-image-loader:not([hidden]) {
   }
 }
 
+/* End deferred styles. */
 @media (max-width: 760px) {
   .catalog-heading {
     gap: 8px;
@@ -7820,6 +7830,7 @@ saved-image-loader:not([hidden]) {
   color: var(--accent);
   background: var(--selected);
 }
+/* Load after the catalog paints. */
 .composer-picker {
   position: absolute;
   bottom: calc(100% + 7px);
@@ -8015,6 +8026,7 @@ saved-image-loader:not([hidden]) {
     min-height: 44px;
   }
 }
+/* End deferred styles. */
 @container conversation (max-width: 540px) {
   .conversation-heading {
     padding-inline: 12px;
