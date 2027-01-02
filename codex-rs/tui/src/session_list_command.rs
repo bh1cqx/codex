@@ -1365,6 +1365,16 @@ impl SourcePages {
             && let Some(term) = matcher.insensitive_substring()
         {
             params.search_term = Some(term.to_owned());
+            if self.table {
+                let request = ClientRequest::ThreadListTitleMatchTable {
+                    request_id: server.next_request_id(),
+                    params: params.clone(),
+                };
+                match server.request_handle().request_typed(request).await {
+                    Err(err) if compact_method_unavailable(&err) => self.table = false,
+                    result => return result.wrap_err("Could not search saved session titles."),
+                }
+            }
             let request = ClientRequest::ThreadListTitleMatches {
                 request_id: server.next_request_id(),
                 params: params.clone(),

@@ -939,6 +939,14 @@ client_request_definitions! {
         manual_payload_conversion: manual,
         response: v2::ThreadListResponse,
     },
+    #[experimental("thread/list/titleMatchTable")]
+    /// Return title matches with an empty preview when the row has a name.
+    ThreadListTitleMatchTable => "thread/list/titleMatchTable" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadListResponse,
+    },
     #[experimental("thread/list/titleMatchIds")]
     /// List saved root session IDs whose titles match the case-folded search term.
     ThreadListTitleMatchIds => "thread/list/titleMatchIds" {

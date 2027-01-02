@@ -124,6 +124,7 @@ pub(crate) enum ThreadListDelivery {
     Metadata,
     ByLabel,
     TitleMatches,
+    TitleMatchTable,
     TitleMatchIds,
     TitleMatchCount,
     LabelMetadata,
@@ -3865,6 +3866,7 @@ impl ThreadRequestProcessor {
         let title_matcher = if matches!(
             delivery,
             ThreadListDelivery::TitleMatches
+                | ThreadListDelivery::TitleMatchTable
                 | ThreadListDelivery::TitleMatchIds
                 | ThreadListDelivery::TitleMatchCount
         ) {
@@ -4239,7 +4241,10 @@ impl ThreadRequestProcessor {
             for thread in &mut data {
                 omit_unneeded_preview(thread, label.as_deref());
             }
-        } else if matches!(delivery, ThreadListDelivery::Table) {
+        } else if matches!(
+            delivery,
+            ThreadListDelivery::Table | ThreadListDelivery::TitleMatchTable
+        ) {
             for thread in &mut data {
                 if side_labels {
                     thread.preview.clear();
@@ -4260,6 +4265,9 @@ impl ThreadRequestProcessor {
         Ok(Some(match delivery {
             ThreadListDelivery::TitleMatches => {
                 ClientResponsePayload::ThreadListTitleMatches(response)
+            }
+            ThreadListDelivery::TitleMatchTable => {
+                ClientResponsePayload::ThreadListTitleMatchTable(response)
             }
             ThreadListDelivery::Table => ClientResponsePayload::ThreadListTable(response),
             ThreadListDelivery::Metadata => ClientResponsePayload::ThreadListMetadata(response),

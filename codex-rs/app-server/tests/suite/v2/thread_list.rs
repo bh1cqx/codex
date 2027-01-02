@@ -312,6 +312,12 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
             matches.push(id);
         }
     }
+    codex_rollout::append_thread_name(
+        home.path(),
+        ThreadId::from_string(&matches[0])?,
+        "Release notes",
+    )
+    .await?;
     let mut server = init_mcp(home.path()).await?;
     let first = list_threads(
         &mut server,
@@ -351,10 +357,24 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
         let ids_page: codex_app_server_protocol::ThreadSavedIdsResponse =
             timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
         let request = server
+            .send_raw_request("thread/list/titleMatchTable", Some(params.clone()))
+            .await?;
+        let table: ThreadListResponse =
+            timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        let request = server
             .send_raw_request("thread/list/titleMatches", Some(params))
             .await?;
         let page: ThreadListResponse =
             timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        let mut expected_table = page.clone();
+        for thread in &mut expected_table.data {
+            if thread.id == matches[0] {
+                assert_eq!(thread.name.as_deref(), Some("Release notes"));
+                assert_eq!(thread.preview, "Straße");
+                thread.preview.clear();
+            }
+        }
+        assert_eq!(table, expected_table);
         let ids = page
             .data
             .iter()

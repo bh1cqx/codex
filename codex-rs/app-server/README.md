@@ -223,7 +223,7 @@ Each response contains `ids` in page order and `nextCursor`. Continue while
 `nextCursor` is present, including after a page containing only subagents or
 attached threads.
 
-`thread/list/titleMatches` searches session names, opening prompts, and file-only prompt labels for a literal substring using Unicode case folding. Pass the text in `searchTerm`. The cursor advances through the underlying catalog. Follow `nextCursor` on an empty page to reach later matches. `thread/list/titleMatchIds` applies the same title filter and returns saved root session IDs in catalog order. `thread/list/titleMatchCount` counts the distinct saved roots under the same filter, starting at `cursor` and stopping at `limit` when supplied.
+`thread/list/titleMatches` searches session names, opening prompts, and file-only prompt labels for a literal substring using Unicode case folding. Pass the text in `searchTerm`. The cursor advances through the underlying catalog. Follow `nextCursor` on an empty page to reach later matches. `thread/list/titleMatchTable` returns the same matches and omits the opening prompt on rows with a name. `thread/list/titleMatchIds` applies the same title filter and returns saved root session IDs in catalog order. `thread/list/titleMatchCount` counts the distinct saved roots under the same filter, starting at `cursor` and stopping at `limit` when supplied.
 
 `thread/list/byLabel` accepts the same list parameters and requires a nonempty
 `searchTerm`. It matches the displayed name exactly, or the preview for an
