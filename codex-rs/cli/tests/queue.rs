@@ -21,11 +21,18 @@ use tokio_tungstenite::tungstenite::Message;
 
 const THREAD_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReadMode {
+    Text,
+    LegacyText,
+    Json,
+}
+
 enum QueueResponse {
     Success,
     Linked,
     Read {
-        json: bool,
+        mode: ReadMode,
         wrong_id: bool,
     },
     List {
@@ -78,6 +85,8 @@ where
     ) {
         codex_build_info::initialize!();
         codex_build_info::BuildInfo::get().git_commit()
+    } else if matches!(response, QueueResponse::Read { .. }) {
+        Some("other-daemon-build".to_owned())
     } else {
         None
     };
@@ -116,9 +125,32 @@ where
             ))
             .await?;
     }
+    if matches!(
+        response,
+        QueueResponse::Read {
+            mode: ReadMode::LegacyText,
+            ..
+        }
+    ) {
+        let probe = websocket
+            .next()
+            .await
+            .context("missing queue text request")??;
+        let probe: Value = serde_json::from_str(probe.to_text()?)?;
+        assert_eq!(probe["method"], "thread/queue/readText");
+        assert_eq!(probe["params"]["threadId"], THREAD_ID);
+        assert_eq!(probe["params"]["queuedSubmissionId"], "selected");
+        websocket.send(Message::text(json!({
+            "id":probe["id"],"error":{"code":-32600,"message":"Invalid request: unknown variant `thread/queue/readText`"}
+        }).to_string())).await?;
+    }
     let request = websocket.next().await.context("missing queue request")??;
     let request: Value = serde_json::from_str(request.to_text()?)?;
     let method = match response {
+        QueueResponse::Read {
+            mode: ReadMode::Text,
+            ..
+        } => "thread/queue/readText",
         QueueResponse::Read { .. } => "thread/queue/read",
         QueueResponse::List { .. } => "thread/queue/list",
         _ => "thread/queue/add",
@@ -129,11 +161,15 @@ where
     let result = match response {
         QueueResponse::Read { wrong_id, .. } => {
             assert_eq!(request["params"]["queuedSubmissionId"], "selected");
-            json!({"id":request["id"],"result":{"queuedSubmission":{
-                "id": if wrong_id { "unrelated" } else { "selected" },
-                "clientUserMessageId":"retry-selection",
-                "input":[{"type":"text","text":"  First\n\u{1b}[31mSecond\u{1b}[0m\n"},{"type":"image","url":"data:image/png;base64,aQ=="}]
-            }}})
+            let id = if wrong_id { "unrelated" } else { "selected" };
+            let text = "  First\n\u{1b}[31mSecond\u{1b}[0m\n";
+            let row = if method == "thread/queue/readText" {
+                json!({"id":id,"parts":[text,"[Image]"]})
+            } else {
+                json!({"id":id,"clientUserMessageId":"retry-selection",
+                    "input":[{"type":"text","text":text},{"type":"image","url":"data:image/png;base64,aQ=="}]})
+            };
+            json!({"id":request["id"],"result":{"queuedSubmission":row}})
         }
         QueueResponse::List { .. } => json!({
             "id": request["id"], "result": {"nextCursor": "next", "data": [
@@ -293,14 +329,20 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
 
 #[tokio::test]
 async fn queue_reads_one_submission_without_flattening_its_text() -> Result<()> {
-    for (json, wrong_id) in [(false, false), (true, false), (false, true)] {
+    for (mode, wrong_id) in [
+        (ReadMode::Text, false),
+        (ReadMode::LegacyText, false),
+        (ReadMode::Json, false),
+        (ReadMode::Text, true),
+        (ReadMode::Json, true),
+    ] {
         let (out, _) =
-            run_remote_queue_command(QueueResponse::Read { json, wrong_id }, None).await?;
+            run_remote_queue_command(QueueResponse::Read { mode, wrong_id }, None).await?;
         if wrong_id {
             assert!(!out.status.success());
             assert!(out.stdout.is_empty());
             assert!(String::from_utf8(out.stderr)?.contains("different queued submission"));
-        } else if json {
+        } else if mode == ReadMode::Json {
             assert!(out.status.success());
             let row: Value = serde_json::from_slice(&out.stdout)?;
             assert_eq!(row["id"], "selected");
@@ -522,7 +564,11 @@ async fn run_remote_queue_command(
     let list = read || matches!(response, QueueResponse::List { .. });
     let json = matches!(
         response,
-        QueueResponse::List { json: true, .. } | QueueResponse::Read { json: true, .. }
+        QueueResponse::List { json: true, .. }
+            | QueueResponse::Read {
+                mode: ReadMode::Json,
+                ..
+            }
     );
     let server_home = codex_home.path().to_path_buf();
     let receipt_path = codex_home.path().join("queue-receipt");

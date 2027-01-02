@@ -300,7 +300,7 @@ pub async fn read_session_queue_item<'a>(
         thread_id: thread_id.to_string(),
         queued_submission_id: id.to_owned(),
     };
-    if !full && same_history_build(&server) {
+    if !full {
         match handle
             .request_typed::<ThreadQueueReadTextResponse>(ClientRequest::ThreadQueueReadText {
                 request_id: server.next_request_id(),
