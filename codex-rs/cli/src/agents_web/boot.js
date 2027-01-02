@@ -567,13 +567,14 @@ const ccxBoot = (() => {
     update();
     return update;
   }
-  function watchPreview(message) {
+  function watchPreview(message, side = false) {
     watchOpening("opening-message", () => {
       if (previewShown) return;
       const preview = document.getElementById("opening-message");
       if (!preview) return;
       const label = document.getElementById("conversation-empty");
-      label.textContent = message ? "Latest saved reply · Opening conversation…" : "Opening conversation…";
+      label.textContent = side ? "Opening side conversation…" :
+        message ? "Latest saved reply · Opening conversation…" : "Opening conversation…";
       label.hidden = false;
       preview.textContent = message;
       preview.hidden = !message;
@@ -1617,7 +1618,9 @@ const ccxBoot = (() => {
       else target.focus();
     }, options);
   }
-  function updateOpeningNotice(msg) {
+  function updateOpeningNotice(msg, side = sideLink) {
+    if (side && (handshake.catalogNotice(msg) ||
+      (msg.method === "web/sideConversation/changed" && msg.params?.threadId === side.params.threadId))) return true;
     if (openingTitle !== undefined && msg.method === "thread/name/updated" && msg.params?.threadId === direct) {
       openingTitle = typeof msg.params.threadName === "string" ? catalogLabel(msg.params.threadName) : "";
       if (previewShown) paintOpeningHeading();
@@ -1674,7 +1677,19 @@ const ccxBoot = (() => {
     if (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") stopCreateOffer();
     receiveOpeningSides(msg);
     if (msg.method === "web/sideConversation/changed") invalidateOpeningSides(msg.params?.threadId);
+    if (sideLink && previewShown && updateOpeningNotice(msg)) clearPreview();
     if (sideLink && earlySideReads.length && handshake.catalogNotice(msg)) clearOpeningSides();
+    if (!previewShown && sideLink && ordinaryCatalog && window.navigation && sameVisit() &&
+        msg.id === sideLink.id && msg.method === undefined && !msg.error) {
+      const { threadId, sideThreadId } = sideLink.params;
+      const side = msg.result?.side, siblings = earlySides.get(threadId);
+      const chat = siblings?.find(row => row.id === sideThreadId);
+      if (chat && side?.id === sideThreadId && side.attachedToThreadId === threadId) {
+        confirmed = true;
+        openingTitle = recentSideTitle(chat, siblings);
+        watchPreview("", true);
+      }
+    }
     // Refresh account, membership and order from the live connection after an intervening change.
     if (catalog) {
       if (handshake.applyCatalogStatus(msg)) {
@@ -1805,11 +1820,12 @@ const ccxBoot = (() => {
     pendingCatalogPages = undefined;
     boundedCatalog = false;
     if (keepPreview) {
+      const selectedSide = sideLink;
       pending.addEventListener("message", event => {
         try {
           // The application receives the same event while the preview is visible.
           const message = event.catalogMessage ??= JSON.parse(event.data);
-          if (updateOpeningNotice(message)) clearPreview();
+          if (updateOpeningNotice(message, selectedSide)) clearPreview();
         } catch { clearPreview(); }
       }, { signal: previewEvents.signal });
     } else if (!catalogPeer) clearPreview();

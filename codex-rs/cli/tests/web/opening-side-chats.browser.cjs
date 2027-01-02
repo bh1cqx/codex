@@ -12,12 +12,13 @@ const chats = [
   { id: saved, name: "Saved ideas", active: false },
 ].map(fields => ({ parentId: parent, storage: "attached", updatedAt: now, preview: "", ...fields }));
 
-async function verify(browser, openChild, stage) {
+async function verify(browser, openChild, stage, wrongParent = false) {
   const touch = stage === "early";
   const page = await browser.newPage({viewport:{width:touch ? 390 : 1200,height:800},isMobile:touch,hasTouch:touch});
   let releaseApp, peer;
   const gate = new Promise(resolve => { releaseApp = resolve; });
   const reads = [], opens = [], resumes = [], roster = [];
+  let confirmLink;
   try {
     const second = { ...root, id:foreign, name:"Second parent", updatedAt:10 };
     await fixture([parent], request => {
@@ -35,7 +36,9 @@ async function verify(browser, openChild, stage) {
         ] });
       } else if (method === "web/catalog/linkedSide") {
         opens.push(params);
-        send({ side: { id: params.sideThreadId, attachedToThreadId: parent, parentThread: root } });
+        const result = { side: { id: params.sideThreadId, attachedToThreadId: parent, parentThread: root } };
+        if (openChild) confirmLink = (value = result) => send(value);
+        else send(result);
       } else if (method === "thread/resume" && stage && params.threadId === working) {
         resumes.push(params.threadId);
         send({thread:{...root,id:working,name:"Type samples",attachedToThreadId:parent,forkedFromId:parent,
@@ -149,6 +152,25 @@ async function verify(browser, openChild, stage) {
       await page.locator("#query").press("Enter");
       await expect.poll(() => opens).toEqual([{ threadId: parent, sideThreadId: openChild, forOpen: true }]);
       assert.equal(new URL(page.url()).searchParams.get("side"), openChild);
+      const pane = page.locator("#conversation"), title = page.locator("#conversation-title");
+      await expect(pane).toBeHidden();
+      if (wrongParent) {
+        confirmLink({side:{id:openChild,attachedToThreadId:foreign}});
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await expect(pane).toBeHidden();
+        return;
+      }
+      confirmLink();
+      await expect(pane).toBeVisible();
+      await expect(title).toHaveText(openChild === working ? "Type samples" : "Earlier sketches");
+      await expect(page.locator("#conversation-empty")).toHaveText("Opening side conversation…");
+      await expect(page.locator("#opening-message")).toBeHidden();
+      if (openChild === working)
+        peer.send(JSON.stringify({method:"thread/archived",params:{threadId:working}}));
+      else
+        peer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
+      await expect(pane).toBeHidden();
+      await expect(title).not.toContainText(openChild === working ? "Type samples" : "Earlier sketches");
     } else {
       await ready.click();
       await expect(child(working)).toHaveCount(0);
@@ -183,6 +205,7 @@ async function verify(browser, openChild, stage) {
   try {
     await verify(browser);
     await verify(browser, working);
+    await verify(browser, working, undefined, true);
     await verify(browser, older);
     for (const stage of ["early","adopted","live","discard","held page","new tab"]) await verify(browser, undefined, stage);
   } finally { await browser.close(); }
