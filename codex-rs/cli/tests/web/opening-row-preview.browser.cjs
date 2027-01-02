@@ -176,6 +176,7 @@ async function verify(browser, mode) {
         });
         await expect(preview).toBeHidden();
       } else if (mode === "selection") {
+        await page.evaluate(() => { window.openedTabs = []; window.open = url => window.openedTabs.push(url); });
         await preview.locator("#catalog-preview-opening-excerpt p").evaluate(node => {
           const range = document.createRange();
           range.selectNodeContents(node);
@@ -213,7 +214,13 @@ async function verify(browser, mode) {
         else await page.keyboard.up("Space");
       } else if (mode === "selection") {
         assert.equal(await page.evaluate(() => getSelection().toString()), rows[0].preview);
-        await page.evaluate(() => getSelection().removeAllRanges());
+        await expect(preview).toHaveAttribute("data-opening", "");
+        const tabs = await page.evaluate(() => {
+          getSelection().removeAllRanges();
+          document.getElementById("catalog-preview-tab").click();
+          return window.openedTabs;
+        });
+        assert.deepEqual(tabs, [origin + "/?thread=" + ids[0] + "&view=session#token=fixture"]);
       }
       await expect(preview).toBeVisible();
       await expect(preview.locator("#catalog-preview-opening-excerpt")).toBeHidden();

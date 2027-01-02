@@ -1218,9 +1218,13 @@ const ccxBoot = (() => {
       tab.hidden = false;
       const activate = event => {
         if (event.defaultPrevented || (event.type === "auxclick" && event.button !== 1)) return;
+        const selected = openingDetails === view && panel.open && (!event.detail || view.pressed === event.currentTarget);
+        const active = current();
+        // The list can hand off before the next frame adopts this dialog.
+        if (selected && !active && !document.hidden && sameVisit() && peer.readyState === WebSocket.OPEN &&
+            !document.getElementById("session-list").hasAttribute("data-boot-rows") && openingDetailsChanged?.(view)) return;
         event.stopImmediatePropagation();
-        if ((event.detail && view.pressed !== event.currentTarget) ||
-            openingDetails !== view || !panel.open || !current()) return;
+        if (!selected || !active) return;
         view.pressed = null;
         if (event.type === "keydown" || event.currentTarget === tab || event.button === 1 || event.ctrlKey || event.metaKey) {
           event.preventDefault();

@@ -24025,7 +24025,12 @@ ccxBoot.handleCatalogPress?.((id, opening, event, side) => {
 }, () => {
   if (ccxBoot.handshake.showingCatalog) catalogOwner = state.catalogAccount;
   sessionSelection.sync();
-}, schedule);
+}, opening => {
+  if (!opening) return schedule();
+  if (ccxBoot.openingDetails !== opening) return false;
+  syncCatalogPreview();
+  return !ccxBoot.openingDetails && previewPanel.open && catalogPreview?.id === opening.id;
+});
 if (sessionWindow && !fileWindow && !singleThreadId) {
   $("connection-label").textContent = "Disconnected";
   showWindowStatus("This window needs a valid session link.");
