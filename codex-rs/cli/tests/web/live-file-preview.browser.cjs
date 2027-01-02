@@ -513,11 +513,24 @@ async function verify(browser, width) {
       throw new Error("Missing source passage");
     }, placeNearTop);
     const beforeEdit = await sourceOffset(true);
+    await body.evaluate(pane => {
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+      pane.fullTextReads = 0;
+      Object.defineProperty(pane, "textContent", {
+        ...text,
+        get() {
+          pane.fullTextReads++;
+          return text.get.call(this);
+        },
+      });
+    });
+    const fullTextReads = () => body.evaluate(pane => pane.fullTextReads);
     text = "An added paragraph.\n\n".repeat(12) + text;
     await change(fileWatch);
     await body.locator("code").filter({ hasText: "An added paragraph." }).waitFor();
     const afterEdit = await sourceOffset(false);
     assert(Math.abs(beforeEdit - afterEdit) < 2, `Source line moved from ${beforeEdit} to ${afterEdit}`);
+    assert.equal(await fullTextReads(), 0);
     text = article("Ready");
     await change(fileWatch);
     await body.locator("code").filter({ hasText: "An added paragraph." }).waitFor({ state: "hidden" });
@@ -660,9 +673,11 @@ async function verify(browser, width) {
     oldFile.release();
     const folderWatch = watches.at(-1).watchId;
     assert.equal(watches.at(-1).path, folder);
+    const beforeFolderEdit = await fullTextReads();
     entries = [{ name: "new-note.md", kind: "file" }];
     await change(folderWatch);
     await body.getByRole("link", { name: /new-note\.md/ }).waitFor();
+    assert.equal(await fullTextReads(), beforeFolderEdit);
     const oldFolder = holdRead();
     await change(folderWatch);
     await oldFolder.started;

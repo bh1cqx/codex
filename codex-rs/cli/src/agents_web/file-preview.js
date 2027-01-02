@@ -614,11 +614,12 @@ function searchTextPart(parts, offset) {
 // The same text can move to a different node when Markdown or syntax colors change.
 function readingPlace(pane, keepInteraction = true, scrolledBlock) {
   const left = pane.scrollLeft,
-    top = pane.scrollTop,
-    text = pane.textContent,
-    rect = pane.getBoundingClientRect();
+    top = pane.scrollTop;
+  const displayedText = () => renderedSourceText.get(pane.firstElementChild) ?? pane.textContent;
+  let text;
   function bookmark(node, offset) {
     if (!node || !pane.contains(node)) return null;
+    text ??= displayedText();
     const range = document.createRange();
     range.setStart(pane, 0);
     range.setEnd(node, offset);
@@ -633,6 +634,7 @@ function readingPlace(pane, keepInteraction = true, scrolledBlock) {
     const glyph = range?.getBoundingClientRect();
     if (glyph?.height) {
       visible = bookmark(range.startContainer, range.startOffset);
+      const rect = pane.getBoundingClientRect();
       paneOffset = { x: glyph.left - rect.left, y: glyph.top - rect.top };
       if (scrolledBlock?.contains(range.startContainer)) {
         const block = scrolledBlock.getBoundingClientRect();
@@ -665,9 +667,10 @@ function readingPlace(pane, keepInteraction = true, scrolledBlock) {
       });
   });
   return (recordScroll) => {
-    const next = pane.textContent;
+    let next;
     function locate(point) {
       if (!point) return;
+      next ??= displayedText();
       let i = updatedTextOffset(text, next, point.index);
       if (i === undefined) return;
       const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT);
