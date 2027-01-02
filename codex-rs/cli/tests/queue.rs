@@ -44,6 +44,10 @@ enum QueueResponse {
         changed: bool,
         json: bool,
     },
+    Ids {
+        json: bool,
+        unsafe_id: bool,
+    },
     SameIdDifferentInput,
     ResumeRejected {
         matched_build: bool,
@@ -160,7 +164,9 @@ where
             ..
         } => "thread/queue/readText",
         QueueResponse::Read { .. } => "thread/queue/read",
-        QueueResponse::List { json: false, .. } => "thread/queue/listText",
+        QueueResponse::List { json: false, .. } | QueueResponse::Ids { .. } => {
+            "thread/queue/listText"
+        }
         QueueResponse::List { .. } => "thread/queue/list",
         _ => "thread/queue/add",
     };
@@ -168,6 +174,18 @@ where
     assert_eq!(request["params"]["threadId"], THREAD_ID);
 
     let result = match response {
+        QueueResponse::Ids { unsafe_id, .. } => {
+            assert_eq!(request["params"]["idsOnly"], true);
+            assert!(request["params"]["attachmentNames"].is_null());
+            let last = if unsafe_id {
+                "line\n\u{009b}\u{2028}"
+            } else {
+                "opaque/島"
+            };
+            json!({"id":request["id"],"result":{"nextCursor":null,"data":[
+                {"id":"  first\titem  ","parts":[]},{"id":last,"parts":[]}
+            ]}})
+        }
         QueueResponse::Read { wrong_id, .. } => {
             assert_eq!(request["params"]["queuedSubmissionId"], "selected");
             let id = if wrong_id { "unrelated" } else { "selected" };
@@ -359,6 +377,34 @@ async fn queue_lists_pending_inputs_in_order() -> Result<()> {
         String::from_utf8(output.stdout)?,
         format!("first\tCheck notes. [Image]\nsecond\tFollow up. report.docx {FILE_REFERENCE}\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queue_lists_opaque_ids_in_order() -> Result<()> {
+    for (json, unsafe_id) in [(false, false), (false, true), (true, true)] {
+        let (out, _) =
+            run_remote_queue_command(QueueResponse::Ids { json, unsafe_id }, None).await?;
+        if json {
+            assert!(out.status.success());
+            let raw = String::from_utf8(out.stdout)?;
+            assert!(!raw.contains(['\u{009b}', '\u{2028}']));
+            assert_eq!(
+                serde_json::from_str::<Vec<String>>(&raw)?,
+                vec!["  first\titem  ", "line\n\u{009b}\u{2028}"]
+            );
+        } else if unsafe_id {
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8(out.stderr)?.contains("--ids --json"));
+        } else {
+            assert!(out.status.success());
+            assert_eq!(
+                String::from_utf8(out.stdout)?,
+                "  first\titem  \nopaque/島\n"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -596,10 +642,12 @@ async fn run_remote_queue_command(
     let explicit_id = matches!(response, QueueResponse::SameIdDifferentInput);
     let linked = matches!(response, QueueResponse::Linked);
     let read = matches!(response, QueueResponse::Read { .. });
-    let list = read || matches!(response, QueueResponse::List { .. });
+    let ids = matches!(response, QueueResponse::Ids { .. });
+    let list = read || ids || matches!(response, QueueResponse::List { .. });
     let json = matches!(
         response,
         QueueResponse::List { json: true, .. }
+            | QueueResponse::Ids { json: true, .. }
             | QueueResponse::Read {
                 mode: ReadMode::Json,
                 ..
@@ -653,7 +701,10 @@ async fn run_remote_queue_command(
         command.args(["--client-message-id", "sample-retry"]);
     }
     if list {
-        command.arg("--list").args(json.then_some("--json"));
+        command
+            .arg("--list")
+            .args(json.then_some("--json"))
+            .args(ids.then_some("--ids"));
         if read {
             command.args(["--id", "selected"]);
         }

@@ -498,6 +498,7 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
                 request_id,
                 params: codex_app_server_protocol::ThreadQueueListTextParams {
                     attachment_names: false,
+                    ids_only: false,
                     page: ThreadQueueListParams {
                         thread_id: thread_id.clone(),
                         watch_during_drain: false,
@@ -533,10 +534,30 @@ async fn queue_list_returns_ordered_pages_and_lightweight_notifications() -> Res
                     limit: Some(1),
                 },
                 attachment_names: true,
+                ids_only: false,
             },
         })
         .await?;
     assert_eq!(preview.data[0].parts[1], name);
+    let ids: codex_app_server_protocol::ThreadQueueListTextResponse = app
+        .request(|request_id| ClientRequest::ThreadQueueListText {
+            request_id,
+            params: codex_app_server_protocol::ThreadQueueListTextParams {
+                page: ThreadQueueListParams {
+                    thread_id: thread_id.clone(),
+                    watch_during_drain: false,
+                    cursor: None,
+                    limit: Some(1),
+                },
+                attachment_names: false,
+                ids_only: true,
+            },
+        })
+        .await?;
+    assert_eq!(ids.data.len(), 1);
+    assert_eq!(ids.data[0].id, first.id);
+    assert!(ids.data[0].parts.is_empty());
+    assert_eq!(ids.next_cursor.as_deref(), Some("1"));
     assert_eq!(
         list_queue(&mut app, &thread_id).await?.data,
         vec![first, queued]

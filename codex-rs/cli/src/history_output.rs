@@ -9,6 +9,46 @@ use std::io::Write;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
+pub(super) struct IdJsonFormatter;
+
+impl serde_json::ser::Formatter for IdJsonFormatter {
+    fn write_string_fragment<W: ?Sized + Write>(
+        &mut self,
+        out: &mut W,
+        text: &str,
+    ) -> io::Result<()> {
+        // Also escape C1 controls and Unicode line separators.
+        let mut start = 0;
+        for (offset, ch) in text
+            .char_indices()
+            .filter(|(_, ch)| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        {
+            out.write_all(&text.as_bytes()[start..offset])?;
+            write!(out, "\\u{:04x}", ch as u32)?;
+            start = offset + ch.len_utf8();
+        }
+        out.write_all(&text.as_bytes()[start..])
+    }
+}
+
+pub(super) fn write_ids_json(
+    mut out: impl Write,
+    value: &(impl Serialize + ?Sized),
+) -> io::Result<()> {
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut out,
+        IdJsonFormatter,
+    ))?;
+    writeln!(out)?;
+    out.flush()
+}
+
+pub(super) fn is_single_line_id(id: &str) -> bool {
+    !id.contains(|ch: char| {
+        (ch.is_control() && ch != '\t') || matches!(ch, '\u{2028}' | '\u{2029}')
+    })
+}
+
 pub(super) fn stdout_supports_highlighting() -> bool {
     std::env::var_os("NO_COLOR").is_none()
         && std::env::var("TERM").as_deref() != Ok("dumb")

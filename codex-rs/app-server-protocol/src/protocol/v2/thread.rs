@@ -1281,6 +1281,9 @@ pub struct ThreadQueueListTextParams {
     /// Display uploaded filenames instead of paths for plain text file references.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attachment_names: bool,
+    /// Return submission IDs with empty parts instead of rendering queued input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ids_only: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

@@ -74,6 +74,16 @@ pub(crate) struct ThreadQueueRequestProcessor {
     service: Option<Arc<QueuedItemService>>,
 }
 
+struct QueueId(String);
+
+impl TryFrom<QueuedUserSubmissionRecord> for QueueId {
+    type Error = QueueServiceError;
+
+    fn try_from(row: QueuedUserSubmissionRecord) -> Result<Self, Self::Error> {
+        Ok(Self(row.id))
+    }
+}
+
 impl ThreadQueueRequestProcessor {
     pub(super) async fn pending_for_directory(
         &self,
@@ -264,6 +274,19 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueListTextParams,
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
+        if params.ids_only {
+            let (ids, next_cursor) = self.list_page::<QueueId>(params.page, drain_reader).await?;
+            return Ok(ThreadQueueListTextResponse {
+                data: ids
+                    .into_iter()
+                    .map(|id| QueuedSubmissionText {
+                        id: id.0,
+                        parts: Vec::new(),
+                    })
+                    .collect(),
+                next_cursor,
+            });
+        }
         if params.attachment_names {
             self.list_text_page::<true>(params.page, drain_reader).await
         } else {

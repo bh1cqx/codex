@@ -24,6 +24,8 @@ use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::finalize_session_archive_interactive;
 use crate::history_output::finish_output;
+use crate::history_output::is_single_line_id;
+use crate::history_output::write_ids_json;
 use crate::resolve_remote_endpoint;
 use crate::session_link::SessionLinkTarget;
 use crate::sessions_cmd::single_line;
@@ -61,6 +63,10 @@ pub(crate) struct QueueCommand {
     /// Read one pending submission from --list by its queue ID. Plain output preserves line breaks.
     #[arg(long, requires = "list", value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
     id: Option<String>,
+
+    /// Print only submission IDs in queue order. Use --json for an array.
+    #[arg(long, requires = "list", conflicts_with = "id")]
+    ids: bool,
 
     /// Print the queue as a JSON array, or the single submission object with --id.
     #[arg(long, requires = "list", conflicts_with_all = ["message", "message_stdin", "client_message_id", "resume"])]
@@ -186,6 +192,7 @@ pub(crate) async fn run_queue_command(
         attachments,
         list,
         id,
+        ids,
         json,
         client_message_id,
         resume,
@@ -214,6 +221,13 @@ pub(crate) async fn run_queue_command(
         explicit_remote_endpoint,
     };
     if list {
+        if ids {
+            let ids = codex_tui::list_session_queue_ids(target, options)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let out = std::io::BufWriter::new(std::io::stdout().lock());
+            return Ok(finish_output(write_queue_ids(out, &ids, json))?);
+        }
         if let Some(id) = id {
             let item = codex_tui::read_session_queue_item(target, &id, options, json)
                 .await
@@ -285,6 +299,22 @@ impl From<QueuedSubmission> for QueueEntry {
             input: row.input,
         }
     }
+}
+
+fn write_queue_ids(mut out: impl Write, ids: &[String], json: bool) -> std::io::Result<()> {
+    if json {
+        return write_ids_json(out, ids);
+    }
+    if ids.iter().any(|id| !is_single_line_id(id)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "A queue ID contains a line break or terminal control character. Use --ids --json to read its exact value.",
+        ));
+    }
+    for id in ids {
+        writeln!(out, "{id}")?;
+    }
+    out.flush()
 }
 
 fn write_queue_item(mut out: impl Write, row: QueuedSubmissionText) -> std::io::Result<()> {

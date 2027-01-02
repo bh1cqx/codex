@@ -231,7 +231,13 @@ pub async fn list_session_queue_text<'a, T: PartialEq>(
     let mut compact = true;
     list_queue_pages(&mut server, thread_id, async |server, params| {
         if compact {
-            match queue_text_page(server, params.clone(), true).await {
+            match queue_text_page::<ThreadQueueListTextResponse>(
+                server,
+                params.clone(),
+                QueueTextMode::AttachmentNames,
+            )
+            .await
+            {
                 Ok(page) => {
                     // An older daemon can ignore attachmentNames. Raw references need their annotations.
                     let labels_known = same_build
@@ -277,18 +283,78 @@ pub async fn list_session_queue_text<'a, T: PartialEq>(
     .await
 }
 
-async fn queue_text_page(
+#[derive(Clone, Copy, PartialEq)]
+enum QueueTextMode {
+    Text,
+    AttachmentNames,
+    Ids,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueIdsPage {
+    data: Vec<QueueId>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct QueueId {
+    id: String,
+}
+
+pub async fn list_session_queue_ids<'a>(
+    target: impl Into<SavedSessionTarget<'a>>,
+    options: SessionArchiveCommandOptions,
+) -> Result<Vec<String>> {
+    let (mut server, thread_id) = connect_queue_target(target.into(), options).await?;
+    let mut mode = Some(QueueTextMode::Ids);
+    list_queue_pages(&mut server, thread_id, async |server, params| {
+        loop {
+            let page = if let Some(mode) = mode {
+                queue_text_page::<QueueIdsPage>(server, params.clone(), mode).await
+            } else {
+                server
+                    .request_handle()
+                    .request_typed(ClientRequest::ThreadQueueList {
+                        request_id: server.next_request_id(),
+                        params: params.clone(),
+                    })
+                    .await
+            };
+            match page {
+                Ok(page) => {
+                    return Ok((
+                        page.data.into_iter().map(|row| row.id).collect(),
+                        page.next_cursor,
+                    ));
+                }
+                Err(error)
+                    if mode == Some(QueueTextMode::Ids)
+                        && rejects_typed_field(&error, "idsOnly") =>
+                {
+                    mode = Some(QueueTextMode::Text);
+                }
+                Err(error) if mode.is_some() && is_method_not_found(&error) => mode = None,
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await
+}
+
+async fn queue_text_page<T: serde::de::DeserializeOwned>(
     server: &mut AppServerSession,
     params: ThreadQueueListParams,
-    attachment_names: bool,
-) -> Result<ThreadQueueListTextResponse, TypedRequestError> {
+    mode: QueueTextMode,
+) -> Result<T, TypedRequestError> {
     server
         .request_handle()
         .request_typed(ClientRequest::ThreadQueueListText {
             request_id: server.next_request_id(),
             params: ThreadQueueListTextParams {
                 page: params,
-                attachment_names,
+                attachment_names: mode == QueueTextMode::AttachmentNames,
+                ids_only: mode == QueueTextMode::Ids,
             },
         })
         .await
@@ -380,7 +446,13 @@ pub async fn read_session_queue_item<'a>(
             ))
         } else {
             let page = if compact {
-                match queue_text_page(server, params.clone(), false).await {
+                match queue_text_page::<ThreadQueueListTextResponse>(
+                    server,
+                    params.clone(),
+                    QueueTextMode::Text,
+                )
+                .await
+                {
                     Err(err) if is_method_not_found(&err) => {
                         compact = false;
                         queue_full_page(server, params).await?.into()

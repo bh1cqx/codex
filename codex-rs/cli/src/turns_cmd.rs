@@ -4,9 +4,12 @@ use crate::InteractiveRemoteOptions;
 use crate::SessionArchiveConfigOverrides;
 use crate::history_output::HistoryOutput;
 use crate::history_output::HistoryOutputOptions;
+use crate::history_output::IdJsonFormatter;
 use crate::history_output::JsonRows;
 use crate::history_output::finish_output;
+use crate::history_output::is_single_line_id;
 use crate::history_output::write_count;
+use crate::history_output::write_ids_json;
 use crate::history_output::write_markdown;
 use crate::session_link;
 use crate::session_link::SessionLinkTarget;
@@ -295,44 +298,11 @@ fn write_status_count(
     out.flush()
 }
 
-struct IdJsonFormatter;
-
-impl serde_json::ser::Formatter for IdJsonFormatter {
-    fn write_string_fragment<W: ?Sized + Write>(
-        &mut self,
-        out: &mut W,
-        text: &str,
-    ) -> io::Result<()> {
-        // Also escape C1 controls and Unicode line separators.
-        let mut start = 0;
-        for (offset, ch) in text
-            .char_indices()
-            .filter(|(_, ch)| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-        {
-            out.write_all(&text.as_bytes()[start..offset])?;
-            write!(out, "\\u{:04x}", ch as u32)?;
-            start = offset + ch.len_utf8();
-        }
-        out.write_all(&text.as_bytes()[start..])
-    }
-}
-
-fn write_turn_ids_json(mut out: impl Write, value: &(impl Serialize + ?Sized)) -> io::Result<()> {
-    value.serialize(&mut serde_json::Serializer::with_formatter(
-        &mut out,
-        IdJsonFormatter,
-    ))?;
-    writeln!(out)?;
-    out.flush()
-}
-
 fn write_turn_id(mut out: impl Write, id: &str, jsonl: bool) -> io::Result<()> {
     if jsonl {
-        return write_turn_ids_json(out, id);
+        return write_ids_json(out, id);
     }
-    if id.contains(|ch: char| {
-        (ch.is_control() && ch != '\t') || matches!(ch, '\u{2028}' | '\u{2029}')
-    }) {
+    if !is_single_line_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "A turn ID contains a line break or terminal control character. Use --ids --jsonl to read its exact value.",
