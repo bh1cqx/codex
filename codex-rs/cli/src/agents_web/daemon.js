@@ -2737,6 +2737,33 @@ export function createAgentClient({
     else onQueueSnapshot(threadId, rows);
   }
 
+  async function findDeliveredPrompt(threadId, clientId, text, current) {
+    // Confirm an older submission by its client ID, even when prompts have identical text.
+    if (!current() || !text || !supportsIndexedHistory() || !userSearchEditsSupported) return false;
+    const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+    const read = (method, params) => request(method, { threadId, ...params }, undefined, signal);
+    const cursors = new Set();
+    let cursor = null, previousTurn, previousItem;
+    do {
+      cursors.add(cursor);
+      const page = await read("thread/searchOccurrences", { searchTerm: text, role: "user", limit: THREAD_PAGE, cursor });
+      if (!current() || !validMatchPage(page)) return false;
+      for (const hit of page.data) {
+        if (hit.role !== "user" || (hit.turnId === previousTurn && hit.itemId === previousItem)) continue;
+        previousTurn = hit.turnId;
+        previousItem = hit.itemId;
+        const { data } = await read("thread/items/read", {
+          turnId: hit.turnId, itemIds: [hit.itemId], deferImages: true, webUserSearchItem: hit.itemId,
+        });
+        if (!current()) return false;
+        if (data?.length === 1 && data[0].turnId === hit.turnId && data[0].item?.id === hit.itemId &&
+            data[0].item.type === "userMessage" && data[0].item.clientId === clientId) return true;
+      }
+      cursor = page.nextCursor;
+    } while (cursor && !cursors.has(cursor));
+    return false;
+  }
+
   async function readQueue(threadId, read) {
     try {
       do {
@@ -14109,6 +14136,7 @@ export function createAgentClient({
     projectName,
     loadProjectNames,
     refreshQueue,
+    findDeliveredPrompt,
     acknowledgeRead,
     markCatalogRead,
     answerAsyncQuestion,

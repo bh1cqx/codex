@@ -5936,6 +5936,46 @@ test("a drain-only history visit queues only a verified saved session", async t 
   assert.equal(peer.messages.filter(q => q.method === "thread/queue/add").length, 1);
 });
 
+test("a lost queue reply matches an older user message by client ID across search pages", async t => {
+  const entry = projectRow(1), hit = (id, role = "user") => ({turnId: "older-" + id, itemId: id,
+    role, turnCursor: id, snippet: "Same prompt", snippetMatchRange: {start: 0, end: 11}});
+  const cursors = [], reads = [];
+  let held;
+  const {client, peer} = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, {webUserSearchEdits: true, userAgent: "codex/0.181.0"});
+    else if (q.method === "thread/resume") p.respond(q, {thread: entry, initialTurnsPage: page()});
+    else if (q.method === "thread/searchOccurrences") {
+      const {threadId, role, cursor} = q.params;
+      assert.equal(threadId, entry.id);
+      assert.equal(role, "user");
+      cursors.push(cursor);
+      p.respond(q, cursor ? page([hit("right")]) : page([hit("reply", "assistant"), hit("other"), hit("other")], "next"));
+    } else if (q.method === "thread/items/read") {
+      const {turnId, itemIds: [id], webUserSearchItem, deferImages} = q.params;
+      assert.equal(webUserSearchItem, id);
+      assert.equal(deferImages, true);
+      reads.push(id);
+      if (id === "right") held = q;
+      else p.respond(q, {data: [{turnId, item: {...user(id, "Same prompt"), clientId: "another-submission"}}]});
+    } else return false;
+    return true;
+  });
+  await client.openThread(entry.id);
+  let current = true;
+  async function check(revoke = false) {
+    held = null;
+    const found = client.findDeliveredPrompt(entry.id, "wanted", "Same prompt", () => current);
+    await until(() => held);
+    if (revoke) current = false;
+    peer.respond(held, {data: [{turnId: "older-right", item: {...user("right", "Same prompt"), clientId: "wanted"}}]});
+    return found;
+  }
+  assert.equal(await check(), true);
+  assert.deepEqual(cursors, [null, "next"]);
+  assert.deepEqual(reads, ["other", "right"]);
+  assert.equal(await check(true), false);
+});
+
 test("a verified drain queue appears before history and reconciles delivery against the restored turns", async t => {
   const entry = projectRow(1, 1, { ephemeral: false });
   const reads = [], snapshots = [];

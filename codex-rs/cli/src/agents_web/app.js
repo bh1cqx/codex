@@ -467,6 +467,18 @@ const client = createAgentClient({
         : row.clientUserMessageId === draft.id);
       const delivered = draft.queueUnconfirmed && state.thread?.id === threadId &&
         state.turns.some(turn => turn.items?.some(item => item.type === "userMessage" && item.clientId === draft.id));
+      if (!queued && !delivered && draft.queueUnconfirmed && state.hasOlderTurns &&
+          state.thread?.id === threadId && state.thread.historyMode === "paginated") {
+        const visit = client.sessionVisit(threadId);
+        if (deliveryChecks.get(draft)?.()) continue;
+        const current = () => visit() && draftDeliveries.get(draft.id) === draft;
+        deliveryChecks.set(draft, current);
+        const text = draft.text.trim() || draft.attachmentNames?.[0];
+        void client.findDeliveredPrompt(threadId, draft.id, text, current).catch(() => false).then(found => {
+          if (current()) recordDraftDelivery({ id: draft.id, status: found ? "settled" : "recover" });
+        });
+        continue;
+      }
       recordDraftDelivery({
         id: draft.id,
         status: queued || delivered ? "settled" : "recover",
@@ -1195,6 +1207,7 @@ try {
 }
 const draftDeliveryKey = draftScope.prefix + "codex-pending-side-drafts";
 const draftDeliveries = new Map();
+const deliveryChecks = new WeakMap();
 try {
   for (const draft of JSON.parse(
     sessionStorage.getItem(draftDeliveryKey) || "[]",
