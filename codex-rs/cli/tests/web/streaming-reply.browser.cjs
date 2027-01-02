@@ -89,6 +89,22 @@ async function verify(browser, phone) {
     await directory.evaluate((field) => getSelection().selectAllChildren(field));
     assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
     await page.evaluate(() => {
+      window.prefixChecks = [];
+      const starts = String.prototype.startsWith;
+      const includes = String.prototype.includes;
+      String.prototype.startsWith = function (prefix, ...args) {
+        if (typeof prefix === "string" && starts.call(prefix, "Read this finished paragraph")) {
+          window.prefixChecks.push(prefix.length);
+        }
+        return starts.call(this, prefix, ...args);
+      };
+      String.prototype.includes = function (needle, from) {
+        if (starts.call(this, "Read this finished paragraph") &&
+            (needle === ":codex-file-citation{" || needle === ":codex-followup[")) {
+          window.prefixChecks.push(Math.max(0, this.length - (from || 0)));
+        }
+        return includes.call(this, needle, from);
+      };
       window.newHeadings = window.newCodeBlocks = window.streamedCells = 0;
       const create = document.createElement.bind(document);
       document.createElement = (tag, ...args) => {
@@ -102,6 +118,8 @@ async function verify(browser, phone) {
     await page.locator(rich).getByText(/with more text/).waitFor();
     assert.equal(await page.evaluate(() => window.newHeadings), 0);
     assert.equal(await page.evaluate(() => getSelection().toString()), "/project");
+    assert(await page.evaluate(old => window.prefixChecks.length > 0 && window.prefixChecks.every(n => n < old), message.length),
+      "A verified append should search only the new text and a possible split directive");
     notify("thread/settings/updated", { threadSettings: { cwd: "/second/project" } });
     await directory.getByText("/second/project", { exact: true }).waitFor();
     assert.equal(await directory.getAttribute("title"), "/second/project");
@@ -296,6 +314,10 @@ async function verify(browser, phone) {
       selection.removeAllRanges();
       selection.addRange(range);
     });
+    append("\n\n:codex-file-citat");
+    await page.locator(rich).getByText(":codex-file-citat", { exact: true }).waitFor({state:"attached"});
+    append('ion{path="/second/project/part.rs" purpose="output"}\n');
+    await page.locator(rich).getByRole("link", { name: "part.rs" }).waitFor({state:"attached"});
     notify("item/completed", { item: { id: "reply", type: "agentMessage", text: streamed + " *Finalized.*" } });
     await page.locator(rich + " em").getByText("Finalized.", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => getSelection().toString()), "Selected station");

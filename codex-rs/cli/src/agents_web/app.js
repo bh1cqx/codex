@@ -10875,13 +10875,14 @@ function segmentReplyParagraphs(body) {
     paragraph.replaceChildren(chunks, part);
   }
 }
-function assistantMarkdown(text, live = false, fileEnvironment, body) {
-  // Directives may depend on reference definitions elsewhere in the reply.
-  const resumable = live && typeof text === "string" &&
-    !text.includes(":codex-file-citation{") &&
-    !text.includes(":codex-followup[");
-  const cwd = state?.thread?.cwd;
+function assistantMarkdown(text, live = false, fileEnvironment, body, previousLength = 0) {
   const previous = body?.markdownTail;
+  // A directive can start in the checked prefix and finish in the new text.
+  const checked = previous ? previousLength : 0;
+  const resumable = live && typeof text === "string" &&
+    !text.includes(":codex-file-citation{", checked - ":codex-file-citation{".length + 1) &&
+    !text.includes(":codex-followup[", checked - ":codex-followup[".length + 1);
+  const cwd = state?.thread?.cwd;
   const resume = resumable && previous && previous.cwd === cwd &&
     previous.route === location.href &&
     previous.worktreeGeneration === worktreeLinks?.generation;
@@ -11881,20 +11882,20 @@ function updateMarkdownChildren(parent, fresh, current = parent.firstChild) {
   }
 }
 
-function patchReply(node, old, item) {
+function patchReply(node, old, item, appended = false) {
   if (
     old?.type !== "agentMessage" ||
     item.phase !== old.phase ||
     item.fileEnvironment !== old.fileEnvironment ||
     item.startedAtMs !== old.startedAtMs ||
-    !item.text?.startsWith(old.text)
+    (!appended && !item.text?.startsWith(old.text))
   )
     return false;
   const body = node.lastElementChild;
   if (!body?.classList.contains("rich")) return false;
   const live = node.dataset.turnId === state.activeTurnId &&
     item[itemLifecycle] !== "item/completed";
-  assistantMarkdown(item.text, live, item.fileEnvironment, body);
+  assistantMarkdown(item.text, live, item.fileEnvironment, body, old.text?.length);
   return true;
 }
 
@@ -15646,7 +15647,7 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
     const restoreSelection = command && selectedCommandOutput();
     if (
       record?.version === old && messages.contains(record.node) &&
-      (command ? patchCommandOutput : patchReply)(record.node, old, item)
+      (command ? patchCommandOutput(record.node, old, item) : patchReply(record.node, old, item, true))
     ) {
       record.version = item;
       if (command) {
