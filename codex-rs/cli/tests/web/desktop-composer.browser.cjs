@@ -238,6 +238,13 @@ async function verify(browser) {
     assert.deepEqual(writes, [
       { threadId: main, model: "sample-large", effort: "high" },
     ]);
+    const paragraphs = "Earlier instructions.\n".repeat(128);
+    await draft.fill(paragraphs + "/goal ");
+    assert(await p.locator("#composer-picker").isHidden(), "slash commands begin at the start of the draft");
+    await draft.fill(paragraphs + "@plan");
+    await p.getByRole("option", { name: /docs\/plan draft\.md/ }).waitFor();
+    await draft.press("Tab");
+    assert.equal(await draft.inputValue(), paragraphs + '"docs/plan draft.md" ');
     await insertFile(main, "See tail", 4, 4, 'See "docs/plan draft.md" tail');
     await insertFile(
       main,

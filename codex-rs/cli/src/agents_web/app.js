@@ -16541,9 +16541,12 @@ function completionAtCaret() {
   if (manualCommands)
     return { kind: "command", query: "", start, end, manual: true };
   if (document.activeElement !== messageBox || start !== end) return null;
-  const left = messageBox.value.slice(0, start),
-    right = messageBox.value.slice(end);
-  const slash = /^\/([\w-]*)$/.exec(left);
+  const text = messageBox.value;
+  // A command starts at the beginning. Mentions cannot cross a line break.
+  const lineStart = start ? text.lastIndexOf("\n", start - 1) + 1 : 0;
+  const left = text.slice(lineStart, start),
+    right = text.slice(end);
+  const slash = !lineStart && /^\/([\w-]*)$/.exec(left);
   if (slash)
     return {
       kind: "command",
@@ -16551,7 +16554,7 @@ function completionAtCaret() {
       start: 0,
       end: end + right.match(/^[\w-]*/)[0].length,
     };
-  const argument = /^\/goal[ \t]+([a-z]*)$/i.exec(left);
+  const argument = !lineStart && /^\/goal[ \t]+([a-z]*)$/i.exec(left);
   if (argument) {
     const scope = client.goalScope();
     if (!scope) return null;
