@@ -10920,13 +10920,19 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
   const previous = body?.markdownTail;
   // A directive can start in the checked prefix and finish in the new text.
   const checked = previous ? previousLength : 0;
-  const resumable = live && typeof text === "string" &&
-    !text.includes(":codex-file-citation{", checked - ":codex-file-citation{".length + 1) &&
-    !text.includes(":codex-followup[", checked - ":codex-followup[".length + 1);
+  const liveText = live && typeof text === "string";
+  const directives = liveText && (previous?.directiveState ||
+    text.includes(":codex-file-citation{", checked - ":codex-file-citation{".length + 1) ||
+    text.includes(":codex-followup[", checked - ":codex-followup[".length + 1));
   const cwd = state?.thread?.cwd;
-  const resume = resumable && previous && previous.cwd === cwd &&
-    previous.route === location.href &&
-    previous.worktreeGeneration === worktreeLinks?.generation;
+  const prepared = !liveText || directives
+    ? prepareAssistantDirectives(text, fileEnvironment ? fileEnvironment.cwd : cwd, live) : null;
+  const source = prepared?.text ?? text;
+  // A later reference definition or authored marker can change an earlier citation.
+  const links = directives ? JSON.stringify([...(prepared?.links ?? [])]) : undefined;
+  const resume = liveText && previous && previous.cwd === cwd && previous.route === location.href &&
+    previous.worktreeGeneration === worktreeLinks?.generation &&
+    (!directives || (previous.directiveState?.links === links && source.startsWith(previous.directiveState.prefix)));
   let offset = resume ? previous.offset : 0;
   let blocks = resume ? previous.blocks : 0;
   let table = resume && previous.table;
@@ -10937,7 +10943,7 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     const inline = (node, part) => inlineText(node, part, undefined, true, undefined, true, fileEnvironment);
     const fresh = document.createElement("tbody");
     const pending = rows.rows[table.rows] ?? null;
-    const lines = text.slice(table.offset).split(/\r?\n/);
+    const lines = source.slice(table.offset).split(/\r?\n/);
     let index = 0;
     let complete = 0;
     for (; index < lines.length; index++) {
@@ -10947,7 +10953,7 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
       if (index < lines.length - 1) complete++;
     }
     updateMarkdownChildren(rows, fresh, pending);
-    for (let i = 0; i < complete; i++) table.offset = text.indexOf("\n", table.offset) + 1;
+    for (let i = 0; i < complete; i++) table.offset = source.indexOf("\n", table.offset) + 1;
     table.rows += complete;
     if (index === lines.length || (index === lines.length - 1 && !lines[index])) {
       wrapper.nextSibling?.remove();
@@ -10957,13 +10963,9 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     blocks = table.block + 1;
     if (index < lines.length - 1) table = null;
   }
-  const tail = resumable ? { line: 0, blocks: 0 } : null;
-  const source = offset ? text.slice(offset) : text;
-  const prepared = resumable
-    ? null
-    : prepareAssistantDirectives(source, fileEnvironment ? fileEnvironment.cwd : cwd, live);
+  const tail = liveText ? { line: 0, blocks: 0 } : null;
   const fresh = markdown(
-    prepared?.text ?? source,
+    offset ? source.slice(offset) : source,
     undefined,
     prepared?.links,
     true,
@@ -10971,16 +10973,17 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     fileEnvironment,
   );
   // A paragraph already on screen may contain the reader's selection or focused link.
-  if (!live && !body && source?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
+  if (!live && !body && text?.length > 2 * REPLY_CHUNK_SIZE) segmentReplyParagraphs(fresh);
   if (body) updateMarkdownChildren(body, fresh, body.children[blocks] ?? null);
   else body = fresh;
   if (tail) {
-    for (let i = 0; i < tail.line; i++) offset = text.indexOf("\n", offset) + 1;
-    if (tail.tableRows !== undefined) {
+    for (let i = 0; i < tail.line; i++) offset = source.indexOf("\n", offset) + 1;
+    if (!directives && tail.tableRows !== undefined) {
       table = { block: blocks + tail.tableBlock, rows: tail.tableRows, offset: text.lastIndexOf("\n") + 1 };
     }
     body.markdownTail = {
       offset, blocks: blocks + tail.blocks, table, cwd, route: location.href,
+      ...(directives && { directiveState: { links, prefix: source.slice(0, offset) } }),
       worktreeGeneration: worktreeLinks?.generation,
     };
   } else if (previous) delete body.markdownTail;

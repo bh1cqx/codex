@@ -303,6 +303,25 @@ async function verify(browser, phone) {
     assert.equal(await table.getByRole("row").count(), 5);
     assert.equal(await page.evaluate(() => getSelection().toString()), "Selected cell");
     assert(await guide.evaluate(link => link === document.activeElement));
+    const citation = ':codex-file-citation{path="report.md"}';
+    append("\n\n[" + citation + "]\n\nBounded tail.\n\n");
+    const cited = page.locator(rich).getByRole("link", { name: "report.md", exact: true });
+    await cited.waitFor();
+    await page.evaluate(() => { window.newHeadings = window.newCodeBlocks = 0; });
+    append("Plain text after the reference.\n\n");
+    await page.locator(rich).getByText("Plain text after the reference.", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.newHeadings, window.newCodeBlocks]), [0, 0]);
+    append("[authored](#file-citation-0)\n\n");
+    await page.locator(rich).getByText("authored", { exact: true }).waitFor();
+    assert.equal(await cited.count(), 1, "an authored marker must not become a second citation");
+    append("[" + citation + "]: https://example.org/field\n\n");
+    await cited.waitFor({ state: "detached" });
+    append(':codex-followup[Inspect]{prompt="part');
+    await page.locator(rich + "[data-pending-followup]").waitFor();
+    append(' two"}\n\n');
+    await page.locator(rich + ':not([data-pending-followup])').getByRole("button", { name: "Inspect" }).waitFor();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "Selected cell");
+    assert(await guide.evaluate(link => link === document.activeElement));
     append("\n\n[Survey guide](https://example.org/field) **Selected station**\n" +
       Array.from({ length: 620 }, (_, i) => `Channel ${i}: ${"depth ".repeat(12)}`).join("\n"));
     const completedGuide = page.locator(rich).getByRole("link", { name: "Survey guide" });
