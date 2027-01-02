@@ -331,6 +331,20 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
             "searchTerm":"STRASSE", "useStateDbOnly":true, "cursor":cursor, "limit":1,
             "modelProviders":["mock_provider"], "sortKey":"created_at", "sortDirection":"desc",
         });
+        let mut count_params = params.clone();
+        count_params.as_object_mut().unwrap().remove("limit");
+        let request = server
+            .send_raw_request("thread/list/titleMatchCount", Some(count_params))
+            .await?;
+        let count: codex_app_server_protocol::ThreadSavedCountResponse =
+            timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        assert_eq!(count.count, [2, 2, 1, 0][page_no]);
+        let request = server
+            .send_raw_request("thread/list/titleMatchCount", Some(params.clone()))
+            .await?;
+        let capped: codex_app_server_protocol::ThreadSavedCountResponse =
+            timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+        assert_eq!(capped.count, count.count.min(1));
         let request = server
             .send_raw_request("thread/list/titleMatchIds", Some(params.clone()))
             .await?;

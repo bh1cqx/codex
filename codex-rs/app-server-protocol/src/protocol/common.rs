@@ -947,6 +947,14 @@ client_request_definitions! {
         manual_payload_conversion: manual,
         response: v2::ThreadSavedIdsResponse,
     },
+    #[experimental("thread/list/titleMatchCount")]
+    /// Count distinct saved root sessions matching the case-folded search term, up to the limit.
+    ThreadListTitleMatchCount => "thread/list/titleMatchCount" {
+        params: v2::ThreadListParams,
+        serialization: None,
+        manual_payload_conversion: manual,
+        response: v2::ThreadSavedCountResponse,
+    },
     #[experimental("thread/list/byLabel")]
     /// Match the exact displayed label in `searchTerm` after resolving catalog names.
     ThreadListByLabel => "thread/list/byLabel" {

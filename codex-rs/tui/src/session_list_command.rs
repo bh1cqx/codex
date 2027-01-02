@@ -863,7 +863,15 @@ async fn native_saved_count(
     let wire_limit = limit.and_then(|limit| u32::try_from(limit).ok());
     let request_id = server.next_request_id();
     let request = match query {
-        SavedSessionQuery::TitlesIgnoringCase(_) => return Ok(None),
+        SavedSessionQuery::TitlesIgnoringCase(matcher) => {
+            let Some(term) = matcher.insensitive_substring() else {
+                return Ok(None);
+            };
+            ClientRequest::ThreadListTitleMatchCount {
+                request_id,
+                params: list_params(scope, kinds, Some(term.to_owned()), None, wire_limit),
+            }
+        }
         SavedSessionQuery::Titles(title) => ClientRequest::ThreadListSavedCount {
             request_id,
             params: list_params(scope, kinds, title.clone(), None, wire_limit),

@@ -159,8 +159,9 @@ async fn insensitive_title_search_pages_and_falls_back_once_on_older_servers()
 }
 
 #[tokio::test]
-async fn insensitive_title_count_reads_ids_and_accepts_an_older_peer() -> color_eyre::Result<()> {
-    for legacy in [false, true] {
+async fn insensitive_title_count_falls_back_to_ids_then_rows_on_older_peers()
+-> color_eyre::Result<()> {
+    for probes in 0..=2 {
         let (client, mut requests, _events) = CloudClient::channel(1);
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
@@ -168,39 +169,33 @@ async fn insensitive_title_count_reads_ids_and_accepts_an_older_peer() -> color_
             ThreadParamsMode::Remote,
         );
         let replies = tokio::spawn(async move {
-            let request = requests.recv().await.unwrap();
-            let CloudOperation::Request(rpc) = request.operation else {
-                panic!("expected ID lookup")
-            };
-            let ClientRequest::ThreadListTitleMatchIds { params, .. } = *rpc else {
-                panic!("expected title IDs")
-            };
-            assert_eq!(params.search_term.as_deref(), Some("RÉSUMÉ"));
-            assert_eq!(params.limit, Some(2));
-            if legacy {
-                request
-                    .response
-                    .send(Ok(Err(JSONRPCErrorError {
+            for depth in 0..=probes {
+                let request = requests.recv().await.unwrap();
+                let CloudOperation::Request(rpc) = request.operation else {
+                    panic!("expected title lookup")
+                };
+                let params = match *rpc {
+                    ClientRequest::ThreadListTitleMatchCount { params, .. } if depth == 0 => params,
+                    ClientRequest::ThreadListTitleMatchIds { params, .. } if depth == 1 => params,
+                    ClientRequest::ThreadListTitleMatches { params, .. } if depth == 2 => params,
+                    _ => panic!("unexpected title request"),
+                };
+                assert_eq!(params.search_term.as_deref(), Some("RÉSUMÉ"));
+                assert_eq!(params.limit, Some(2));
+                let reply = if depth < probes {
+                    Err(JSONRPCErrorError {
                         code: -32601,
                         message: "Method not found".into(),
                         data: None,
-                    })))
-                    .unwrap();
-                let request = requests.recv().await.unwrap();
-                assert!(
-                    matches!(request.operation,CloudOperation::Request(rpc) if matches!(*rpc,ClientRequest::ThreadListTitleMatches {..}))
-                );
-                request
-                    .response
-                    .send(Ok(Ok(
-                        json!({"data":[row(9,1,json!("cli"))], "nextCursor":null}),
-                    )))
-                    .unwrap();
-            } else {
-                request
-                    .response
-                    .send(Ok(Ok(json!({"ids":[thread_id(9)],"nextCursor":null}))))
-                    .unwrap();
+                    })
+                } else {
+                    Ok(match depth {
+                        0 => json!({"count":1}),
+                        1 => json!({"ids":[thread_id(9)],"nextCursor":null}),
+                        _ => json!({"data":[row(9,1,json!("cli"))],"nextCursor":null}),
+                    })
+                };
+                request.response.send(Ok(reply)).unwrap();
             }
         });
         let mut count = 0usize;

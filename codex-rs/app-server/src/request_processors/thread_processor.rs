@@ -125,6 +125,7 @@ pub(crate) enum ThreadListDelivery {
     ByLabel,
     TitleMatches,
     TitleMatchIds,
+    TitleMatchCount,
     LabelMetadata,
     SavedIds,
     SavedCount,
@@ -3863,7 +3864,9 @@ impl ThreadRequestProcessor {
         }
         let title_matcher = if matches!(
             delivery,
-            ThreadListDelivery::TitleMatches | ThreadListDelivery::TitleMatchIds
+            ThreadListDelivery::TitleMatches
+                | ThreadListDelivery::TitleMatchIds
+                | ThreadListDelivery::TitleMatchCount
         ) {
             let term = search_term
                 .take()
@@ -4029,7 +4032,10 @@ impl ThreadRequestProcessor {
                 },
             )));
         }
-        if matches!(delivery, ThreadListDelivery::SavedCount) {
+        if matches!(
+            delivery,
+            ThreadListDelivery::SavedCount | ThreadListDelivery::TitleMatchCount
+        ) {
             let maximum = limit.map_or(usize::MAX, |n| n as usize);
             let mut ids = HashSet::new();
             let mut cursor = cursor;
@@ -4043,7 +4049,15 @@ impl ThreadRequestProcessor {
                         store_sort_key,
                         sort_direction,
                         &filters,
-                        saved_root_id,
+                        |thread| {
+                            if title_matcher.as_ref().is_some_and(|matcher| {
+                                !matcher
+                                    .matches_session_title(thread.name.as_deref(), &thread.preview)
+                            }) {
+                                return None;
+                            }
+                            saved_root_id(thread)
+                        },
                     )
                     .await?;
                 ids.extend(page_ids);
@@ -4055,12 +4069,17 @@ impl ThreadRequestProcessor {
                 }
                 cursor = Some(next);
             }
-            return Ok(Some(ClientResponsePayload::ThreadListSavedCount(
-                ThreadSavedCountResponse {
-                    role_filter_applied: false,
-                    count: ids.len() as u64,
+            let result = ThreadSavedCountResponse {
+                role_filter_applied: false,
+                count: ids.len() as u64,
+            };
+            return Ok(Some(
+                if matches!(delivery, ThreadListDelivery::TitleMatchCount) {
+                    ClientResponsePayload::ThreadListTitleMatchCount(result)
+                } else {
+                    ClientResponsePayload::ThreadListSavedCount(result)
                 },
-            )));
+            ));
         }
         let page_size = limit.map_or(THREAD_LIST_DEFAULT_LIMIT, |n| n as usize);
         // A bounded root set fills one compact page. The general byLabel route keeps catalog cursors.
