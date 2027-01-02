@@ -1376,11 +1376,13 @@ async function sideChoiceBeforePaint(browser) {
 }
 
 async function openingSideLink(browser) {
-  for (const mode of ["ready", "in flight", "read only", "wrong child", "legacy", "account", "archived", "route", "disconnect"]) {
+  for (const mode of ["ready", "in flight", "read only", "wrong child", "legacy", "account", "archived", "route", "disconnect", "linked turn"]) {
     const ctx = await browser.newContext();
     let release, peer, answer;
     const gate = new Promise(ok => { release = ok; });
     const lookups = [];
+    const supportsReply = mode !== "legacy" && mode !== "read only";
+    const message = "Saved side response <em>in plain text</em>.";
     try {
       const page = await ctx.newPage(), api = backend(mode !== "read only");
       if (mode === "ready") await page.addInitScript(() => {
@@ -1393,28 +1395,45 @@ async function openingSideLink(browser) {
         const send = result => request.peer.send(JSON.stringify({ id, result }));
         if (method === "initialize") {
           peer = request.peer;
-          send({ webSideLinkOpen: mode !== "legacy" });
+          send({ webSideLinkOpen: mode !== "legacy", webSideOpeningReply: supportsReply });
           return true;
         }
         if (method === "web/catalog/linkedSide") {
           lookups.push(params);
-          assert.deepEqual(params, { threadId: main, sideThreadId: saved, forOpen: true });
+          const preview = id === "web-boot-side" && supportsReply && mode !== "linked turn";
+          assert.deepEqual(params, { threadId: main, sideThreadId: saved, forOpen: true, ...(preview && { preview: true }) });
           answer = () => send({ side: { id: mode === "wrong child" ? other : saved, attachedToThreadId: main,
+            ...(preview && { message }),
             parentThread: { id: main, status: { type: "idle" }, canAcceptDirectInput: true } } });
-          if (!(mode === "in flight" && lookups.length === 1)) answer();
+          if (!((mode === "in flight" || mode === "archived") && lookups.length === 1)) answer();
           return true;
         }
         return api.handle(request);
       })(page);
       await page.route("**/app.js", async route => { await gate; await route.fallback(); });
-      await page.goto(origin + "/?thread=" + main + "&side=" + saved + "#token=test", { waitUntil: "commit" });
+      const focus = mode === "linked turn" ? "&focusTurn=saved-side" : "";
+      await page.goto(origin + "/?thread=" + main + "&side=" + saved + focus + "#token=test", { waitUntil: "commit" });
       await expect.poll(() => Boolean(peer)).toBe(true);
       if (mode !== "legacy") await expect.poll(() => lookups.length).toBe(1);
       assert(!api.rpc.some(q => q.method === "thread/resume" || q.method === "web/sideConversation/open"));
+      const opening = page.locator("#opening-message");
+      if (["ready", "account", "route", "disconnect"].includes(mode)) {
+        await expect(opening).toBeVisible();
+        await expect(opening).toHaveText(message);
+        await expect(opening.locator("em")).toHaveCount(0);
+      } else await expect(opening).toBeHidden();
       if (mode === "disconnect") peer.close({ code: 1001 });
       if (mode === "route") await page.evaluate(id => history.replaceState(null, "", "?thread=" + id + location.hash), other);
       if (mode === "account") peer.send(JSON.stringify({ method: "account/updated", params: { reason: "login" } }));
-      if (mode === "archived") peer.send(JSON.stringify({ method: "thread/archived", params: { threadId: saved } }));
+      if (mode === "archived") {
+        peer.send(JSON.stringify({ method: "thread/archived", params: { threadId: saved } }));
+        answer();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
+      if (["account", "archived", "route", "disconnect"].includes(mode)) {
+        await expect(opening).toBeHidden();
+        await expect(opening).toHaveText("");
+      }
       release();
       if (mode === "in flight") {
         await page.locator("#connection-label").getByText("Connected", { exact: true }).waitFor();

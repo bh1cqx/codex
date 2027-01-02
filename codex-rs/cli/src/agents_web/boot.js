@@ -1679,17 +1679,20 @@ const ccxBoot = (() => {
     if (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") stopCreateOffer();
     receiveOpeningSides(msg);
     if (msg.method === "web/sideConversation/changed") invalidateOpeningSides(msg.params?.threadId);
-    if (sideLink && previewShown && updateOpeningNotice(msg)) clearPreview();
     if (sideLink && earlySideReads.length && handshake.catalogNotice(msg)) clearOpeningSides();
-    if (!previewShown && sideLink && ordinaryCatalog && window.navigation && sameVisit() &&
+    if (sideLink && updateOpeningNotice(msg)) {
+      sideLink = undefined;
+      clearPreview();
+    }
+    if (!previewShown && sideLink && window.navigation && sameVisit() &&
         msg.id === sideLink.id && msg.method === undefined && !msg.error) {
       const { threadId, sideThreadId } = sideLink.params;
       const side = msg.result?.side, siblings = earlySides.get(threadId);
       const chat = siblings?.find(row => row.id === sideThreadId);
-      if (chat && side?.id === sideThreadId && side.attachedToThreadId === threadId) {
+      const message = sideLink.params.preview && typeof side?.message === "string" ? side.message : "";
+      if (side?.id === sideThreadId && side.attachedToThreadId === threadId && (chat || (sideRoute && message))) {
         confirmed = true;
-        openingTitle = recentSideTitle(chat, siblings);
-        const message = sideLink.params.preview && typeof side.message === "string" ? side.message : "";
+        openingTitle = chat ? recentSideTitle(chat, siblings) : "Side conversation";
         watchPreview(message, true);
       }
     }
@@ -1726,7 +1729,8 @@ const ccxBoot = (() => {
     }
     if (sideRoute && !sideLink && msg.id === handshake.id && msg.result?.webSideLinkOpen === true && sameVisit()) {
       sideLink = { id: "web-boot-side", method: "web/catalog/linkedSide",
-        params: { threadId: thread, sideThreadId: child, forOpen: true } };
+        params: { threadId: thread, sideThreadId: child, forOpen: true,
+          ...(wantsPreview && window.navigation && msg.result.webSideOpeningReply === true && { preview: true }) } };
       try { pending.send(JSON.stringify(sideLink)); } catch { discard(); }
       return;
     }
