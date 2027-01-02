@@ -243,12 +243,21 @@ async function run(browser, mobile) {
       .evaluate((output) => {
         window.currentOutput = output.firstChild;
         const prefix = window.currentOutput.data, startsWith = String.prototype.startsWith;
-        let reads = 0;
+        const rects = Range.prototype.getClientRects;
+        let reads = 0, selectionReads = 0;
         String.prototype.startsWith = function (search, ...args) {
           if (search === prefix) reads++;
           return startsWith.call(this, search, ...args);
         };
-        window.finishPrefixCheck = () => { String.prototype.startsWith = startsWith; return reads; };
+        Range.prototype.getClientRects = function () {
+          if (this.startContainer === window.currentOutput) selectionReads++;
+          return rects.call(this);
+        };
+        window.finishAppendCheck = () => {
+          String.prototype.startsWith = startsWith;
+          Range.prototype.getClientRects = rects;
+          return [reads, selectionReads];
+        };
         const range = new Range();
         range.setStart(window.currentOutput, 0);
         range.setEnd(window.currentOutput, 6);
@@ -270,7 +279,8 @@ async function run(browser, mobile) {
       ]),
       [true, "Second"],
     );
-    assert.equal(await page.evaluate(() => window.finishPrefixCheck()), 0, "A live append must not rescan displayed output");
+    assert.deepEqual(await page.evaluate(() => window.finishAppendCheck()), [0, 0],
+      "A live append must preserve the displayed prefix and selection without measuring them");
     await expectRow("a", false, false);
     await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);

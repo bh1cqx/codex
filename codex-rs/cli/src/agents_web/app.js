@@ -14155,13 +14155,14 @@ function commandOutputPosition(pre) {
     (selection?.isCollapsed !== false || !selection.containsNode(pre, true));
   return atEnd ? null : pre.scrollTop;
 }
-function selectedCommandOutput() {
+function selectedCommandOutput(target) {
   if (!$("messages").firstElementChild) return;
   const selection = getSelection();
   const text = selection?.anchorNode;
   if (
     selection?.isCollapsed ||
     !text?.parentElement?.matches(".command-output") ||
+    (target && text.parentElement !== target) ||
     selection.focusNode !== text
   )
     return;
@@ -14311,11 +14312,16 @@ function updateCommandOutput(node, text, appendedFrom) {
     pre.clientHeight > 0 &&
     commandOutputPosition(pre) === null;
   const output = pre.firstChild;
+  let restoreSelection;
   if (output?.nodeType === Node.TEXT_NODE && (output.length === appendedFrom || text.startsWith(output.data)))
     output.insertData(output.length, text.slice(output.length));
-  else pre.textContent = text;
+  else {
+    restoreSelection = selectedCommandOutput(pre);
+    pre.textContent = text;
+  }
   syncOutputWrap(pre);
   if (follow) pre.scrollTop = pre.scrollHeight;
+  restoreSelection?.();
 }
 
 $("messages").addEventListener("click", (event) => {
@@ -15798,7 +15804,6 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
     const record = command
       ? renderedCommands.get(old)
       : renderedLists.get(messages)?.get(`${turnViewId(turn)}/${item.id}`);
-    const restoreSelection = command && selectedCommandOutput();
     if (
       record?.version === old && messages.contains(record.node) &&
       (command ? patchCommandOutput(record.node, old, item, true) : patchReply(record.node, old, item, true))
@@ -15811,7 +15816,6 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
           group.activityRows = undefined;
           setActivityPreview(group, record.node.dataset.disclosureKey, item);
         }
-        restoreSelection?.();
       }
       previousTurns = state.turns;
       syncReadingMarkers(pinPrompt);
