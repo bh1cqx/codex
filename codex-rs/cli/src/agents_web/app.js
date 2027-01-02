@@ -12945,6 +12945,32 @@ function reserveActivitySpace(box) {
   historyBody.style.minBlockSize = Math.ceil(top + height) + "px";
 }
 
+function lastMessageLineTop(row) {
+  const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  const range = new Range();
+  for (let node = text.lastChild(); node; node = text.previousNode()) {
+    const end = node.data.trimEnd().length;
+    if (!end || node.parentElement.closest("[hidden], .sr-only")) continue;
+    range.setStart(node, end - 1);
+    range.setEnd(node, end);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width || !rect.height) continue;
+    const pre = node.parentElement.closest("pre");
+    if (pre) {
+      const bounds = pre.getBoundingClientRect();
+      const bottom = bounds.top + pre.clientTop + pre.clientHeight;
+      if (rect.bottom > bottom) {
+        // A scrolled code block may clip a partial line at either edge.
+        const lineHeight = parseFloat(getComputedStyle(pre).lineHeight);
+        return Math.max(bounds.top, bottom - 2 * lineHeight);
+      }
+      if (rect.top < bounds.top) continue;
+    }
+    return rect.top;
+  }
+  return row.getBoundingClientRect().top;
+}
+
 function fitActivitySpace() {
   if (!reservedHistoryTop) return;
   const height = scroller.clientHeight;
@@ -12956,13 +12982,15 @@ function fitActivitySpace() {
   while (last?.matches(".turn-actions, .history-turn-anchor")) last = last.previousElementSibling;
   if (!last) return clearActivitySpace();
   const rect = last.getBoundingClientRect();
+  const pinned = pinnedPrompt.hidden ? 0 : pinnedPrompt.offsetHeight;
   let visibleTop = rect.top;
-  if (!last.matches("details:not([open])")) {
+  if (last.matches(".message")) {
+    if (rect.top < bodyTop + reservedHistoryTop + pinned) visibleTop = lastMessageLineTop(last);
+  } else if (!last.matches("details:not([open])")) {
     const style = getComputedStyle(last);
     const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
     visibleTop = Math.max(rect.top, rect.bottom - parseFloat(style.paddingBottom) - lineHeight);
   }
-  const pinned = pinnedPrompt.hidden ? 0 : pinnedPrompt.offsetHeight;
   const top = Math.min(reservedHistoryTop, Math.floor(visibleTop - bodyTop - pinned));
   if (top <= 0) return clearActivitySpace();
   reservedHistoryTop = top;

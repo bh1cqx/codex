@@ -129,15 +129,24 @@ async function checkCollapse(browser, width, mode) {
   });
   try {
     const prefs = mockPreferences();
-    prefs.replaceOnDisk({ ...prefs.current, desktopActivityGroups: "collapsed", mobileActivityGroups: "collapsed" });
-    const oversized = mode === "oversized" || mode === "resize";
+    const formatted = mode === "formatted" || mode === "scrollable-code";
+    prefs.replaceOnDisk({
+      ...prefs.current, desktopActivityGroups: "collapsed", mobileActivityGroups: "collapsed",
+      desktopPinTurnPrompt: formatted, mobilePinTurnPrompt: formatted,
+    });
+    const oversized = formatted || mode === "oversized" || mode === "resize";
     const count = oversized ? 44 : 2;
     const commands = Array.from({ length: count }, (_, i) => ({
       ...tool("step-" + i, i === count - 1 ? "inProgress" : "completed"),
       aggregatedOutput: i === count - 1 ? Array.from({ length: 3 }, (_, n) => "Current output " + n).join("\n") : "",
     }));
     const prompt = { id: "question", type: "userMessage", content: [{ type: "text", text: "Check the output." }] };
-    const send = await openSession(page, [prompt, ...earlierAnswers(), ...commands], prefs);
+    const items = [prompt, ...earlierAnswers(), ...commands];
+    if (formatted) {
+      const code = mode === "scrollable-code" ? "output\n".repeat(80) : "ready\n";
+      items.push({ id: "formatted", type: "agentMessage", text: "```\n" + code + "```\n\n---" });
+    }
+    const send = await openSession(page, items, prefs);
     const live = commands.at(-1);
     await page.locator('#messages .activity-group[open] [data-item-id="' + live.id + '"] .command-output').waitFor();
     await page.waitForFunction(() => {
@@ -182,6 +191,8 @@ async function checkCollapse(browser, width, mode) {
       assert(await group.evaluate(node => node.open), "an explicit open survives completion");
       return;
     }
+    if (mode === "scrollable-code")
+      await page.locator('[data-item-id="formatted"] pre').evaluate(pre => { pre.scrollTop = 83; });
     const before = await measure();
     await page.evaluate(() => {
       const history = document.getElementById("history");
@@ -201,7 +212,19 @@ async function checkCollapse(browser, width, mode) {
       delete window.collapseTops;
       return result;
     });
-    if (oversized) {
+    if (formatted) {
+      const visible = await page.locator('[data-item-id="formatted"] pre').evaluate(pre => {
+        const history = document.getElementById("history").getBoundingClientRect();
+        const pin = document.getElementById("pinned-turn-prompt").getBoundingClientRect();
+        const block = pre.getBoundingClientRect();
+        const range = new Range();
+        range.selectNodeContents(pre.querySelector("code").firstChild);
+        return [...range.getClientRects()].some(rect => rect.width &&
+          rect.top >= Math.max(history.top, pin.bottom, block.top) - 1 &&
+          rect.bottom <= Math.min(history.bottom, block.bottom) + 1);
+      });
+      assert(visible, "the pinned prompt must leave a full line of reply text visible after the activity folds");
+    } else if (oversized) {
       assert(before.summaryBottom < 0, "expanded activity should extend above this viewport");
       assert(after.summaryTop >= -1 && after.summaryBottom <= after.height + 1,
         "a complete activity summary line must remain visible");
@@ -273,7 +296,7 @@ if (require.main === module)
     try {
       await run(b);
       for (const width of [1200, 390])
-        for (const mode of ["following", "oversized", "resize", "older", "manual"])
+        for (const mode of ["following", "oversized", "formatted", "scrollable-code", "resize", "older", "manual"])
           await checkCollapse(b, width, mode);
     } finally {
       await b.close();
