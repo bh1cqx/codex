@@ -27,7 +27,7 @@ fn worktree_uses_a_thread_uuid_when_the_session_is_omitted() -> anyhow::Result<(
         (
             "123e4567-e89b-12d3-a456-426614174000",
             1,
-            "app server's host",
+            "failed to connect to remote app server",
         ),
     ] {
         assert_cmd::Command::new(&cli)
