@@ -4040,12 +4040,13 @@ impl ThreadRequestProcessor {
             let mut ids = HashSet::new();
             let mut cursor = cursor;
             let mut seen_cursors: HashSet<_> = cursor.iter().cloned().collect();
+            let mut page_size = maximum.min(THREAD_LIST_MAX_LIMIT);
             while ids.len() < maximum {
-                let page_size = (maximum - ids.len()).min(THREAD_LIST_MAX_LIMIT);
-                let (page_ids, next) = self
+                let remaining = maximum - ids.len();
+                let page = self
                     .list_threads_common(
                         page_size,
-                        cursor,
+                        cursor.clone(),
                         store_sort_key,
                         sort_direction,
                         &filters,
@@ -4059,7 +4060,15 @@ impl ThreadRequestProcessor {
                             saved_root_id(thread)
                         },
                     )
-                    .await?;
+                    .await;
+                let (page_ids, next) = match page {
+                    // A wider page can reach an unreadable row beyond the requested matches.
+                    Err(_) if page_size > remaining => {
+                        page_size = remaining;
+                        continue;
+                    }
+                    result => result?,
+                };
                 ids.extend(page_ids);
                 let Some(next) = next else { break };
                 if next.is_empty() || !seen_cursors.insert(next.clone()) {
@@ -4068,10 +4077,11 @@ impl ThreadRequestProcessor {
                     ));
                 }
                 cursor = Some(next);
+                page_size = THREAD_LIST_MAX_LIMIT;
             }
             let result = ThreadSavedCountResponse {
                 role_filter_applied: false,
-                count: ids.len() as u64,
+                count: ids.len().min(maximum) as u64,
             };
             return Ok(Some(
                 if matches!(delivery, ThreadListDelivery::TitleMatchCount) {

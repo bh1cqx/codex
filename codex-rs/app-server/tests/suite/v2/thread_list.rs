@@ -370,6 +370,35 @@ async fn title_search_skips_empty_pages_and_keeps_the_catalog_cursors() -> Resul
         cursor = page.next_cursor;
         assert_eq!(cursor.is_some(), page_no < 3);
     }
+    let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().abs());
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    let changed = sqlx::query(
+        "UPDATE threads SET history_mode = 'future' WHERE id = \
+         (SELECT id FROM threads ORDER BY created_at_ms LIMIT 1)",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(changed.rows_affected(), 1);
+    let mut params = json!({
+        "useStateDbOnly": true, "searchTerm": "STRASSE", "modelProviders": ["mock_provider"],
+        "sortKey": "created_at", "sortDirection": "desc", "limit": 1,
+    });
+    let request = server
+        .send_raw_request("thread/list/titleMatchCount", Some(params.clone()))
+        .await?;
+    let count: codex_app_server_protocol::ThreadSavedCountResponse =
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(request)).await??;
+    assert_eq!(count.count, 1);
+    params.as_object_mut().unwrap().remove("limit");
+    let request = server
+        .send_raw_request("thread/list/titleMatchCount", Some(params))
+        .await?;
+    let error = timeout(
+        DEFAULT_READ_TIMEOUT,
+        server.read_stream_until_error_message(RequestId::Integer(request)),
+    )
+    .await??;
+    assert_eq!(error.error.code, -32603);
     Ok(())
 }
 
