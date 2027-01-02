@@ -12,19 +12,21 @@ const chats = [
   { id: saved, name: "Saved ideas", active: false },
 ].map(fields => ({ parentId: parent, storage: "attached", updatedAt: now, preview: "", ...fields }));
 
-async function verify(browser, openChild) {
-  const page = await browser.newPage();
+async function verify(browser, openChild, stage) {
+  const touch = stage === "early";
+  const page = await browser.newPage({viewport:{width:touch ? 390 : 1200,height:800},isMobile:touch,hasTouch:touch});
   let releaseApp, peer;
   const gate = new Promise(resolve => { releaseApp = resolve; });
-  const reads = [], opens = [], resumes = [];
+  const reads = [], opens = [], resumes = [], roster = [];
   try {
+    const second = { ...root, id:foreign, name:"Second parent", updatedAt:10 };
     await fixture([parent], request => {
       const { id, method, params } = request;
       peer = request.peer;
       const send = result => peer.send(JSON.stringify({ id, result }));
       if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true });
       else if (method === "thread/list" && !params.archived && !params.includedThreadIds && !params.ancestorThreadId)
-        send({ data: params.sectionId ? [] : [root], nextCursor: null });
+        send({ data: params.sectionId ? [] : (stage ? [root,second] : [root]), nextCursor: null });
       else if (method === "web/sideConversation/recent") {
         reads.push(params.threadIds);
         send({ chats: [...chats, { ...chats[0], id: foreign, parentId: foreign }], idleChats: [
@@ -34,8 +36,16 @@ async function verify(browser, openChild) {
       } else if (method === "web/catalog/linkedSide") {
         opens.push(params);
         send({ side: { id: params.sideThreadId, attachedToThreadId: parent, parentThread: root } });
+      } else if (method === "thread/resume" && stage && params.threadId === working) {
+        resumes.push(params.threadId);
+        send({thread:{...root,id:working,name:"Type samples",attachedToThreadId:parent,forkedFromId:parent,
+          threadSource:"tui_side_chat",status:{type:"idle"},canAcceptDirectInput:true},
+          initialTurnsPage:{data:[{id:"side-turn",status:"completed",items:[
+            {id:"side-answer",type:"agentMessage",text:"Side chat transcript"},
+          ]}],nextCursor:null}});
       } else {
         if (method === "thread/resume") resumes.push(params.threadId);
+        if (method === "web/sideConversation/list") roster.push(params);
         return false;
       }
       return true;
@@ -54,7 +64,79 @@ async function verify(browser, openChild) {
     await expect(badge(saved)).toBeHidden();
     await expect(child(foreign)).toHaveCount(0);
     await expect(count).toHaveText("1");
-    assert.deepEqual(reads, [[parent]]);
+    const initialReads = [[parent, ...(stage ? [second.id] : [])]];
+    assert.deepEqual(reads, initialReads);
+    if (stage) {
+      const preview = page.locator("#catalog-preview"), region = preview.getByRole("region", {name:"Recent side chats"});
+      if (stage === "live") {
+        releaseApp();
+        await expect(list).not.toHaveAttribute("data-boot-rows", "");
+      }
+      if (touch) await list.locator(".opening-row-preview").first().tap();
+      else await list.locator(".session-row").first().press("p");
+      await expect(region.getByRole("button", {name:"Type samples Active"})).toBeVisible();
+      await expect(region.getByRole("button", {name:"Page spacing Idle"})).toBeVisible();
+      await expect(region.getByRole("button", {name:"Saved ideas"})).toBeVisible();
+      await expect(region.getByRole("button")).toHaveCount(3);
+      await preview.getByRole("button", {name:"Next session"}).click();
+      await expect(preview.locator("#catalog-preview-title")).toHaveText(second.name);
+      await expect(region).toBeHidden();
+      await preview.getByRole("button", {name:"Previous session"}).click();
+      const pick = region.locator('[data-side-id="'+working+'"]');
+      await pick.focus();
+      await pick.evaluate(button=>{window.sideShortcut=button;});
+      if (stage !== "early") {
+        releaseApp();
+        await expect(preview).not.toHaveAttribute("data-opening","");
+        await expect(pick).toBeFocused();
+        assert(await pick.evaluate(button=>button===window.sideShortcut));
+        peer.send(JSON.stringify({method:"thread/status/changed",params:{threadId:working,status:{type:"idle"}}}));
+        await expect(pick).toHaveAccessibleName("Type samples Idle");
+        assert.deepEqual(reads, initialReads);
+      }
+      assert.deepEqual(opens, []);
+      assert.deepEqual(resumes, []);
+      assert.deepEqual(roster, []);
+      if (stage === "held page") {
+        const box = await pick.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.keyboard.press("ArrowRight");
+        await page.mouse.up();
+        await expect(preview.locator("#catalog-preview-title")).toHaveText(second.name);
+        await expect(region).toBeHidden();
+        await page.evaluate(()=>window.sideShortcut.click());
+        assert.deepEqual(opens, []);
+        assert.equal(new URL(page.url()).searchParams.has("side"), false);
+        return;
+      }
+      if (stage === "discard") {
+        peer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
+        await expect(preview).toBeHidden();
+        await page.evaluate(()=>window.sideShortcut.click());
+        assert.deepEqual(opens, []);
+        return;
+      }
+      if (stage === "new tab") {
+        await page.evaluate(() => { window.open = address => { window.sideWindow = address; return null; }; });
+        await pick.press("Control+Enter");
+        const url = new URL(await page.evaluate(()=>window.sideWindow));
+        assert.equal(url.searchParams.get("side"), working);
+        assert.equal(url.searchParams.get("thread"), parent);
+        await expect(preview).toBeVisible();
+        assert.deepEqual(opens, []);
+        return;
+      }
+      if (touch) await pick.tap();
+      else await pick.press("Enter");
+      await expect.poll(()=>new URL(page.url()).searchParams.get("side")).toBe(working);
+      await expect(preview).toBeHidden();
+      assert.equal(new URL(page.url()).searchParams.get("thread"), parent);
+      await expect.poll(()=>opens).toEqual([{threadId:parent,sideThreadId:working,forOpen:true}]);
+      releaseApp();
+      await expect(page.locator("#messages")).toContainText("Side chat transcript");
+      return;
+    }
     const ready = page.locator('#filters [data-filter="idle"]');
     await expect(ready.locator(".count")).toHaveText("2");
     await expect(child(older)).toHaveCount(0);
@@ -102,5 +184,6 @@ async function verify(browser, openChild) {
     await verify(browser);
     await verify(browser, working);
     await verify(browser, older);
+    for (const stage of ["early","adopted","live","discard","held page","new tab"]) await verify(browser, undefined, stage);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

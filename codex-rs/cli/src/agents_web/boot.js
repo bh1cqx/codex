@@ -931,13 +931,16 @@ const ccxBoot = (() => {
       list.setAttribute("aria-label", "Recent side chats for " + entry.openingTitle.fullTitle);
       entry.append(list);
     }
+    paintSideLinks(list, parent, earlySides.get(parent), chats, match, openSideLink);
+  }
+  function paintSideLinks(list, parent, siblings, chats, match, activate) {
     const previous = new Map(Array.from(list.children, li => [li.firstElementChild.dataset.sideId, li]));
     let next = list.firstElementChild;
     for (const chat of chats) {
       const found = previous.get(chat.id);
       const li = found ?? document.getElementById("opening-catalog-side").content.firstElementChild.cloneNode(true);
       const button = li.firstElementChild;
-      const label = recentSideTitle(chat, earlySides.get(parent));
+      const label = recentSideTitle(chat, siblings);
       if (button.title !== label || button.openingMatch !== match) {
         button.title = label;
         button.openingMatch = match;
@@ -949,7 +952,7 @@ const ccxBoot = (() => {
         const open = event => {
           if (event.defaultPrevented || !button.isConnected || button.closest("[hidden], [inert]")) return;
           event.preventDefault();
-          openSideLink(parent, chat.id, event.button === 1 || event.ctrlKey || event.metaKey);
+          activate(parent, chat.id, event.button === 1 || event.ctrlKey || event.metaKey);
         };
         button.onclick = open;
         button.onauxclick = event => { if (event.button === 1) open(event); };
@@ -960,9 +963,24 @@ const ccxBoot = (() => {
       }
       previous.delete(chat.id);
       if (li === next) next = next.nextElementSibling;
+      else if (found && list.moveBefore) list.moveBefore(li, next);
       else list.insertBefore(li, next);
     }
     for (const li of previous.values()) li.remove();
+  }
+  function paintPreviewSides(parent, siblings, chats, activate) {
+    const region = document.getElementById("catalog-preview-sides"), list = region.lastElementChild;
+    list.openSide = activate;
+    if (list.parentThread === parent && list.chats === chats && list.siblings === siblings) return;
+    const focused = list.contains(document.activeElement) && document.activeElement;
+    if (list.parentThread !== parent) list.replaceChildren();
+    list.parentThread = parent;
+    list.siblings = siblings;
+    list.chats = chats;
+    region.hidden = !chats?.length;
+    paintSideLinks(list, parent, siblings, chats ?? [], null, (id, child, tab) => list.openSide?.(id, child, tab));
+    if (focused && (!focused.isConnected || document.activeElement !== focused) && region.closest("dialog").open)
+      (focused.isConnected ? focused : document.getElementById("catalog-preview-close")).focus({ preventScroll: true });
   }
   function sideTitle(chat, fallback = "Side conversation") {
     return chat?.name?.trim() || promptPreviewLabel(chat?.preview?.trim() || "").split("\n", 1)[0] || fallback;
@@ -1102,6 +1120,7 @@ const ccxBoot = (() => {
       const directory = document.getElementById("catalog-preview-directory");
       directory.disabled = false;
       if (!adopt) {
+        paintPreviewSides();
         document.getElementById("catalog-preview-tab").hidden = true;
         if (panel.open) panel.close();
         for (const key of ["title", "directory", "badge", "status", "position"])
@@ -1138,10 +1157,18 @@ const ccxBoot = (() => {
       const previous = part("prev"), next = part("next");
       view.ids = Array.from(entry.parentElement.querySelectorAll(".session-row[data-thread-id]"), button => button.dataset.threadId);
       const visibleIds = () => view.ids.filter(id => openingCatalogRows?.get(id)?.isConnected);
+      const openChat = (parent, child, tab) => {
+        if (openingDetails !== view || view.id !== parent || !panel.open || !current() ||
+            !catalogSides(earlySides.get(parent), openingFilter)?.some(chat => chat.id === child)) return;
+        if (!tab) endOpeningDetails();
+        openSideLink(parent, child, tab);
+      };
       view.paint = () => {
         const thread = entry.openingThread;
         if (!thread) return;
         text(part("title"), entry.openingTitle.fullTitle);
+        const siblings = earlySides.get(view.id);
+        paintPreviewSides(view.id, siblings, catalogSides(siblings, openingFilter), openChat);
         text(directory, thread.cwd || "");
         directory.parentElement.hidden = !directory.textContent;
         const badge = row.querySelector(".pill"), host = part("badge");
@@ -1834,7 +1861,7 @@ const ccxBoot = (() => {
     get openingCatalogRows() { return openingCatalogRows; },
     get hasOpeningSides() { return earlySides.size > 0; },
     get openingQuery() { return openingQuery; },
-    sideTitle, sideLabels, recentSideTitle, paintSideBadge, rankedSides, catalogSides, sidePageChats,
+    sideTitle, sideLabels, recentSideTitle, paintSideBadge, paintPreviewSides, rankedSides, catalogSides, sidePageChats,
     get openingFilter() { return openingFilter; },
     onOpeningFilter(change) {
       adoptedFilter = change;

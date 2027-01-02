@@ -5182,6 +5182,8 @@ function syncCatalogPreview(calendarChanged = false) {
     previewLastActive.hidden = lastActive === null;
   }
   showSessionColor($("catalog-preview-color"), state.preferences?.sessionColors?.[id]);
+  const siblings = state.connection === "connected" && state.recentSideChats.get(id);
+  ccxBoot.paintPreviewSides(id, siblings, catalogSides(siblings, filter), openPreviewSide);
   syncPreviewQuestions(thread);
   syncPreviewDraft(filter === "drafts" || catalogMatch ? id : null);
   const edit = filter === "drafts" && canEditDraft(id);
@@ -5287,6 +5289,7 @@ function closeCatalogPreview(restore = true) {
   syncPreviewQuestions(null);
   syncPreviewDraft(null);
   catalogPreview = null;
+  ccxBoot.paintPreviewSides();
   clearPreviewWorktree();
   previewDirectory.removeAttribute("aria-label");
   client.setFocusedPreview(null);
@@ -5334,6 +5337,14 @@ function currentCatalogPreview() {
     syncCatalogPreview();
   }
   return catalogPreview;
+}
+function openPreviewSide(parent, child, tab) {
+  const view = currentCatalogPreview();
+  if (view?.id !== parent || !previewPanel.open || document.hidden || view.account !== state.catalogAccount ||
+      draftScope.pending || accountResetting || !previewMember(parent) || !catalogSideMatches(parent, child)) return;
+  if (tab) return openPrivateTab(linkedWindowUrl({ main: parent, side: child }));
+  closeCatalogPreview(false);
+  openThread(parent, true, child);
 }
 function stepCatalogPreview(step) {
   if (!currentCatalogPreview() || catalogPreview.account !== state.catalogAccount) return;

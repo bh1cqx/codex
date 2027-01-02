@@ -6378,6 +6378,7 @@ dialog h2 {
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
+#catalog-preview-sides ul { margin-inline-start: 0; }
 .catalog-preview-body h3 {
   font-size: var(--other-font-size, 18px);
 }
