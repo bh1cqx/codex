@@ -4201,12 +4201,24 @@ pre {
 .tool summary::-webkit-details-marker {
   display: none;
 }
-.tool summary .icon {
+.tool-masks {
+  position: absolute;
+  forced-color-adjust: none;
+}
+.tool summary .icon,
+.tool > summary::after {
   width: 14px;
   height: 14px;
   color: var(--muted);
 }
+.tool > summary::after {
+  content: "";
+  flex: none;
+  background: currentColor;
+  mask: url(#tool-mask-chevron);
+}
 .tool summary .tool-glyph {
+  flex: none;
   width: 16px;
   height: 16px;
   color: var(--tool-accent, var(--muted));
@@ -4214,11 +4226,35 @@ pre {
   border-radius: 4px;
   box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 11%, var(--surface));
 }
+span.tool-glyph::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: currentColor;
+  mask: var(--tool-icon, url(#tool-mask-call));
+}
+.tool:is([data-item-type="commandExecution"], [data-item-type="functionCallOutput"]) { --tool-icon: url(#tool-mask-command); }
+.tool[data-item-type="reasoning"] { --tool-icon: url(#tool-mask-thought); }
+.tool[data-item-type="fileChange"] { --tool-icon: url(#tool-mask-file); }
+.tool[data-item-type="webSearch"] { --tool-icon: url(#tool-mask-search); }
+.tool:is([data-item-type="collabAgentToolCall"], [data-item-type="subAgentActivity"]) { --tool-icon: url(#tool-mask-agent); }
+.tool[data-item-type="sleep"] { --tool-icon: url(#tool-mask-activity); }
+@media (forced-colors: active) {
+  .tool-glyph::before, .tool > summary::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
 .tool[data-live] > summary .tool-glyph {
   color: var(--working);
 }
-.tool[open] > summary > .icon:last-child {
+.tool[open] > summary::after {
   transform: rotate(90deg);
+}
+@media print {
+  .tool > summary:has(> .print-chevron)::after { content: none; }
+  .tool[open] > summary > .print-chevron { transform: rotate(90deg); }
 }
 .tool-kind {
   flex: none;

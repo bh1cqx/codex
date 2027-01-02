@@ -218,6 +218,18 @@
         <path d="m3 6 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10" />
       </symbol>
     </svg>
+    <svg class="tool-masks" width="0" height="0" aria-hidden="true" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <defs>
+        <mask id="tool-mask-chevron" maskContentUnits="objectBoundingBox"><use href="#chevron" width="1" height="1"/></mask>
+        <mask id="tool-mask-call" maskContentUnits="objectBoundingBox"><use href="#tool-call" width="1" height="1"/></mask>
+        <mask id="tool-mask-command" maskContentUnits="objectBoundingBox"><use href="#terminal" width="1" height="1"/></mask>
+        <mask id="tool-mask-thought" maskContentUnits="objectBoundingBox"><use href="#thought" width="1" height="1"/></mask>
+        <mask id="tool-mask-file" maskContentUnits="objectBoundingBox"><use href="#edit-name" width="1" height="1"/></mask>
+        <mask id="tool-mask-search" maskContentUnits="objectBoundingBox"><use href="#search" width="1" height="1"/></mask>
+        <mask id="tool-mask-agent" maskContentUnits="objectBoundingBox"><use href="#side-chat-icon" width="1" height="1"/></mask>
+        <mask id="tool-mask-activity" maskContentUnits="objectBoundingBox"><use href="#activity" width="1" height="1"/></mask>
+      </defs>
+    </svg>
     <div id="account-transition" tabindex="-1" aria-labelledby="account-transition-label" hidden>
       <span id="account-transition-label" role="status">Checking session access…</span>
       <button id="account-transition-retry" type="button" hidden>Retry account check</button>
@@ -2263,7 +2275,7 @@
     </dialog>
     <template id="transcript-tool">
       <details class="tool">
-        <summary><svg class="icon tool-glyph" aria-hidden="true"><use></use></svg><span class="tool-kind"></span><span class="tool-title"></span><svg class="icon" aria-hidden="true"><use href="#chevron"></use></svg></summary>
+        <summary><span class="tool-glyph" aria-hidden="true"></span><span class="tool-kind"></span><span class="tool-title"></span></summary>
       </details>
     </template>
     <template id="saved-view-options">

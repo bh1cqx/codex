@@ -11658,26 +11658,39 @@ function toolContent(item, turnId, latestOutput) {
   }
   return body;
 }
+// Print the symbol paths as foreground ink when background graphics are disabled.
+window.addEventListener("beforeprint", () => {
+  const printed = [];
+  for (const slot of $("messages").querySelectorAll("span.tool-glyph")) {
+    const id = getComputedStyle(slot, "::before").maskImage.match(/#([\w-]+)/)?.[1];
+    const href = $(id)?.firstElementChild?.getAttribute("href");
+    if (!href) continue;
+    const glyph = icon(href.slice(1)), chevron = icon("chevron");
+    glyph.classList.add("tool-glyph");
+    chevron.classList.add("print-chevron");
+    glyph.setAttribute("aria-hidden", "true");
+    chevron.setAttribute("aria-hidden", "true");
+    printed.push({ slot, glyph, chevron });
+  }
+  for (const { slot, glyph, chevron } of printed) {
+    slot.replaceWith(glyph);
+    glyph.parentElement.append(chevron);
+  }
+  window.addEventListener("afterprint", () => {
+    for (const { slot, glyph, chevron } of printed) {
+      glyph.replaceWith(slot);
+      chevron.remove();
+    }
+  }, { once: true });
+});
 function disclosure(kind, label, title, content, meta = "") {
   const details = document.importNode($("transcript-tool").content.firstElementChild, true);
   details.dataset.itemType = kind;
-  const [glyph, kindNode, titleNode, chevron] = details.firstElementChild.children;
+  const [, kindNode, titleNode] = details.firstElementChild.children;
   kindNode.textContent = label;
   titleNode.append(title ?? "");
   titleNode.title = titleNode.textContent;
-  const symbol =
-    {
-      reasoning: "thought",
-      commandExecution: "terminal",
-      functionCallOutput: "terminal",
-      fileChange: "edit-name",
-      webSearch: "search",
-      collabAgentToolCall: "side-chat-icon",
-      subAgentActivity: "side-chat-icon",
-      sleep: "activity",
-    }[kind] || "tool-call";
-  glyph.firstElementChild.setAttribute("href", `#${symbol}`);
-  if (meta) chevron.before(el("span", "tool-meta", meta));
+  if (meta) details.firstElementChild.append(el("span", "tool-meta", meta));
   details.ensureBody = () => {
     if (details.closest("details:not([open])")) return;
     const created = details.children.length === 1;

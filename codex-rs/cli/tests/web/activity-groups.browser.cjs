@@ -128,9 +128,22 @@ async function verify(browser, width, touch) {
     assert.equal(await groups(page).count(), 1);
     await breakdown(first, "1 command, 1 reasoning update");
     assert.deepEqual(await bodyIds(first), ["one-new", "r1"]);
-    const glyphs = await first.locator(".tool > summary > svg[aria-hidden=true] use")
-      .evaluateAll(icons => icons.map(icon => icon.getAttribute("href")));
+    const glyphs = await first.locator(".tool > summary").evaluateAll(summaries => {
+      const symbol = style => {
+        const id = style.maskImage.match(/#([\w-]+)/)?.[1];
+        return document.getElementById(id)?.firstElementChild.getAttribute("href");
+      };
+      return summaries.flatMap(summary => [
+        symbol(getComputedStyle(summary.querySelector(".tool-glyph[aria-hidden=true]"), "::before")),
+        symbol(getComputedStyle(summary, "::after")),
+      ]);
+    });
     assert.deepEqual(glyphs, ["#terminal", "#chevron", "#thought", "#chevron"]);
+    await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
+    const printed = first.locator(".tool > summary > svg[aria-hidden=true] use");
+    assert.deepEqual(await printed.evaluateAll(nodes => nodes.map(node => node.getAttribute("href"))), glyphs);
+    await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+    assert.equal(await printed.count(), 0);
     for (const single of [
       "one",
       "single",
