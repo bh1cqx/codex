@@ -447,7 +447,7 @@ const ccxBoot = (() => {
   const linkedTurn = direct && params.getAll("view").length <= 1 && params.getAll("focusTurn").length === 1 &&
     turn?.trim() && /^[^\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]{1,512}$/u.test(turn) ? turn : null;
   let canLocate = false, confirmed = false, locating, canReadTurn = false, turnCursor;
-  let previewEvents, refreshCatalog, previewShown = false;
+  let previewEvents, refreshCatalog, previewShown = false, openingTitle;
   function catalogPages() {
     const sectionId = document.querySelector('meta[name="codex-pinned-section"]').content;
     const scope = { sourceKinds: ["interactive", "exec", "appServer", "subAgent"],
@@ -521,6 +521,9 @@ const ccxBoot = (() => {
   function sameVisit() {
     return location.search === openingSearch && readToken(fragmentToken()) === initialToken;
   }
+  function paintOpeningHeading() {
+    document.getElementById("conversation-title").textContent = (previewShown && confirmed && openingTitle) || "Conversation";
+  }
   function hidePreview() {
     if (!previewShown) return;
     const preview = document.getElementById("opening-message");
@@ -530,6 +533,7 @@ const ccxBoot = (() => {
     document.getElementById("conversation").hidden = true;
     document.getElementById("workspace").classList.remove("reading");
     previewShown = false;
+    paintOpeningHeading();
   }
   function clearPreview() {
     hidePreview();
@@ -574,6 +578,7 @@ const ccxBoot = (() => {
       document.getElementById("workspace").classList.add("reading");
       document.getElementById("conversation").hidden = false;
       previewShown = true;
+      paintOpeningHeading();
     }, hidePreview);
   }
   function openSavedSession(resumeHere, started = false) {
@@ -1324,6 +1329,7 @@ const ccxBoot = (() => {
       history.pushState({}, "", url);
       if (!canResume) return discard();
       direct = id.toLowerCase();
+      openingTitle = catalogLabel(entry.openingTitle.fullTitle);
       try {
         openSavedSession(canOpenAndResume);
       } catch { discard(); }
@@ -1605,7 +1611,11 @@ const ccxBoot = (() => {
       else target.focus();
     }, options);
   }
-  function invalidatesOpening(msg) {
+  function updateOpeningNotice(msg) {
+    if (openingTitle !== undefined && msg.method === "thread/name/updated" && msg.params?.threadId === direct) {
+      openingTitle = typeof msg.params.threadName === "string" ? catalogLabel(msg.params.threadName) : "";
+      if (previewShown) paintOpeningHeading();
+    }
     return (msg.method === "account/updated" && msg.params?.reason !== "workspaceRoutingReady") ||
       (msg.params?.threadId === direct && ["thread/archived", "thread/deleted", "thread/closed"].includes(msg.method));
   }
@@ -1721,7 +1731,7 @@ const ccxBoot = (() => {
       } catch { discard(); }
     } else if (opening) {
       try {
-        if (invalidatesOpening(msg)) {
+        if (updateOpeningNotice(msg)) {
           if (resume) return discard();
           clearPreview();
           opening = null;
@@ -1757,9 +1767,10 @@ const ccxBoot = (() => {
             } }));
           }
           // Early text needs notification of every same-document route change, including replaceState.
-          if (wantsPreview && window.navigation && typeof msg.result.message === "string" && msg.result.message) {
+          const message = typeof msg.result.message === "string" ? msg.result.message : "";
+          if (wantsPreview && window.navigation && (message || openingTitle)) {
             clearPreview();
-            watchPreview(msg.result.message);
+            watchPreview(message);
           }
         }
       } catch { discard(); }
@@ -1789,7 +1800,7 @@ const ccxBoot = (() => {
     boundedCatalog = false;
     if (keepPreview) {
       pending.addEventListener("message", event => {
-        try { if (invalidatesOpening(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
+        try { if (updateOpeningNotice(event.catalogMessage ?? JSON.parse(event.data))) clearPreview(); }
         catch { clearPreview(); }
       }, { signal: previewEvents.signal });
     } else if (!catalogPeer) clearPreview();
@@ -1800,6 +1811,7 @@ const ccxBoot = (() => {
     frameSize = 0;
     receivedResume = false;
     opening = catalog = resume = locating = turnCursor = sideLink = undefined;
+    if (!keepPreview) openingTitle = undefined;
     canResume = false;
   }
   function releaseOpeningPages() {

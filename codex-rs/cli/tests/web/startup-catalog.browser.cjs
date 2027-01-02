@@ -173,7 +173,7 @@ async function verify(browser, mode) {
   let releaseApp, gotReads, peer, generation = 0, initialized = 0, opening, finishSnippet;
   const checkExcerpt = mode === "long" || mode === "failed excerpt";
   let initializationNotices = 0;
-  const combined = ["combined", "unavailable", "slow module"].includes(mode);
+  const combined = ["combined", "unavailable", "slow module", "empty opening", "withdraw title"].includes(mode);
   const activate = combined || ["activate", "legacy", "back before opening", "logout before opening"].includes(mode);
   const held = new Promise(resolve => { releaseApp = resolve; });
   const reads = new Promise(resolve => { gotReads = resolve; });
@@ -230,7 +230,7 @@ async function verify(browser, mode) {
             msg.peer.send(JSON.stringify({ id, error: { code: -32000, message: "Session unavailable" } }));
             return;
           }
-          reply({ threadId: ids[1], message: "Pinned reply" });
+          reply({ threadId: ids[1], message: mode === "empty opening" ? null : "Pinned reply" });
           if (combined) {
             resumed.push(params.threadId);
             const thread = { id: params.threadId, name: "Pinned", cwd: "/work", status: { type: "idle" },
@@ -535,12 +535,24 @@ async function verify(browser, mode) {
       if (combined) {
         await expect.poll(() => Boolean(opening)).toBe(true);
         await expect(page.locator("#conversation-empty")).toHaveText("Opening conversation…");
+        const heading = page.locator("#conversation-title");
+        await expect(heading).not.toHaveText("Pinned");
         await expect(page.locator("#message")).toBeDisabled();
         assert.deepEqual(resumed, []);
         assert.equal(initializationNotices, 0);
-        if (mode === "slow module") {
+        if (mode === "slow module" || mode === "empty opening" || mode === "withdraw title") {
           opening();
-          await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
+          await expect(heading).toHaveText("Pinned");
+          if (mode === "empty opening") await expect(page.locator("#opening-message")).toBeHidden();
+          else await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
+          peer.send(JSON.stringify({ method: "thread/name/updated", params: { threadId: ids[1], threadName: "Renamed session" } }));
+          await expect(heading).toHaveText("Renamed session");
+          if (mode === "withdraw title") {
+            peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
+            await expect(page.locator("#conversation")).toBeHidden();
+            await expect(heading).not.toHaveText("Renamed session");
+            return;
+          }
           await expect(page.locator("#message")).toBeDisabled();
         } else {
           releaseApp();
@@ -550,6 +562,7 @@ async function verify(browser, mode) {
       } else if (mode === "activate") {
         await expect.poll(() => resumed).toEqual([ids[1]]);
         await expect(page.locator("#opening-message")).toHaveText("Pinned reply");
+        await expect(page.locator("#conversation-title")).toHaveText("Pinned");
       } else if (mode === "legacy") {
         assert.equal(opening, undefined);
       } else {
@@ -558,6 +571,7 @@ async function verify(browser, mode) {
         else peer.send(JSON.stringify({ method: "account/updated", params: { reason: "logout" } }));
         opening();
         await expect(page.locator("#opening-message")).toBeHidden();
+        await expect(page.locator("#conversation-title")).not.toHaveText("Pinned");
       }
     }
     if (invalidReceipt) {
@@ -1117,7 +1131,7 @@ async function verifyStreamedCatalog(browser) {
       for (const principal of [true, false]) await verifyReorderedSelection(browser, principal, boot);
     for (const filtered of [false, true]) await verifyReload(browser, filtered);
     for (const move of [false, true]) await verifyReconnectFocus(browser, move);
-    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "live status", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
+    for (const mode of ["delayed selection", "delayed selection account", "delayed click", "delayed enter", "delayed unavailable", "delayed account", "delayed filter", "delayed navigation", "partial space", "partial press", "press handoff", "space handoff", "space wheel", "focus", "read receipts", "live status", "malformed receipt", "receipt request", "account", "activate", "combined", "slow module", "empty opening", "withdraw title", "unavailable", "legacy", "back before opening", "logout before opening", "long", "fallback"]) await verify(browser, mode);
     await verify(browser, "middle click");
     if (browser.browserType().name() === "chromium") await verify(browser, "touch handoff");
     await verify(browser, "failed excerpt");
