@@ -203,6 +203,14 @@ async function checkCollapse(browser, width, mode) {
     }
     if (mode === "scrollable-code")
       await page.locator('[data-item-id="formatted"] pre').evaluate(pre => { pre.scrollTop = 83; });
+    if (shortHistory) {
+      const [column, question] = await Promise.all([
+        page.locator("#messages").boundingBox(),
+        page.locator('[data-item-id="question"]').boundingBox(),
+      ]);
+      assert(Math.abs(column.x + column.width - question.x - question.width) <= 1,
+        "a short prompt must stay aligned to the end of the transcript");
+    }
     const before = await measure();
     await page.evaluate(() => {
       const history = document.getElementById("history");

@@ -3706,7 +3706,8 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   #pinned-turn-prompt { min-height: 44px; }
 }
 #messages {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 6px;
 }
 .message {
@@ -3718,7 +3719,7 @@ dialog > #web-restart-waiting, body > #web-restart-waiting {
   border-radius: 0 5px 5px 0;
 }
 .message.user {
-  justify-self: end;
+  align-self: flex-end;
   max-inline-size: calc(100% - clamp(18px, 9%, 68px));
   padding: 7px 12px;
   border-radius: 10px 0 0 10px;
