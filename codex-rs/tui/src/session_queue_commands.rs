@@ -7,13 +7,11 @@ use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup_saved_label;
-use crate::named_session_lookup::lookup_saved_side_chat;
-use crate::named_session_lookup::saved_side_of;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
-use crate::session_turn_command::active_link_child;
+use crate::session_turn_command::check_active_link_target;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::QueuedSubmission;
@@ -589,11 +587,7 @@ async fn resolve_queue_target(
 ) -> Result<ThreadId> {
     let target = match target {
         SavedSessionTarget::Linked { main, side } => {
-            if let Some(child) = active_link_child(app_server, main, side).await?
-                && !saved_side_of(&child, &main.to_string())
-            {
-                lookup_saved_side_chat(app_server, codex_home, main, &child.id).await?;
-            }
+            check_active_link_target(app_server, main, side).await?;
             return Ok(side.unwrap_or(main));
         }
         SavedSessionTarget::NameOrId(target) => target,

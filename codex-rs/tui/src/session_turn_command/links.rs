@@ -11,6 +11,7 @@ use super::read_turn_headers;
 use super::read_turn_ids;
 use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::is_method_not_found;
 use crate::named_session_lookup::SavedSessionTarget;
 use crate::named_session_lookup::saved_side_of;
 use crate::session_export_command::locate_turn;
@@ -22,8 +23,10 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListAttachedParentFilter;
+use codex_app_server_protocol::ThreadSavedIdsResponse;
 use codex_app_server_protocol::ThreadSavedMembershipParams;
 use codex_app_server_protocol::ThreadSavedMembershipResponse;
+use codex_app_server_protocol::ThreadSideChatCountParams;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
@@ -219,15 +222,27 @@ pub(crate) async fn check_active_link_target(
     main: ThreadId,
     side: Option<ThreadId>,
 ) -> Result<()> {
-    active_link_child(server, main, side).await.map(|_| ())
-}
-
-/// Return the linked child from the same catalog page that verified its membership.
-pub(crate) async fn active_link_child(
-    server: &mut AppServerSession,
-    main: ThreadId,
-    side: Option<ThreadId>,
-) -> Result<Option<Thread>> {
+    if let Some(child) = side {
+        let request = ClientRequest::ThreadListSideChatIds {
+            request_id: server.next_request_id(),
+            params: ThreadSideChatCountParams::for_link(main.to_string(), child.to_string()),
+        };
+        match server
+            .request_handle()
+            .request_typed::<ThreadSavedIdsResponse>(request)
+            .await
+        {
+            Ok(page) => {
+                ensure!(
+                    page.ids.as_slice() == [child.to_string()],
+                    "The saved side chat is unavailable for this link."
+                );
+                return Ok(());
+            }
+            Err(error) if is_method_not_found(&error) => {}
+            Err(error) => return Err(error).wrap_err("Could not check the saved side chat."),
+        }
+    }
     let request = ClientRequest::ThreadSavedMembership {
         request_id: server.next_request_id(),
         params: ThreadSavedMembershipParams {
@@ -254,13 +269,21 @@ pub(crate) async fn active_link_child(
         visible,
         "The session must be in the active Command Center catalog. Restore an archived session to continue."
     );
-    let Some(child) = side else { return Ok(None) };
-    let row = active_link_row(server, child, Some(main)).await?;
-    ensure!(
-        row.is_some(),
-        "The side chat must be in the active Command Center catalog. Restore an archived side chat before using a web link."
-    );
-    Ok(row)
+    if let Some(child) = side {
+        let row = active_link_row(server, child, Some(main)).await?.ok_or_else(|| eyre!(
+            "The side chat must be in the active Command Center catalog. Restore an archived side chat before using a web link."
+        ))?;
+        let metadata = if row.thread_source.is_some() {
+            row
+        } else {
+            server.read_target_metadata(child).await?
+        };
+        ensure!(
+            saved_side_of(&metadata, &main.to_string()),
+            "The selected thread is not a saved side chat of session {main}."
+        );
+    }
+    Ok(())
 }
 
 async fn active_link_row(
@@ -322,6 +345,83 @@ mod tests {
     use codex_app_server_client::CloudOperation;
     use codex_app_server_protocol::TurnStatus;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn side_link_membership_uses_exact_ids_and_falls_back_only_for_an_unknown_method()
+    -> Result<()> {
+        use codex_app_server_protocol::JSONRPCErrorError;
+
+        let main = ThreadId::new();
+        let side = ThreadId::new();
+        let (client, mut requests, _events) = CloudClient::channel(1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            ThreadParamsMode::Remote,
+        );
+        let error = |code, message: &str| JSONRPCErrorError {
+            code,
+            message: message.to_owned(),
+            data: None,
+        };
+        let replies = tokio::spawn(async move {
+            for result in [
+                Ok(json!({"ids":[side],"nextCursor":null})),
+                Ok(json!({"ids":[main],"nextCursor":null})),
+                Err(error(-32602, "The parent is unavailable.")),
+                Err(error(-32601, "Method not found")),
+            ] {
+                let req = requests.recv().await.unwrap();
+                let CloudOperation::Request(call) = req.operation else {
+                    panic!("expected request")
+                };
+                let ClientRequest::ThreadListSideChatIds { params, .. } = *call else {
+                    panic!("expected side IDs")
+                };
+                assert_eq!(
+                    params,
+                    ThreadSideChatCountParams::for_link(main.to_string(), side.to_string())
+                );
+                req.response.send(Ok(result)).unwrap();
+            }
+            let req = requests.recv().await.unwrap();
+            assert!(
+                matches!(req.operation, CloudOperation::Request(call) if matches!(*call, ClientRequest::ThreadSavedMembership {..}))
+            );
+            req.response.send(Ok(Ok(json!({"visible":true})))).unwrap();
+            let req = requests.recv().await.unwrap();
+            let CloudOperation::Request(call) = req.operation else {
+                panic!("expected request")
+            };
+            let ClientRequest::ThreadList { params, .. } = *call else {
+                panic!("expected catalog row")
+            };
+            assert!(params.current_account_only);
+            assert_eq!(params.included_thread_ids, Some(vec![side.to_string()]));
+            assert_eq!(
+                params.attached_to_thread_id,
+                Some(ThreadListAttachedParentFilter::One(main.to_string()))
+            );
+            req.response.send(Ok(Ok(json!({"data":[{
+                "id":side, "sessionId":side, "ephemeral":false, "attachedToThreadId":main,
+                "threadSource":"tui_side_chat", "preview":"", "modelProvider":"test","createdAt":1,"updatedAt":2,
+                "status":{"type":"idle"},"cwd":"/fixture","cliVersion":"test","source":"cli","turns":[]
+            }],"nextCursor":null})))).unwrap();
+        });
+        check_active_link_target(&mut server, main, Some(side)).await?;
+        assert!(
+            check_active_link_target(&mut server, main, Some(side))
+                .await
+                .is_err()
+        );
+        let denied = check_active_link_target(&mut server, main, Some(side))
+            .await
+            .unwrap_err();
+        assert!(format!("{denied:#}").contains("The parent is unavailable."));
+        check_active_link_target(&mut server, main, Some(side)).await?;
+        replies.await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn single_legacy_search_link_requires_a_unique_saved_turn() -> Result<()> {

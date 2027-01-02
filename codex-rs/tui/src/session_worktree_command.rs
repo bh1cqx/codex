@@ -7,12 +7,10 @@ use crate::SessionArchiveCommandOptions;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_history_pagination_unsupported;
 use crate::app_server_session::is_method_not_found;
-use crate::named_session_lookup::lookup_saved_side_chat;
-use crate::named_session_lookup::saved_side_of;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
 use crate::session_export_command::same_history_build;
-use crate::session_turn_command::active_link_child;
+use crate::session_turn_command::check_active_link_target;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
@@ -21,8 +19,6 @@ use codex_app_server_protocol::SessionWorktree;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadLatestCommandCwdParams;
 use codex_app_server_protocol::ThreadLatestCommandCwdResponse;
-use codex_app_server_protocol::ThreadSavedIdsResponse;
-use codex_app_server_protocol::ThreadSideChatCountParams;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadWorktreeReadLinkedParams;
 use codex_app_server_protocol::ThreadWorktreeReadParams;
@@ -109,7 +105,7 @@ pub async fn session_worktree<'a>(
                     return Err(err).wrap_err("Could not read the linked session worktree.");
                 }
             }
-            verify_legacy_worktree_link(&mut server, home.as_path(), main, side).await?;
+            check_active_link_target(&mut server, main, side).await?;
             side.unwrap_or(main).to_string()
         }
         SavedSessionTarget::NameOrId(name) => match ThreadId::from_string(name) {
@@ -172,41 +168,6 @@ pub async fn session_worktree<'a>(
         cwd: cwd.to_owned(),
         command,
     })
-}
-
-async fn verify_legacy_worktree_link(
-    server: &mut AppServerSession,
-    home: &std::path::Path,
-    main: ThreadId,
-    side: Option<ThreadId>,
-) -> Result<()> {
-    if let Some(child) = side {
-        let request = ClientRequest::ThreadListSideChatIds {
-            request_id: server.next_request_id(),
-            params: ThreadSideChatCountParams::for_link(main.to_string(), child.to_string()),
-        };
-        match server
-            .request_handle()
-            .request_typed::<ThreadSavedIdsResponse>(request)
-            .await
-        {
-            Ok(page) => {
-                ensure!(
-                    page.ids.as_slice() == [child.to_string()],
-                    "The saved side chat is unavailable for this link."
-                );
-                return Ok(());
-            }
-            Err(error) if is_method_not_found(&error) => {}
-            Err(error) => return Err(error).wrap_err("Could not check the saved side chat."),
-        }
-    }
-    if let Some(child) = active_link_child(server, main, side).await?
-        && !saved_side_of(&child, &main.to_string())
-    {
-        lookup_saved_side_chat(server, home, main, &child.id).await?;
-    }
-    Ok(())
 }
 
 pub(crate) async fn verified_worktree(

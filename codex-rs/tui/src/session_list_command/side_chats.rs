@@ -7,7 +7,6 @@ use crate::named_session_lookup::side_chat_parent;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
-use crate::session_turn_command::active_link_child;
 use crate::session_turn_command::check_active_link_target;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -329,17 +328,8 @@ async fn side_chat_query(
 ) -> Result<Option<codex_app_server_protocol::ThreadListParams>> {
     // The native ID and count requests verify their parent before returning results.
     let deferred_parent = use_projection && linked_side.is_none();
-    if !deferred_parent
-        && let Some(mut thread) = active_link_child(server, parent, linked_side).await?
-    {
-        let side = ThreadId::from_string(&thread.id)?;
-        if thread.thread_source.is_none() {
-            thread = server.read_target_metadata(side).await?;
-        }
-        color_eyre::eyre::ensure!(
-            thread.id == side.to_string() && saved_side_of(&thread, &parent.to_string()),
-            "The link does not point to a saved side chat of this parent."
-        );
+    if !deferred_parent {
+        check_active_link_target(server, parent, linked_side).await?;
     }
     let mut query = server
         .active_side_chat_query(parent)

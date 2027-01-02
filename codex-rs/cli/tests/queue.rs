@@ -141,45 +141,25 @@ where
             .await
             .context("missing linked-session check")??;
         let check: Value = serde_json::from_str(check.to_text()?)?;
-        assert_eq!(check["method"], "thread/savedMembership");
-        assert_eq!(check["params"]["threadId"], parent.unwrap_or(THREAD_ID));
-        assert!(check["params"]["includeSideWorkspace"].is_null());
-        assert!(check["params"]["includeLatestReply"].is_null());
+        let result = if let Some(parent) = parent {
+            assert_eq!(check["method"], "thread/list/sideChatIds");
+            assert_eq!(check["params"]["currentAccountOnly"], true);
+            assert_eq!(check["params"]["archived"], false);
+            assert_eq!(check["params"]["includedThreadIds"], json!([THREAD_ID]));
+            assert_eq!(check["params"]["attachedToThreadId"], parent);
+            json!({"ids":[THREAD_ID],"nextCursor":null})
+        } else {
+            assert_eq!(check["method"], "thread/savedMembership");
+            assert_eq!(check["params"]["threadId"], THREAD_ID);
+            assert!(check["params"]["includeSideWorkspace"].is_null());
+            assert!(check["params"]["includeLatestReply"].is_null());
+            json!({"visible":true})
+        };
         websocket
             .send(Message::text(
-                json!({"id":check["id"],"result":{"visible":true}}).to_string(),
+                json!({"id":check["id"],"result":result}).to_string(),
             ))
             .await?;
-        if let Some(parent) = parent {
-            let page = websocket
-                .next()
-                .await
-                .context("missing child catalog lookup")??;
-            let page: Value = serde_json::from_str(page.to_text()?)?;
-            assert_eq!(page["method"], "thread/list");
-            assert_eq!(page["params"]["currentAccountOnly"], true);
-            assert_eq!(page["params"]["archived"], false);
-            assert_eq!(page["params"]["includedThreadIds"], json!([THREAD_ID]));
-            assert_eq!(page["params"]["attachedToThreadId"], parent);
-            let row = json!({
-                "id": THREAD_ID,
-                "sessionId": THREAD_ID,
-                "attachedToThreadId": parent,
-                "threadSource": "tui_side_chat",
-                "ephemeral": false,
-                "cwd": "/notes",
-                "source": "cli",
-                "cliVersion": "test",
-                "modelProvider": "example",
-                "createdAt": 1,
-                "updatedAt": 2,
-                "preview": "",
-                "status": {"type": "idle"},
-                "turns": [],
-            });
-            let reply = json!({"id": page["id"], "result": {"data": [row], "nextCursor": null}});
-            websocket.send(Message::text(reply.to_string())).await?;
-        }
     }
     if matches!(
         response,
