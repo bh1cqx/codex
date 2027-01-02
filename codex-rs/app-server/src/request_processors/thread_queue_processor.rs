@@ -74,27 +74,17 @@ pub(crate) struct ThreadQueueRequestProcessor {
     service: Option<Arc<QueuedItemService>>,
 }
 
-struct QueueId(String);
-
-impl TryFrom<QueuedUserSubmissionRecord> for QueueId {
-    type Error = QueueServiceError;
-
-    fn try_from(row: QueuedUserSubmissionRecord) -> Result<Self, Self::Error> {
-        Ok(Self(row.id))
-    }
-}
-
 impl ThreadQueueRequestProcessor {
     pub(super) async fn pending_for_directory(
         &self,
         thread: ThreadId,
     ) -> Result<bool, JSONRPCErrorError> {
-        Ok(!self
+        let (ids, _) = self
             .service()?
-            .list_page(thread, 0, 1)
+            .list_ids_page(thread, 0, 1)
             .await
-            .map_err(queue_error)?
-            .is_empty())
+            .map_err(queue_error)?;
+        Ok(!ids.is_empty())
     }
 
     pub(crate) fn new(
@@ -258,7 +248,9 @@ impl ThreadQueueRequestProcessor {
         params: ThreadQueueListParams,
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListResponse, JSONRPCErrorError> {
-        let (items, next_cursor) = self.list_page(params, drain_reader).await?;
+        let (items, next_cursor) = self
+            .list_page(params, drain_reader, QueuedItemService::list_page_with_more)
+            .await?;
         Ok(ThreadQueueListResponse {
             supports_expected_input: self.service()?.supports_expected_input(),
             data: items
@@ -275,12 +267,14 @@ impl ThreadQueueRequestProcessor {
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
         if params.ids_only {
-            let (ids, next_cursor) = self.list_page::<QueueId>(params.page, drain_reader).await?;
+            let (ids, next_cursor) = self
+                .list_page(params.page, drain_reader, QueuedItemService::list_ids_page)
+                .await?;
             return Ok(ThreadQueueListTextResponse {
                 data: ids
                     .into_iter()
                     .map(|id| QueuedSubmissionText {
-                        id: id.0,
+                        id,
                         parts: Vec::new(),
                     })
                     .collect(),
@@ -301,7 +295,11 @@ impl ThreadQueueRequestProcessor {
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
     ) -> Result<ThreadQueueListTextResponse, JSONRPCErrorError> {
         let (items, next_cursor) = self
-            .list_page::<QueuedText<ATTACHMENT_NAMES>>(params, drain_reader)
+            .list_page(
+                params,
+                drain_reader,
+                QueuedItemService::list_page_with_more::<QueuedText<ATTACHMENT_NAMES>>,
+            )
             .await?;
         Ok(ThreadQueueListTextResponse {
             data: items
@@ -315,10 +313,16 @@ impl ThreadQueueRequestProcessor {
         })
     }
 
-    async fn list_page<T: TryFrom<QueuedUserSubmissionRecord, Error = QueueServiceError>>(
+    async fn list_page<T>(
         &self,
         params: ThreadQueueListParams,
         drain_reader: Option<(&ThreadRequestProcessor, ConnectionId)>,
+        read: impl AsyncFnOnce(
+            &QueuedItemService,
+            ThreadId,
+            usize,
+            usize,
+        ) -> Result<(Vec<T>, bool), QueueServiceError>,
     ) -> Result<(Vec<T>, Option<String>), JSONRPCErrorError> {
         let (thread_id, ..) = self.require_thread(&params.thread_id).await?;
         let offset = params
@@ -343,8 +347,7 @@ impl ThreadQueueRequestProcessor {
                 .watch_drain_queue(thread_id, connection)
                 .await;
         }
-        let (items, has_more) = queue
-            .list_page_with_more(thread_id, offset, limit)
+        let (items, has_more) = read(queue, thread_id, offset, limit)
             .await
             .map_err(queue_error)?;
         let next_cursor = has_more.then(|| offset.saturating_add(limit).to_string());

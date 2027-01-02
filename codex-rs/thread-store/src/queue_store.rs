@@ -71,6 +71,19 @@ pub trait QueueStore: Send + Sync {
         })
     }
 
+    /// Return IDs in queue order and whether another follows the page.
+    fn list_ids_page(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> ThreadStoreFuture<'_, (Vec<String>, bool)> {
+        Box::pin(async move {
+            let (rows, has_more) = self.list_page_with_more(thread_id, offset, limit).await?;
+            Ok((rows.into_iter().map(|row| row.id).collect(), has_more))
+        })
+    }
+
     /// Read one queued submission belonging to this thread.
     fn get<'a>(
         &'a self,
@@ -233,6 +246,15 @@ impl QueueStore for LocalQueueStore {
         limit: usize,
     ) -> ThreadStoreFuture<'_, (Vec<QueuedUserSubmissionRecord>, bool)> {
         queue_future(self.queue().list_page_with_more(thread_id, offset, limit))
+    }
+
+    fn list_ids_page(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> ThreadStoreFuture<'_, (Vec<String>, bool)> {
+        queue_future(self.queue().list_ids_page(thread_id, offset, limit))
     }
 
     fn get<'a>(

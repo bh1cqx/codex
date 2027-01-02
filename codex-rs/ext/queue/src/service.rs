@@ -484,6 +484,15 @@ impl QueuedItemService {
         Ok((items, has_more))
     }
 
+    pub async fn list_ids_page(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<String>, bool), QueueServiceError> {
+        Ok(self.queue.list_ids_page(thread_id, offset, limit).await?)
+    }
+
     pub async fn update(
         &self,
         thread_id: ThreadId,

@@ -170,6 +170,17 @@ async fn fifo_dispatch_preserves_edits_reordering_and_pagination() {
 
     let ordered_ids = vec![third.id, first.id, second.id];
     queue.reorder(thread_id, &ordered_ids).await.unwrap();
+    for (offset, limit) in [(0, 0), (1, 1), (1, 2), (3, 1)] {
+        let (records, more) = queue
+            .list_page_with_more(thread_id, offset, limit)
+            .await
+            .unwrap();
+        let ids = records.into_iter().map(|row| row.id).collect();
+        assert_eq!(
+            queue.list_ids_page(thread_id, offset, limit).await.unwrap(),
+            (ids, more)
+        );
+    }
 
     let items = queue
         .list_page(thread_id, /*offset*/ 0, /*limit*/ 3)

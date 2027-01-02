@@ -188,6 +188,26 @@ impl SqliteQueueStore {
             .collect()
     }
 
+    pub async fn list_ids_page(
+        &self,
+        thread_id: ThreadId,
+        offset: usize,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<String>, bool)> {
+        let mut ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM queued_items WHERE thread_id = ?
+             ORDER BY queue_order LIMIT ? OFFSET ?",
+        )
+        .bind(thread_id.to_string())
+        .bind(i64::try_from(limit)?.saturating_add(1))
+        .bind(i64::try_from(offset)?)
+        .fetch_all(self.pool.as_ref())
+        .await?;
+        let has_more = limit != 0 && ids.len() > limit;
+        ids.truncate(limit);
+        Ok((ids, has_more))
+    }
+
     pub async fn list_page_with_more(
         &self,
         thread_id: ThreadId,
