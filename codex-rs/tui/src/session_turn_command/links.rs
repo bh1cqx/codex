@@ -219,6 +219,15 @@ pub(crate) async fn check_active_link_target(
     main: ThreadId,
     side: Option<ThreadId>,
 ) -> Result<()> {
+    active_link_child(server, main, side).await.map(|_| ())
+}
+
+/// Return the linked child from the same catalog page that verified its membership.
+pub(crate) async fn active_link_child(
+    server: &mut AppServerSession,
+    main: ThreadId,
+    side: Option<ThreadId>,
+) -> Result<Option<Thread>> {
     let request = ClientRequest::ThreadSavedMembership {
         request_id: server.next_request_id(),
         params: ThreadSavedMembershipParams {
@@ -235,7 +244,7 @@ pub(crate) async fn check_active_link_target(
         Ok(reply) => reply.visible,
         Err(error) if compact_method_unavailable(&error) => {
             server.require_history_account_filter()?;
-            active_link_row(server, main, None).await?
+            active_link_row(server, main, None).await?.is_some()
         }
         Err(error) => {
             return Err(error).wrap_err("Could not check the saved session's catalog membership.");
@@ -245,20 +254,20 @@ pub(crate) async fn check_active_link_target(
         visible,
         "The session must be in the active Command Center catalog. Restore an archived session to continue."
     );
-    if let Some(child) = side {
-        ensure!(
-            active_link_row(server, child, Some(main)).await?,
-            "The side chat must be in the active Command Center catalog. Restore an archived side chat before using a web link."
-        );
-    }
-    Ok(())
+    let Some(child) = side else { return Ok(None) };
+    let row = active_link_row(server, child, Some(main)).await?;
+    ensure!(
+        row.is_some(),
+        "The side chat must be in the active Command Center catalog. Restore an archived side chat before using a web link."
+    );
+    Ok(row)
 }
 
 async fn active_link_row(
     server: &mut AppServerSession,
     owner: ThreadId,
     parent: Option<ThreadId>,
-) -> Result<bool> {
+) -> Result<Option<Thread>> {
     let owner = owner.to_string();
     let parent = parent.map(|id| id.to_string());
     let mut query = crate::latest_session_lookup_params(
@@ -281,12 +290,12 @@ async fn active_link_row(
     let mut cursors = HashSet::new();
     loop {
         let page = server.thread_list_metadata(query.clone()).await?;
-        if page
+        if let Some(row) = page
             .data
-            .iter()
-            .any(|row| !row.ephemeral && row.id == owner && row.attached_to_thread_id == parent)
+            .into_iter()
+            .find(|row| !row.ephemeral && row.id == owner && row.attached_to_thread_id == parent)
         {
-            return Ok(true);
+            return Ok(Some(row));
         }
         if let Some(cursor) = page.next_cursor {
             ensure!(
@@ -299,7 +308,7 @@ async fn active_link_row(
             query.cursor = None;
             cursors.clear();
         } else {
-            return Ok(false);
+            return Ok(None);
         }
     }
 }

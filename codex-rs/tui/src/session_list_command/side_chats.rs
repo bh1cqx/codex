@@ -7,6 +7,7 @@ use crate::named_session_lookup::side_chat_parent;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
 use crate::session_archive_commands::SessionCommand;
 use crate::session_archive_commands::start_app_server_for_session_command;
+use crate::session_turn_command::active_link_child;
 use crate::session_turn_command::check_active_link_target;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
@@ -328,11 +329,13 @@ async fn side_chat_query(
 ) -> Result<Option<codex_app_server_protocol::ThreadListParams>> {
     // The native ID and count requests verify their parent before returning results.
     let deferred_parent = use_projection && linked_side.is_none();
-    if !deferred_parent {
-        check_active_link_target(server, parent, linked_side).await?;
-    }
-    if let Some(side) = linked_side {
-        let thread = server.read_target_metadata(side).await?;
+    if !deferred_parent
+        && let Some(mut thread) = active_link_child(server, parent, linked_side).await?
+    {
+        let side = ThreadId::from_string(&thread.id)?;
+        if thread.thread_source.is_none() {
+            thread = server.read_target_metadata(side).await?;
+        }
         color_eyre::eyre::ensure!(
             thread.id == side.to_string() && saved_side_of(&thread, &parent.to_string()),
             "The link does not point to a saved side chat of this parent."
@@ -642,6 +645,72 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("No active session"));
         peer.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linked_side_uses_catalog_source_and_rechecks_missing_source() -> Result<()> {
+        let parent = ThreadId::new();
+        let side = ThreadId::new();
+        for source in [Some("tui_side_chat"), None, Some("other_attachment")] {
+            let row = json!({
+                "id":side,"sessionId":side,"cwd":"/notes","source":"cli","cliVersion":"test",
+                "createdAt":1,"updatedAt":2,"ephemeral":false,"modelProvider":"example",
+                "preview":"","status":{"type":"idle"},"turns":[],"attachedToThreadId":parent,
+                "threadSource":source,
+            });
+            let (client, mut requests, _events) = CloudClient::channel(1);
+            let mut server = AppServerSession::new(
+                crate::backend_id::BackendId::new(),
+                AppServerClient::Cloud(client),
+                ThreadParamsMode::Remote,
+            );
+            let peer = tokio::spawn(async move {
+                let mut reads = 0;
+                while let Some(req) = requests.recv().await {
+                    let CloudOperation::Request(call) = req.operation else {
+                        panic!("expected request")
+                    };
+                    let response = match *call {
+                        ClientRequest::ThreadSavedMembership { .. } => Ok(json!({"visible":true})),
+                        ClientRequest::ThreadList { params, .. } if params.parent_thread_id.is_none() => {
+                            assert!(params.current_account_only);
+                            assert_eq!(params.archived, Some(false));
+                            assert_eq!(params.included_thread_ids, Some(vec![side.to_string()]));
+                            Ok(json!({"data":[row.clone()],"nextCursor":null}))
+                        }
+                        ClientRequest::ThreadList { .. } => Err(JSONRPCErrorError {
+                            code:-32600,
+                            message:"attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId".into(),
+                            data:None,
+                        }),
+                        ClientRequest::ThreadRead { params, .. } => {
+                            assert_eq!(params.thread_id, side.to_string());
+                            let mut current = row.clone();
+                            current["threadSource"] = json!("tui_side_chat");
+                            reads+=1;
+                            Ok(json!({"thread":current}))
+                        }
+                        _ => panic!("unexpected verification request"),
+                    };
+                    req.response.send(Ok(response)).unwrap();
+                }
+                assert_eq!(reads, usize::from(source.is_none()));
+            });
+            let result = side_chat_query(&mut server, parent, Some(side), None, false).await;
+            if source == Some("other_attachment") {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("does not point to a saved side chat")
+                );
+            } else {
+                assert!(result?.is_some());
+            }
+            drop(server);
+            peer.await?;
+        }
         Ok(())
     }
 
