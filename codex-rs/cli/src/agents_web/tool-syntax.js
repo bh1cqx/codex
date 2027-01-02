@@ -249,6 +249,32 @@ function retainText(node, value) {
   return true;
 }
 
+export function highlightFencedCode(pre, source, language, previous, added) {
+  if (source.length <= MAX_SOURCE) {
+    delete pre.plainTail;
+    return highlightToolText(pre, source, language);
+  }
+  const tail = pre.plainTail;
+  if (tail && added !== undefined) {
+    tail.appendData(added);
+    return;
+  }
+  // Keep a complete code point at the boundary between colored and plain text.
+  const end = source.codePointAt(MAX_SOURCE - 1) > 0xffff ? MAX_SOURCE - 1 : MAX_SOURCE;
+  const prefix = source.slice(0, end);
+  if (tail && previous && previous.length - tail.length === end && previous.startsWith(prefix)) {
+    const rest = source.slice(end);
+    if (!retainText(tail, rest)) {
+      if (tail.data.startsWith(rest)) tail.deleteData(rest.length, tail.length - rest.length);
+      else tail.data = rest;
+    }
+    return;
+  }
+  highlightToolText(pre, prefix, language);
+  pre.plainTail = pre.ownerDocument.createTextNode(source.slice(end));
+  pre.append(pre.plainTail);
+}
+
 export function highlightToolText(
   pre,
   source,

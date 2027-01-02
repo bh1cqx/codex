@@ -82,7 +82,7 @@ import {
   messageText,
   threadLinkId,
 } from "./copy-markdown.js";
-import { highlightToolText } from "./tool-syntax.js";
+import { highlightFencedCode, highlightToolText } from "./tool-syntax.js";
 import {
   asyncQuestionNarrative,
   earliestDecisionTime,
@@ -10631,16 +10631,16 @@ function fillFencedCode(block, inTranscript) {
   else {
     const pre = el("pre");
     const code = el("code");
-    highlightToolText(code, block.codeText, language);
+    highlightFencedCode(code, block.codeText, language);
     pre.append(code);
     block.append(pre);
   }
 }
-function updateFencedCode(block, text) {
+function updateFencedCode(block, text, added) {
   if (text === block.codeText) return;
   const pre = block.lastElementChild;
   if (pre.classList.contains("diff")) updateMarkdownChildren(pre, diffBlock(text));
-  else highlightToolText(pre.firstElementChild, text, block.dataset.language);
+  else highlightFencedCode(pre.firstElementChild, text, block.dataset.language, block.codeText, added);
   block.codeText = text;
   const copy = block.firstElementChild.querySelector(".copy-code");
   if (copy.textContent !== "Copy") {
@@ -10779,6 +10779,15 @@ function markdown(text, documentTarget, citations, ranges = false, tail, fileEnv
           deferCode,
         ),
       );
+      if (tail && i === lines.length && code.length) {
+        // A partial closing fence can include three leading spaces.
+        const maxPartial = fence[1].length + 3;
+        const last = code.at(-1);
+        tail.fence = {
+          block: body.childElementCount - 1, close, maxPartial,
+          partial: last.length <= maxPartial ? last : null,
+        };
+      }
       markBlockEnd(i);
       quote = null;
       lists.length = 0;
@@ -10956,6 +10965,20 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     (!directives || (previous.directiveState?.links === links && source.startsWith(previous.directiveState.prefix)));
   let offset = resume ? previous.offset : 0;
   let blocks = resume ? previous.blocks : 0;
+  const fence = resume && !directives && previous.fence;
+  if (fence && !(source[previousLength - 1] === "\r" && source[previousLength] === "\n")) {
+    const added = source.slice(previousLength).replaceAll("\r\n", "\n");
+    const lines = added.split("\n");
+    if (fence.partial === null) lines.shift();
+    else lines[0] = fence.partial + lines[0];
+    if (!lines.some(line => fence.close.test(line))) {
+      const last = lines.at(-1);
+      if (last !== undefined) fence.partial = last.length <= fence.maxPartial ? last : null;
+      const block = body.children[fence.block];
+      updateFencedCode(block, block.codeText + added, added);
+      return body;
+    }
+  }
   let table = resume && previous.table;
   if (table) {
     const wrapper = body.children[table.block];
@@ -11003,8 +11026,10 @@ function assistantMarkdown(text, live = false, fileEnvironment, body, previousLe
     if (!directives && tail.tableRows !== undefined) {
       table = { block: blocks + tail.tableBlock, rows: tail.tableRows, offset: text.lastIndexOf("\n") + 1 };
     }
+    if (tail.fence) tail.fence.block += blocks;
     body.markdownTail = {
       offset, blocks: blocks + tail.blocks, table, cwd, route: location.href,
+      fence: !directives && tail.fence,
       ...(directives && { directiveState: { links, prefix: source.slice(0, offset) } }),
       worktreeGeneration: worktreeLinks?.generation,
     };

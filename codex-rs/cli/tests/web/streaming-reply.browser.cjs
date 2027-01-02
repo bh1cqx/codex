@@ -10,6 +10,44 @@ const message = "Read this finished paragraph with a [guide](https://example.com
   "and a [file](src/guide.md) in a [checkout](/checkout).\n\n" +
   sections.join("") + "Current answer with **bold** and text";
 const rich = '[data-item-id="reply"] .rich';
+async function longFence(page, append) {
+  const prefix = ('name = "reading"\n' + "pass\n".repeat(200) + "# ").padEnd(32 * 1024 - 1, "x");
+  append("~~~~python\n" + prefix);
+  const block = page.locator(rich + ' .code-block[data-language="python"]');
+  const string = block.locator(".tool-token-string");
+  await string.waitFor({ state: "attached" });
+  await string.evaluate(node => {
+    const pre = node.closest("pre");
+    pre.scrollTop = 70;
+    const text = node.firstChild;
+    getSelection().setBaseAndExtent(text, 1, text, 8);
+    window.longCode = { pre, text, top: pre.scrollTop };
+  });
+  append("🌲 raw tail\r");
+  await page.waitForFunction(() => longCode.pre.textContent.endsWith("raw tail\r"));
+  assert.deepEqual(await block.evaluate(node => [
+    node.querySelector("pre") === longCode.pre, longCode.top > 0 && longCode.pre.scrollTop === longCode.top,
+    getSelection().anchorNode === longCode.text, getSelection().toString(),
+    longCode.pre.querySelector("code").lastChild.data === "🌲 raw tail\r",
+  ]), [true, true, true, "reading", true]);
+  append("\n~~~\nTail selection.\n  ~~");
+  await page.waitForFunction(() => longCode.pre.textContent.endsWith("Tail selection.\n  ~~"));
+  await block.evaluate(node => {
+    const tail = node.querySelector("code").lastChild;
+    const start = tail.data.indexOf("Tail selection.");
+    getSelection().setBaseAndExtent(tail, start, tail, start + 4);
+  });
+  append("~");
+  await page.waitForFunction(() => longCode.pre.textContent.endsWith("  ~~~"));
+  append("~\n");
+  const expected = prefix + "🌲 raw tail\n~~~\nTail selection.\n";
+  await page.waitForFunction(expected => longCode.pre.textContent === expected, expected);
+  assert.equal(await page.evaluate(() => getSelection().toString()), "Tail");
+  await block.locator(".copy-code").press("Enter");
+  await block.getByRole("button", { name: "Code copied" }).waitFor();
+  assert.equal(await page.evaluate(() => window.copiedCode), expected);
+}
+
 async function verify(browser, phone) {
   const context = await browser.newContext({
     viewport: { width: phone ? 390 : 1280, height: 844 },
@@ -309,6 +347,7 @@ async function verify(browser, phone) {
     append("\n+Second line\n~~~\n");
     await diff.getByText(/Second line/).waitFor();
     assert(await diff.evaluate(pre => pre.firstChild.firstChild === window.diffText));
+    await longFence(page, append);
     await page.evaluate(() => { window.newCodeBlocks = 0; });
     append("Column A | Column B\r\n---");
     await page.locator(rich).getByText("Column A | Column B", { exact: true }).waitFor();
