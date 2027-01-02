@@ -55,6 +55,12 @@ async function run(browser,engine,width,font,out,readinessOnly=false) {
     else return false;
     return true;
   })(page);
+  const moduleRequests = [];
+  await page.route("**/directory-continuation.js*", route => {
+    moduleRequests.push(new URL(route.request().url()).search);
+    if (readinessOnly && moduleRequests.length === 1) return route.abort();
+    return route.fallback();
+  });
   const activate=loc=>phone?loc.tap():loc.press("Enter");
   const modal=page.getByRole("dialog",{name:"Continue in another directory",exact:true});
   const field=modal.getByRole("textbox",{name:"Destination directory"});
@@ -170,8 +176,15 @@ async function run(browser,engine,width,font,out,readinessOnly=false) {
     await page.goto(origin+"/?thread="+source+"#token=fixture");
     await page.getByRole("heading",{name:"Gallery inventory",exact:true}).waitFor();
     await expect(page.locator("#message")).toBeEnabled();
+    assert.deepEqual(moduleRequests, []);
     if (readinessOnly) {
+      await action();
+      await expect(modal).toContainText("Could not load these controls.");
+      await activate(modal.getByRole("button", { name: "Retry", exact: true }));
+      await expect(field).toBeFocused();
+      await activate(cancel);
       await checkReadiness();
+      assert.deepEqual(moduleRequests, ["", "?retry=1"]);
       return;
     }
     await entry();await expect(review).toBeDisabled();

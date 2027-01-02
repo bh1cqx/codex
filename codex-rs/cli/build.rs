@@ -146,6 +146,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
             && !matches!(
                 path.as_str(),
                 "/app.js"
+                    | "/directory-continuation.js"
                     | "/diff-panel.js"
                     | "/diff-patch.js"
                     | "/preferences.js"
