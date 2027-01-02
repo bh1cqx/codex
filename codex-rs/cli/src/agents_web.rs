@@ -168,6 +168,9 @@ mod resources;
 #[path = "agents_web/model_defaults.rs"]
 mod model_defaults;
 
+#[path = "agents_web/model_summary.rs"]
+mod model_summary;
+
 #[path = "agents_web/model_launch.rs"]
 mod model_launch;
 
@@ -3385,7 +3388,7 @@ fn client_message(
                 || tab.catalog_item_pages.contains(&req.id)
                 || tab.terminal_reads.contains_key(&req.id)
                 || tab.mcp_inventory_reads.contains_key(&req.id)
-                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(current_worktree::CATALOG_PREFIX) || id.starts_with(mcp_inventory::PREFIX) || id.starts_with(queue_preview::PREFIX)) =>
+                || matches!(&req.id, RequestId::String(id) if id.starts_with(TERMINAL_REQUEST_PREFIX) || id.starts_with(catalog_preview::PREFIX) || id.starts_with(current_worktree::CATALOG_PREFIX) || id.starts_with(mcp_inventory::PREFIX) || id.starts_with(model_summary::PREFIX) || id.starts_with(queue_preview::PREFIX)) =>
         {
             return Err(rpc_error(
                 Some(&req.id),
@@ -4269,6 +4272,10 @@ fn client_message(
                 .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
             return Ok(Some(BrowserRequest::QueueEdit(req.id.clone(), edit)));
         }
+        JSONRPCMessage::Request(req) if req.method == model_summary::METHOD => {
+            model_summary::prepare(req)
+                .map_err(|message| rpc_error(Some(&req.id), -32602, message))?;
+        }
         JSONRPCMessage::Request(req) if !allow_client_request(req) => {
             return Err(rpc_error(
                 Some(&req.id),
@@ -5011,6 +5018,8 @@ impl BrowserTab {
     fn interrupted_read_id(&mut self, wire_id: &RequestId) -> Option<RequestId> {
         if let Some(id) = prefixed_browser_id(wire_id, TERMINAL_REQUEST_PREFIX) {
             self.terminal_reads.remove(&id);
+            Some(id)
+        } else if let Some((id, _)) = model_summary::key(wire_id) {
             Some(id)
         } else if let Some(id) = prefixed_browser_id(wire_id, queue_preview::PREFIX) {
             self.queue_previews.remove(&id);
@@ -5902,6 +5911,11 @@ fn browser_daemon_envelope<'a>(
         };
     }
     if envelope.method.is_none()
+        && let Some((id, model)) = envelope.id.as_ref().and_then(model_summary::key)
+    {
+        return Some(Cow::Owned(model_summary::response(id, &model, text)));
+    }
+    if envelope.method.is_none()
         && let Some(id) = envelope
             .id
             .as_ref()
@@ -6061,6 +6075,7 @@ fn browser_daemon_envelope<'a>(
         if tab.requested_catalog_excerpts {
             result.insert("webCatalogMessageExcerpts".to_owned(), true.into());
         }
+        result.insert("webModelSummary".into(), true.into());
         if tab.requested_queue_preview {
             result.insert("webQueuePreview".into(), true.into());
             result.insert("webQueueRevisionEdits".into(), true.into());

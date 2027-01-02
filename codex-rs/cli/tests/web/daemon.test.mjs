@@ -18087,6 +18087,74 @@ test("model catalogs coalesce pages by provider and ignore obsolete effort looku
   assert.equal(client.state.thread.reasoningEffort, "medium");
 });
 
+test("selected model reads share compact pages and leave the complete picker catalog available", async (t) => {
+  const summaries = [], lists = [];
+  const { client, peer } = await fixture(t, (p, q) => {
+    if (q.method === "initialize") p.respond(q, { userAgent: "codex_web/0.181.0 (sample)", webModelSummary: true });
+    else if (q.method === "thread/resume") p.respond(q, {
+      thread: row("one", 1, { modelProvider: "river" }), model: "alias", initialTurnsPage: page(),
+    });
+    else if (q.method === "web/model/summary") summaries.push(q);
+    else if (q.method === "model/list") lists.push(q);
+    else return;
+    return true;
+  });
+  await client.openThread("one");
+  const stale = client.listModels("alias");
+  assert.deepEqual(summaries[0].params, { model: "alias", modelProvider: "river", limit: 50, cursor: null });
+  peer.respond(summaries[0], page([], "next"));
+  await until(() => summaries.length === 2);
+  assert.equal(summaries[1].params.cursor, "next");
+  peer.notify("model/list/changed", { modelProvider: "river" });
+  const current = client.listModels("alias");
+  assert.equal(summaries.length, 3);
+  const rejected = assert.rejects(stale, /model catalog changed/);
+  peer.respond(summaries[1], page([{ model: "retired", id: "alias", defaultReasoningEffort: "low" }]));
+  await rejected;
+  const selected = { model: "stream", id: "alias", displayName: "River", defaultReasoningEffort: "medium" };
+  peer.respond(summaries[2], page([selected]));
+  assert.deepEqual(await current, [selected]);
+  assert.equal(client.state.thread.reasoningEffort, "medium");
+  assert.equal(lists.length, 0);
+  const picker = client.listModels();
+  peer.respond(lists[0], page([selected, { id: "other", description: "Offered in the picker" }]));
+  assert.equal((await picker).length, 2);
+  assert.equal(client.listModels("alias"), picker);
+});
+
+test("changing models rejects an earlier summary and older web servers share full catalog reads", async (t) => {
+  for (const compact of [true, false]) {
+    const reads = [];
+    const { client, peer } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, { userAgent: "codex_web/0.181.0 (sample)", ...(compact && { webModelSummary: true }) });
+      else if (q.method === "thread/resume")
+        p.respond(q, { thread: row(q.params.threadId, 1, { modelProvider: "river" }), model: q.params.threadId, initialTurnsPage: page() });
+      else if (["model/list", "web/model/summary"].includes(q.method)) reads.push(q);
+      else return;
+      return true;
+    });
+    await client.openThread("first");
+    const first = client.listModels("first");
+    await client.openThread("second");
+    const second = client.listModels("second");
+    const model = (id, effort) => ({ id, model: id, displayName: id, defaultReasoningEffort: effort });
+    if (compact) {
+      assert.deepEqual(reads.map(q => [q.method, q.params.model]), [["web/model/summary","first"],["web/model/summary","second"]]);
+      const rejected = assert.rejects(first, /model catalog changed/);
+      peer.respond(reads[0], page([model("first","high")]));
+      await rejected;
+      peer.respond(reads[1], page([model("second","low")]));
+    } else {
+      assert.equal(first, second);
+      assert.deepEqual(reads.map(q => q.method), ["model/list"]);
+      peer.respond(reads[0], page([model("first","high"),model("second","low")]));
+    }
+    await second;
+    assert.equal(client.state.thread.reasoningEffort, "low");
+  }
+});
+
 test("a model list change discards partial pages and refreshes the provider's default effort", async (t) => {
   const reads = [];
   const { client, peer } = await fixture(t, (p, q) => {

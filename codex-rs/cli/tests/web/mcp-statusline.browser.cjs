@@ -85,7 +85,7 @@ async function verify(browser, touch) {
     await fixture([one, two], ({ method, params, id, peer: socket }) => {
       peer = socket;
       const send = (result) => socket.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ userAgent: "test/0.178.0" });
+      if (method === "initialize") send({ webModelSummary: touch, userAgent: "test/0.178.0" });
       else if (method === "thread/read")
         send({
           thread: {
@@ -110,7 +110,8 @@ async function verify(browser, touch) {
           modelProvider: "local",
           reasoningEffort: "low",
         });
-      else if (method === "model/list") {
+      else if (method === (touch ? "web/model/summary" : "model/list")) {
+        if (touch) assert.deepEqual(params, { model: "fixture", modelProvider: "local", cursor: null, limit: 50 });
         if (failNextList) {
           failNextList = false;
           socket.send(JSON.stringify({ id, error: { code: -32603, message: "Try again" } }));

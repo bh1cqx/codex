@@ -1944,9 +1944,9 @@ export function createAgentClient({
   }
   let removed = null;
   let archivedRoot = null;
-  const modelCatalogs = new Map();
+  const modelCatalogs = new Map(), modelSummaries = new Map();
   const trialEfforts = new Map();
-  let scopedModels = false;
+  let scopedModels = false, modelSummarySupported = false;
   let settingsRevision = 0;
   let permissionsRevision = 0;
   let permissionCatalog = null;
@@ -2275,7 +2275,7 @@ export function createAgentClient({
       account = catalogAccount,
       { model, reasoningEffort } = state.thread;
     if (!model || reasoningEffort != null) return;
-    listModels()
+    listModels(model)
       .then((models) => {
         const effort = models.find(
           (entry) => entry.model === model || entry.id === model,
@@ -12440,6 +12440,7 @@ export function createAgentClient({
       if (!filePreviewOnly && state.selectedId && !revisit)
         void refreshQueue(state.selectedId);
       modelCatalogs.clear();
+      modelSummaries.clear();
       trialEfforts.clear();
       catalogMarks.clear();
       holdUnread = false;
@@ -12463,6 +12464,8 @@ export function createAgentClient({
     if (method === "model/list/changed") {
       modelCatalogs.delete(null);
       modelCatalogs.delete(p.modelProvider);
+      modelSummaries.delete(null);
+      modelSummaries.delete(p.modelProvider);
       if (
         state.thread &&
         (!state.thread.modelProvider || state.thread.modelProvider === p.modelProvider)
@@ -13312,6 +13315,8 @@ export function createAgentClient({
     state.hostResources = null;
     skillCatalogs.clear();
     modelCatalogs.clear();
+    modelSummaries.clear();
+    modelSummarySupported = false;
     scopedModels = false;
     permissionCatalog = null;
     clearInterval(poll);
@@ -13496,6 +13501,7 @@ export function createAgentClient({
           web: reportedBuild(initialized?.webServerVersion, initialized?.webServerBuildCommit),
         };
         scopedModels = daemonVersionAtLeast(daemonVersion, 169);
+        modelSummarySupported = initialized?.webModelSummary === true;
         verifyLoadedMembership = daemonVersionAtLeast(daemonVersion, 171);
         legacyReceiptPages = daemonVersion && !verifyLoadedMembership;
         archivedRoot =
@@ -13597,7 +13603,7 @@ export function createAgentClient({
     return skillCatalogs.get(cwd);
   }
 
-  function listModels() {
+  function listModels(model) {
     const provider = state.thread?.modelProvider || null;
     if (provider && !scopedModels)
       return Promise.reject(
@@ -13605,6 +13611,19 @@ export function createAgentClient({
           `Cannot verify the ${provider} model catalog on this daemon. Provider selection requires Codex 0.169.0 or later.`,
         ),
       );
+    // A loaded picker catalog can answer either read.
+    if (model && modelSummarySupported && !modelCatalogs.has(provider)) {
+      const cached = modelSummaries.get(provider);
+      if (cached?.model === model) return cached.promise;
+      const entry = { model };
+      const current = () => modelSummaries.get(provider) === entry;
+      entry.promise = loadModels(provider, current, model).catch(error => {
+        if (current()) modelSummaries.delete(provider);
+        throw error;
+      });
+      modelSummaries.set(provider, entry);
+      return entry.promise;
+    }
     if (!modelCatalogs.has(provider)) {
       const current = () => modelCatalogs.get(provider) === job;
       const job = loadModels(provider, current).catch((error) => {
@@ -13616,16 +13635,17 @@ export function createAgentClient({
     return modelCatalogs.get(provider);
   }
 
-  async function loadModels(provider, current) {
+  async function loadModels(provider, current, model) {
     const models = [];
     const cursors = new Set();
     const peer = socket,
       account = catalogAccount;
     let cursor = null;
     do {
-      const page = await request("model/list", {
+      const page = await request(model ? "web/model/summary" : "model/list", {
         cursor,
         limit: 50,
+        ...(model ? { model } : {}),
         ...(provider ? { modelProvider: provider } : {}),
       });
       if (peer !== socket || account !== catalogAccount || !current())

@@ -3811,6 +3811,64 @@ fn human_command_requires_one_listed_one_time_decision() {
 }
 
 #[test]
+fn model_summary_pages_keep_the_selected_visible_model_and_provider() -> anyhow::Result<()> {
+    let mut tab = BrowserTab::default();
+    let params = json!({"model":"alias","modelProvider":"river","limit":50,"cursor":null});
+    let request = json!({"id":3,"method":model_summary::METHOD,"params":params});
+    let Ok(Some(BrowserRequest::Forward(message))) =
+        client_message(&request.to_string(), &mut tab, "/")
+    else {
+        panic!("expected model catalog read");
+    };
+    let forwarded: Value = serde_json::from_str(&message)?;
+    assert_eq!(forwarded["method"], "model/list");
+    assert_eq!(
+        forwarded["params"],
+        json!({"limit":50,"cursor":null,"modelProvider":"river"})
+    );
+    let wire: RequestId = serde_json::from_value(forwarded["id"].clone())?;
+    assert_eq!(tab.interrupted_read_id(&wire), Some(RequestId::Integer(3)));
+    let row = json!({"id":"alias","model":"stream","displayName":"River \"preview\"","defaultReasoningEffort":"medium",
+        "description":"Only the picker needs this.","supportedReasoningEfforts":[{"reasoningEffort":"high"}]});
+    let mut hidden = row.clone();
+    hidden["hidden"] = true.into();
+    let respond = |result: Value, tab: &mut BrowserTab| -> anyhow::Result<Value> {
+        let message = json!({"id":wire,"result":result}).to_string();
+        Ok(serde_json::from_str(
+            &browser_daemon_message(&message, tab, true).context("summary")?,
+        )?)
+    };
+    assert_eq!(
+        respond(json!({"data":[hidden],"nextCursor":"next"}), &mut tab)?,
+        json!({"id":3,"result":{"data":[],"nextCursor":"next"}})
+    );
+    assert_eq!(
+        respond(json!({"data":[row],"nextCursor":"later"}), &mut tab)?,
+        json!({"id":3,"result":{"data":[{"id":"alias","model":"stream","displayName":"River \"preview\"","defaultReasoningEffort":"medium"}],"nextCursor":"later"}})
+    );
+    let exact = json!({"id":"other","model":"alias","displayName":"Canonical","defaultReasoningEffort":"low"});
+    let page = respond(json!({"data":[exact],"nextCursor":"unused"}), &mut tab)?;
+    assert_eq!(page["result"]["data"][0]["displayName"], "Canonical");
+    assert!(page["result"]["nextCursor"].is_null());
+    assert_eq!(
+        respond(json!({"data":"invalid","nextCursor":null}), &mut tab)?["error"]["code"],
+        -32603
+    );
+    let error = json!({"code":-32603,"message":"Model catalog unavailable","data":{"retry":true}});
+    let message = json!({"id":wire,"error":error}).to_string();
+    let reply: Value = serde_json::from_str(
+        &browser_daemon_message(&message, &mut tab, true).context("catalog error")?,
+    )?;
+    assert_eq!(reply, json!({"id":3,"error":error}));
+    let denied = json!({"id":wire,"method":"model/list","params":{}});
+    assert!(client_message(&denied.to_string(), &mut tab, "/").is_err());
+    let mut invalid = request;
+    invalid["params"]["includeHidden"] = true.into();
+    assert!(client_message(&invalid.to_string(), &mut tab, "/").is_err());
+    Ok(())
+}
+
+#[test]
 fn composer_commands_only_allow_catalog_reads_compaction_and_model_settings() -> anyhow::Result<()>
 {
     for (method, params, allowed) in [

@@ -149,7 +149,7 @@ export function statusLineSnapshot(state, context, models = []) {
     total = usage?.total;
   const model = thread.model,
     provider = thread.modelProvider ?? "",
-    info = models.find((m) => m.model === model);
+    info = models.find((m) => m.model === model) ?? models.find((m) => m.id === model);
   const optional = (name, value) => (value == null ? {} : { [name]: value });
   const window = (w) =>
     w && Number.isFinite(w.usedPercent)
@@ -293,7 +293,7 @@ export function installStatusLine({ client, getState, getContext, active }) {
     seenRevision,
     saving = false,
     models = null,
-    modelProvider,
+    modelProvider, modelName,
     modelListRevision;
   const key = (p) => (p ? JSON.stringify([p.server, p.tool]) : "");
   const provider = (v) => {
@@ -347,21 +347,22 @@ export function installStatusLine({ client, getState, getContext, active }) {
     needsRead = false;
     try {
       const state = getState();
-      const provider = state.thread?.modelProvider,
+      const provider = state.thread?.modelProvider, model = state.thread?.model,
         revision = state.modelListRevision;
       if (
         selection &&
-        (models === null || modelProvider !== provider || modelListRevision !== revision)
+        (models === null || modelName !== model || modelProvider !== provider || modelListRevision !== revision)
       ) {
-        const available = await client.listModels().catch(() => null);
+        const available = model ? await client.listModels(model).catch(() => null) : [];
         if (!current(g)) return;
         const latest = getState();
-        if (latest.modelListRevision !== revision || latest.thread?.modelProvider !== provider) {
+        if (latest.modelListRevision !== revision || latest.thread?.modelProvider !== provider || latest.thread?.model !== model) {
           schedule(0);
           return;
         }
         models = available;
         modelProvider = provider;
+        modelName = model;
         modelListRevision = revision;
       }
       const input = statusLineSnapshot(
