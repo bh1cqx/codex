@@ -5976,6 +5976,50 @@ test("a lost queue reply matches an older user message by client ID across searc
   assert.equal(await check(true), false);
 });
 
+test("queue recovery checks the newest matching prompt before paging through older ones", async t => {
+  const forward = "thread/searchOccurrences", reverse = forward + "/reverse";
+  const entry = projectRow(1);
+  for (const mode of ["latest", "older", "unsupported", "failed"]) await t.test(mode, async t => {
+    const queries = [], reads = [];
+    const { client } = await fixture(t, (p, q) => {
+      if (q.method === "initialize")
+        p.respond(q, {webUserSearchEdits: true, webReverseOccurrenceSearch: true});
+      else if (q.method === "thread/resume")
+        p.respond(q, {thread: entry, initialTurnsPage: page()});
+      else if (q.method === reverse || q.method === forward) {
+        const {cursor, limit} = q.params;
+        queries.push([q.method, cursor, limit]);
+        if (q.method === reverse && mode === "unsupported")
+          p.receive({id: q.id, error: {code: -32600, message: "unknown variant `thread/searchOccurrences/reverse`"}});
+        else if (mode === "failed")
+          p.receive({id: q.id, error: {code: -32000, message: "History unavailable"}});
+        else {
+          const id = mode === "older" && !cursor ? "other" : "target";
+          p.respond(q, page([{turnId: id, itemId: id, role: "user", turnCursor: id, snippet: "continue",
+            snippetMatchRange: {start: 0, end: 8}}], id === "other" ? "next" : null));
+        }
+      } else if (q.method === "thread/items/read") {
+        const id = q.params.webUserSearchItem;
+        reads.push(id);
+        p.respond(q, {data: [{turnId: id, item: {...user(id, "continue"), clientId: id}}]});
+      } else return false;
+      return true;
+    });
+    await client.openThread(entry.id);
+    const check = () => client.findDeliveredPrompt(entry.id, "target", "continue", () => true);
+    if (mode === "failed") await assert.rejects(check(), /History unavailable/);
+    else assert.equal(await check(), true);
+    const expected = [[reverse, null, 1]];
+    if (mode === "older") expected.push([reverse, "next", 25]);
+    if (mode === "unsupported") {
+      assert.equal(await check(), true);
+      expected.push([forward, null, 25], [forward, null, 25]);
+    }
+    assert.deepEqual(queries, expected);
+    assert.deepEqual(reads, {latest: ["target"], older: ["other", "target"], unsupported: ["target", "target"], failed: []}[mode]);
+  });
+});
+
 test("a verified drain queue appears before history and reconciles delivery against the restored turns", async t => {
   const entry = projectRow(1, 1, { ephemeral: false });
   const reads = [], snapshots = [];

@@ -2743,10 +2743,19 @@ export function createAgentClient({
     const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
     const read = (method, params) => request(method, { threadId, ...params }, undefined, signal);
     const cursors = new Set();
+    const forward = "thread/searchOccurrences", reverse = "thread/searchOccurrences/reverse";
+    let method = reverseOccurrenceSearchSupported ? reverse : forward;
     let cursor = null, previousTurn, previousItem;
     do {
       cursors.add(cursor);
-      const page = await read("thread/searchOccurrences", { searchTerm: text, role: "user", limit: THREAD_PAGE, cursor });
+      const limit = method === reverse && !cursor ? 1 : THREAD_PAGE;
+      const params = { searchTerm: text, role: "user", limit, cursor };
+      const page = await read(method, params).catch(error => {
+        if (cursor || method !== reverse || !current() || !unavailableHistoryMethod(error, reverse)) throw error;
+        reverseOccurrenceSearchSupported = false;
+        method = forward;
+        return read(method, { ...params, limit: THREAD_PAGE });
+      });
       if (!current() || !validMatchPage(page)) return false;
       for (const hit of page.data) {
         if (hit.role !== "user" || (hit.turnId === previousTurn && hit.itemId === previousItem)) continue;
@@ -3062,6 +3071,7 @@ export function createAgentClient({
   let catalogMessageExcerptsSupported = false;
   let itemTypesSupported = false;
   let userSearchEditsSupported = false;
+  let reverseOccurrenceSearchSupported = false;
   let archiveOccurrencesSupported = false;
   let catalogOccurrencesSupported = false, unsupportedCatalogThread;
   let archivePreviewSupported = false;
@@ -13278,6 +13288,7 @@ export function createAgentClient({
     catalogMessageExcerptsSupported = false;
     itemTypesSupported = false;
     userSearchEditsSupported = false;
+    reverseOccurrenceSearchSupported = false;
     archiveOccurrencesSupported = false;
     catalogOccurrencesSupported = false;
     unsupportedCatalogThread = undefined;
@@ -13454,6 +13465,7 @@ export function createAgentClient({
         catalogItemPageSupported = initialized?.webCatalogItemPage === true;
         itemTypesSupported = initialized?.webItemTypes === true;
         userSearchEditsSupported = initialized?.webUserSearchEdits === true;
+        reverseOccurrenceSearchSupported = initialized?.webReverseOccurrenceSearch === true;
         archiveOccurrencesSupported = initialized?.webArchiveOccurrences === true;
         catalogOccurrencesSupported = initialized?.webCatalogOccurrenceSearch === true;
         archivePreviewSupported = initialized?.webArchivePreview === true;
