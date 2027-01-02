@@ -14156,7 +14156,7 @@ function applyToolDisclosure(node, key, { live, progress }) {
   }
 }
 
-function patchCommandOutput(node, old, item) {
+function patchCommandOutput(node, old, item, appended = false) {
   if (
     old?.type !== "commandExecution" ||
     item?.type !== old.type ||
@@ -14173,12 +14173,15 @@ function patchCommandOutput(node, old, item) {
   )
     return false;
   const text = item.aggregatedOutput ?? "";
-  if (node.children.length > 1 && !node.closest("details:not([open])")) updateCommandOutput(node, text);
+  if (node.children.length > 1 && !node.closest("details:not([open])"))
+    updateCommandOutput(node, text, appended ? old.aggregatedOutput?.length : undefined);
   else node.latestCommandText = text;
   return true;
 }
 
-function updateCommandOutput(node, text) {
+function updateCommandOutput(node, text, appendedFrom) {
+  // A reopened disclosure may still display output from before a hidden update.
+  if (node.latestCommandText !== undefined) appendedFrom = undefined;
   delete node.latestCommandText;
   const pre = node.querySelector(".command-output");
   if (!pre) node.querySelector(".saved-output")?.remove();
@@ -14205,7 +14208,7 @@ function updateCommandOutput(node, text) {
     pre.clientHeight > 0 &&
     commandOutputPosition(pre) === null;
   const output = pre.firstChild;
-  if (output?.nodeType === Node.TEXT_NODE && text.startsWith(output.data))
+  if (output?.nodeType === Node.TEXT_NODE && (output.length === appendedFrom || text.startsWith(output.data)))
     output.insertData(output.length, text.slice(output.length));
   else pre.textContent = text;
   syncOutputWrap(pre);
@@ -15686,7 +15689,7 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
     const restoreSelection = command && selectedCommandOutput();
     if (
       record?.version === old && messages.contains(record.node) &&
-      (command ? patchCommandOutput(record.node, old, item) : patchReply(record.node, old, item, true))
+      (command ? patchCommandOutput(record.node, old, item, true) : patchReply(record.node, old, item, true))
     ) {
       record.version = item;
       if (command) {

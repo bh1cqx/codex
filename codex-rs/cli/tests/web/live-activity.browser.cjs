@@ -242,6 +242,13 @@ async function run(browser, mobile) {
       .locator(".command-output")
       .evaluate((output) => {
         window.currentOutput = output.firstChild;
+        const prefix = window.currentOutput.data, startsWith = String.prototype.startsWith;
+        let reads = 0;
+        String.prototype.startsWith = function (search, ...args) {
+          if (search === prefix) reads++;
+          return startsWith.call(this, search, ...args);
+        };
+        window.finishPrefixCheck = () => { String.prototype.startsWith = startsWith; return reads; };
         const range = new Range();
         range.setStart(window.currentOutput, 0);
         range.setEnd(window.currentOutput, 6);
@@ -263,6 +270,7 @@ async function run(browser, mobile) {
       ]),
       [true, "Second"],
     );
+    assert.equal(await page.evaluate(() => window.finishPrefixCheck()), 0, "A live append must not rescan displayed output");
     await expectRow("a", false, false);
     await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);
@@ -280,7 +288,13 @@ async function run(browser, mobile) {
     await expectGroup(false, true);
     outputDelta("b", "While group is closed.\n");
     await group.locator(".activity-latest").getByText(/While group is closed/).waitFor();
-    assert.equal(await hiddenOutput.textContent(), beforeHidden + "Another line.\n");
+    const shown = beforeHidden + "Another line.\n";
+    assert.equal(await hiddenOutput.textContent(), shown);
+    const corrected = shown.replace("Second command", "Updated result");
+    assert.equal(corrected.length, shown.length);
+    start({ ...second, aggregatedOutput: corrected });
+    await group.locator(".activity-latest").getByText(/Another line/).waitFor();
+    assert.equal(await hiddenOutput.textContent(), shown);
     // A stream frame can render after opening but before the native toggle event.
     await group.evaluate(box => {
       box.addEventListener("toggle", event => event.stopImmediatePropagation(), { capture: true, once: true });
@@ -289,7 +303,7 @@ async function run(browser, mobile) {
     outputDelta("b", "Just reopened.\n");
     await output.getByText(/Just reopened/).waitFor();
     await group.dispatchEvent("toggle");
-    assert.equal(await output.textContent(), beforeHidden + "Another line.\nWhile group is closed.\nJust reopened.\n");
+    assert.equal(await output.textContent(), corrected + "Just reopened.\n");
     await row("b").locator("summary").press("Enter");
     await expectRow("b", false, true);
     const third = {
