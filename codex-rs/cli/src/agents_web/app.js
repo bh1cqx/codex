@@ -14231,18 +14231,29 @@ $("messages").addEventListener("click", (event) => {
     return;
   const box = summary.parentElement,
     key = box.dataset.disclosureKey;
-  if (box.matches(".activity-group")) {
+  const group = box.matches(".activity-group");
+  if (key) (group ? groupChoices : toolChoices).set(key, !box.open);
+  if (group) {
     if (box.open) box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
+    else {
+      event.preventDefault();
+      box.open = true;
+      showOpenTools(box);
+    }
   } else if (box.open && box.dataset.itemType === "commandExecution") {
     rememberCommandOutput(box);
   }
-  if (key)
-    (box.matches(".activity-group") ? groupChoices : toolChoices).set(
-      key,
-      !box.open,
-    );
 });
 
+function showOpenTools(group) {
+  for (const tool of group.querySelectorAll(".tool[open]")) tool.ensureBody();
+}
+// Native toggle events can arrive after the first paint of an expanded group.
+const openedActivityGroups = new MutationObserver(changes => {
+  for (const { target } of changes) {
+    if (target.open && target.isConnected) showOpenTools(target);
+  }
+});
 function newActivityGroup() {
   const box = el("details", "activity-group");
   const summary = el("summary", "activity-summary");
@@ -14253,10 +14264,7 @@ function newActivityGroup() {
     el("span", "activity-latest"),
   );
   box.append(summary, el("div", "activity-items"));
-  box.ontoggle = () => {
-    if (!box.open) return;
-    for (const tool of box.querySelectorAll(".tool[open]")) tool.ensureBody();
-  };
+  openedActivityGroups.observe(box, { attributes: true, attributeFilter: ["open"] });
   return box;
 }
 

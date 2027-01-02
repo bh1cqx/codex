@@ -306,7 +306,15 @@ async function initiallyFolded(browser) {
     live.notify("item/commandExecution/outputDelta", { itemId: "one-new", delta: "First line\nLast line" });
     await latest(group, /Last line/);
     assert.deepEqual(await bodyIds(group), ["one-new", "r1"]);
+    const firstOutput = active.evaluate(tool => new Promise(resolve => {
+      function sample() {
+        if (tool.closest(".activity-group").open) resolve(tool.querySelector(".command-output")?.textContent);
+        else requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    }));
     await summary(group).click();
+    assert.equal(await firstOutput, "First line\nLast line", "the first expanded frame shows the latest output");
     const output = active.locator(".command-output");
     await output.waitFor();
     assert.equal(await output.textContent(), "First line\nLast line");
