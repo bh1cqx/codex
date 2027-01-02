@@ -4185,6 +4185,7 @@ fn client_message(
             if matches!(
                 req.method.as_str(),
                 "thread/searchOccurrences"
+                    | "thread/searchOccurrences/reverse"
                     | "thread/items/read"
                     | "thread/turns/countByStatus"
                     | "thread/turns/locate"
@@ -4497,7 +4498,7 @@ fn allow_client_request(req: &JSONRPCRequest) -> bool {
         "thread/name/set" => &["threadId", "name"],
         "thread/turns/countByStatus" => &["threadId"],
         "thread/turns/locate" => &["threadId", "turnId"],
-        "thread/searchOccurrences" => {
+        "thread/searchOccurrences" | "thread/searchOccurrences/reverse" => {
             if let Some(role) = req.params.as_ref().and_then(|p| p.get("role"))
                 && !role.is_null()
                 && !matches!(role.as_str(), Some("user" | "assistant"))
@@ -6040,6 +6041,7 @@ fn browser_daemon_envelope<'a>(
         }
         if tab.requested_user_search_edits {
             result.insert("webUserSearchEdits".to_owned(), true.into());
+            result.insert("webReverseOccurrenceSearch".to_owned(), true.into());
         }
         result.insert(
             "webServerVersion".to_owned(),

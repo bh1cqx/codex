@@ -2473,6 +2473,10 @@ fn transcript_search_and_item_reads_require_the_selected_thread() -> anyhow::Res
             json!({"threadId":"selected", "searchTerm":"result", "turnId":" Turn/α ", "role":"user", "caseSensitive":true, "wholeWord":true}),
         ),
         (
+            "thread/searchOccurrences/reverse",
+            json!({"threadId":"selected", "searchTerm":"result", "role":"user", "cursor":"older", "limit":25}),
+        ),
+        (
             "thread/items/read",
             json!({"threadId":"selected", "turnId":"turn", "itemIds":["item"]}),
         ),
