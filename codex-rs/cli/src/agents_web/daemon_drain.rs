@@ -209,11 +209,10 @@ async fn report_status(
     };
     let mut absent = false;
     loop {
-        let connection = tokio::time::timeout(Duration::from_secs(5), status_connection(path))
-            .await
-            .context("Timed out reading daemon status")?;
-        match connection {
-            Ok(Some((mut socket, mut state, commit))) => {
+        match tokio::time::timeout(Duration::from_secs(5), status_connection(path)).await {
+            Err(_) if watch => {}
+            Err(error) => return Err(error).context("Timed out reading daemon status"),
+            Ok(Ok(Some((mut socket, mut state, commit)))) => {
                 absent = false;
                 if emit(Some(state), commit.as_deref())?.is_break() || !watch {
                     return Ok(());
@@ -232,7 +231,7 @@ async fn report_status(
                     }
                 }
             }
-            Ok(None) => {
+            Ok(Ok(None)) => {
                 if !absent && emit(None, None)?.is_break() {
                     return Ok(());
                 }
@@ -241,8 +240,8 @@ async fn report_status(
                 }
                 absent = true;
             }
-            Err(error) if watch && disconnected(&error) => {}
-            Err(error) => return Err(error),
+            Ok(Err(error)) if watch && disconnected(&error) => {}
+            Ok(Err(error)) => return Err(error),
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -324,6 +323,50 @@ mod tests {
         let path = directory.path().join("daemon.sock");
         assert!(status_connection(&path).await?.is_none());
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_watch_reconnects_after_its_first_handshake_times_out() -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let serve = async {
+            let (mut stalled, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            stalled.read_to_end(&mut request).await?;
+            assert!(request.starts_with(b"GET /daemon/drain "));
+            let (next, _) = listener.accept().await?;
+            let mut peer = tokio_tungstenite::accept_hdr_async(next, |
+                _: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                mut response: tokio_tungstenite::tungstenite::handshake::server::Response,
+            | {
+                response.headers_mut().insert("sec-websocket-protocol", HeaderValue::from_static(PROTOCOL));
+                Ok(response)
+            }).await?;
+            peer.send(Message::text(
+                serde_json::to_string(&DrainState::default())?,
+            ))
+            .await?;
+            peer.send(Message::text(r#"{"draining":true,"canForce":false}"#))
+                .await?;
+            anyhow::Ok(())
+        };
+        let mut output = Vec::new();
+        let (served, status) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(serve, report_status(&path, true, &mut output))
+        })
+        .await?;
+        served?;
+        assert_eq!(
+            status.unwrap_err().to_string(),
+            "Invalid daemon drain state."
+        );
+        let row: serde_json::Value = serde_json::from_slice(&output)?;
+        assert_eq!(row["status"], "running");
         Ok(())
     }
 
