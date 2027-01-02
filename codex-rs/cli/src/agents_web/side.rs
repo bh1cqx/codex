@@ -3,6 +3,8 @@
 use super::*;
 use anyhow::ensure;
 use codex_app_server_protocol::ThreadFirstPromptResponse;
+use codex_app_server_protocol::ThreadLatestReplyResponse;
+use codex_app_server_protocol::ThreadSideChatCountParams;
 use codex_context_fragments::ContextualUserFragment;
 use codex_context_fragments::SIDE_BOUNDARY_TITLE;
 use codex_context_fragments::SideConversationPolicy;
@@ -981,6 +983,7 @@ pub(super) async fn linked_side(
     parent: ThreadId,
     child: ThreadId,
     for_open: bool,
+    preview: bool,
 ) -> anyhow::Result<Value> {
     let (mut peer, initialized) =
         DaemonRpc::initialized(socket, "codex_agents_web_catalog", true).await?;
@@ -1046,8 +1049,28 @@ pub(super) async fn linked_side(
         None
     };
     let mut side = json!({"id":child,"attachedToThreadId":parent,"name":name});
-    if let Some(parent) = parent_thread {
-        side["parentThread"] = parent;
+    if let Some(parent_thread) = parent_thread {
+        side["parentThread"] = parent_thread;
+    }
+    if preview && peer.matching_build && row["historyMode"] == "paginated" {
+        // Paginated history omits the side chat's inherited parent turns.
+        if let Ok(value) = peer
+            .call("thread/latestReply", json!({"threadId":child}))
+            .await
+            && let Ok(ThreadLatestReplyResponse {
+                message: Some(message),
+            }) = serde_json::from_value(value)
+            && !message.is_empty()
+        {
+            let query = ThreadSideChatCountParams::for_link(parent.to_string(), child.to_string());
+            let visible = peer
+                .call("thread/list/sideChatIds", serde_json::to_value(query)?)
+                .await?;
+            if visible["ids"] != json!([child]) {
+                return Ok(Value::Null);
+            }
+            side["message"] = ThreadLatestReplyResponse::excerpt(message).into();
+        }
     }
     Ok(side)
 }

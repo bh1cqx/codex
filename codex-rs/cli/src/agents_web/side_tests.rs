@@ -237,15 +237,25 @@ fn catalog_side_links_accept_only_canonical_distinct_ids_on_indexed_daemons() {
     assert!(req(&mut tab, good.clone()).is_err());
     tab.account_lookup = catalog_membership::AccountLookup::Indexed;
     assert!(
-        matches!(req(&mut tab,good),Ok(Some(BrowserRequest::LinkedSide(_,main,side,_,false))) if main==parent && side==child)
+        matches!(req(&mut tab,good),Ok(Some(BrowserRequest::LinkedSide(_,main,side,_,false,false))) if main==parent && side==child)
     );
     let open = json!({"threadId":parent,"sideThreadId":child,"forOpen":true});
     assert!(req(&mut tab, open.clone()).is_err());
     tab.requested_side_link_open = true;
     assert!(
-        matches!(req(&mut tab, open), Ok(Some(BrowserRequest::LinkedSide(_, main, side, _, true))) if main == parent && side == child)
+        matches!(req(&mut tab, open), Ok(Some(BrowserRequest::LinkedSide(_, main, side, _, true, false))) if main == parent && side == child)
+    );
+    let preview = json!({"threadId":parent,"sideThreadId":child,"forOpen":true,"preview":true});
+    assert!(req(&mut tab, preview.clone()).is_err());
+    tab.requested_side_opening_reply = true;
+    assert!(req(&mut tab, preview.clone()).is_err());
+    tab.matching_daemon_build = true;
+    assert!(
+        matches!(req(&mut tab, preview), Ok(Some(BrowserRequest::LinkedSide(_, main, side, _, true, true))) if main == parent && side == child)
     );
     for bad in [
+        json!({"threadId":parent,"sideThreadId":child,"preview":true}),
+        json!({"threadId":parent,"sideThreadId":child,"forOpen":true,"preview":"true"}),
         json!({"threadId":parent,"sideThreadId":child,"forOpen":"true"}),
         json!({"threadId":parent,"sideThreadId":parent}),
         json!({"threadId":parent,"sideThreadId":"bad"}),
@@ -277,7 +287,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
     let listener = tokio::net::UnixListener::bind(&socket)?;
     let daemon = tokio::spawn(async move {
         let ours = BuildInfo::get().git_commit();
-        for (visible, for_open, enabled, loaded, stamp) in [
+        for (index, (visible, for_open, enabled, loaded, stamp)) in [
             (false, false, true, true, None),
             (true, false, true, true, None),
             (true, true, true, true, None),
@@ -289,13 +299,21 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
             (true, true, false, false, ours.as_deref()),
             (true, true, true, true, ours.as_deref()),
             (true, true, false, true, ours.as_deref()),
-        ] {
+            (true, true, true, false, ours.as_deref()),
+            (true, true, true, false, ours.as_deref()),
+            (true, true, true, false, ours.as_deref()),
+            (true, true, true, false, ours.as_deref()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let saved_parent = stamp.is_some() && !loaded;
             let (stream, _) = listener.accept().await?;
             let mut peer = tokio_tungstenite::accept_async(stream).await?;
             let mut child_reads = 0;
             let mut metadata_reads = 0;
             let mut full_reads = 0;
+            let mut checked_preview = false;
             while let Some(frame) = peer.next().await {
                 let Ok(frame) = frame else { break };
                 if frame.is_close() {
@@ -306,6 +324,19 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 let response = match q["method"].as_str() {
                     Some("initialize") => json!({"userAgent":"codex/0.174.0","buildCommit":stamp}),
                     Some("initialized") => continue,
+                    Some("thread/latestReply") => {
+                        assert!(stamp.is_some() && index >= 11 && index != 14);
+                        assert_eq!(params, &json!({"threadId":child}));
+                        json!({"message": if index == 13 { None } else { Some("Saved child reply") }})
+                    }
+                    Some("thread/list/sideChatIds") => {
+                        assert!(stamp.is_some() && matches!(index, 11 | 12));
+                        assert_eq!(params["attachedToThreadId"], json!(parent));
+                        assert_eq!(params["includedThreadIds"], json!([child]));
+                        assert_eq!(params["currentAccountOnly"], true);
+                        checked_preview = true;
+                        json!({"ids":if index==11 { vec![child] } else { vec![] }})
+                    }
                     Some("thread/read") if for_open && !saved_parent => {
                         full_reads += 1;
                         assert_eq!(params, &json!({"threadId":parent,"includeTurns":false}));
@@ -362,7 +393,8 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                             assert_eq!(params["attachedToThreadId"], parent.to_string());
                             assert_eq!(params["includedThreadIds"], json!([child]));
                             child_reads += 1;
-                            json!([{ "id":child,"ephemeral":false,"attachedToThreadId":parent,"name":"Paint","path":path }])
+                            json!([{ "id":child,"ephemeral":false,"attachedToThreadId":parent,"name":"Paint","path":path,
+                                "historyMode": if index == 14 {"legacy"} else {"paginated"} }])
                         };
                         json!({"data":rows,"nextCursor":null})
                     }
@@ -373,6 +405,7 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
                 ))
                 .await?;
             }
+            assert_eq!(checked_preview, stamp.is_some() && matches!(index, 11 | 12));
             assert_eq!(child_reads, usize::from(visible && (!for_open || enabled)));
             assert_eq!(
                 metadata_reads,
@@ -386,24 +419,33 @@ async fn linked_side_reads_a_saved_boundary_only_after_confirming_the_parent() -
         anyhow::Ok(())
     });
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child, false).await?,
+        linked_side(&socket, root.path(), parent, child, false, false).await?,
         Value::Null
     );
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child, false).await?,
+        linked_side(&socket, root.path(), parent, child, false, false).await?,
         json!({"id":child,"attachedToThreadId":parent,"name":"Paint"})
     );
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child, true).await?,
+        linked_side(&socket, root.path(), parent, child, true, false).await?,
         json!({"id":child,"attachedToThreadId":parent,"name":null,"parentThread":{"id":parent,"ephemeral":false,"historyMode":"paginated"}})
     );
     assert_eq!(
-        linked_side(&socket, root.path(), parent, child, true).await?,
+        linked_side(&socket, root.path(), parent, child, true, false).await?,
         Value::Null
     );
     for allowed in [true, false, false, true, false, true, false] {
-        let result = linked_side(&socket, root.path(), parent, child, true).await?;
+        let result = linked_side(&socket, root.path(), parent, child, true, false).await?;
         assert_eq!(result["id"] == child.to_string(), allowed);
+    }
+    for index in 11..=14 {
+        let result = linked_side(&socket, root.path(), parent, child, true, true).await?;
+        let matching = BuildInfo::get().git_commit().is_some();
+        assert_eq!(result.is_null(), matching && index == 12);
+        assert_eq!(
+            result["message"].as_str(),
+            (matching && index == 11).then_some("Saved child reply")
+        );
     }
     daemon.await??;
     Ok(())

@@ -25,7 +25,7 @@ async function verify(browser, openChild, stage, wrongParent = false) {
       const { id, method, params } = request;
       peer = request.peer;
       const send = result => peer.send(JSON.stringify({ id, result }));
-      if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true });
+      if (method === "initialize") send({ webCatalogBoot: true, webSideLinkOpen: true, webSideOpeningReply: Boolean(openChild && openChild !== older) });
       else if (method === "thread/list" && !params.archived && !params.includedThreadIds && !params.ancestorThreadId)
         send({ data: params.sectionId ? [] : (stage ? [root,second] : [root]), nextCursor: null });
       else if (method === "web/sideConversation/recent") {
@@ -36,7 +36,8 @@ async function verify(browser, openChild, stage, wrongParent = false) {
         ] });
       } else if (method === "web/catalog/linkedSide") {
         opens.push(params);
-        const result = { side: { id: params.sideThreadId, attachedToThreadId: parent, parentThread: root } };
+        const result = { side: { id: params.sideThreadId, attachedToThreadId: parent, parentThread: root,
+          message: "Saved child reply with <b>literal text</b>." } };
         if (openChild) confirmLink = (value = result) => send(value);
         else send(result);
       } else if (method === "thread/resume" && stage && params.threadId === working) {
@@ -150,7 +151,7 @@ async function verify(browser, openChild, stage, wrongParent = false) {
       await expect(list.locator(".session-row .pill")).toHaveText("Saved");
       await page.locator("#query").fill(openChild === working ? "Type samples" : "Earlier sketches");
       await page.locator("#query").press("Enter");
-      await expect.poll(() => opens).toEqual([{ threadId: parent, sideThreadId: openChild, forOpen: true }]);
+      await expect.poll(() => opens).toEqual([{ threadId: parent, sideThreadId: openChild, forOpen: true, ...(openChild === working && {preview:true}) }]);
       assert.equal(new URL(page.url()).searchParams.get("side"), openChild);
       const pane = page.locator("#conversation"), title = page.locator("#conversation-title");
       await expect(pane).toBeHidden();
@@ -163,13 +164,22 @@ async function verify(browser, openChild, stage, wrongParent = false) {
       confirmLink();
       await expect(pane).toBeVisible();
       await expect(title).toHaveText(openChild === working ? "Type samples" : "Earlier sketches");
-      await expect(page.locator("#conversation-empty")).toHaveText("Opening side conversation…");
-      await expect(page.locator("#opening-message")).toBeHidden();
+      const excerpt = page.locator("#opening-message");
+      if (openChild === working) {
+        await expect(excerpt).toHaveText("Saved child reply with <b>literal text</b>.");
+        await expect(excerpt.locator("b")).toHaveCount(0);
+        await expect(page.locator("#conversation-empty")).toHaveText("Latest saved reply · Opening side conversation…");
+      } else {
+        await expect(excerpt).toBeHidden();
+        await expect(page.locator("#conversation-empty")).toHaveText("Opening side conversation…");
+      }
       if (openChild === working)
         peer.send(JSON.stringify({method:"thread/archived",params:{threadId:working}}));
       else
         peer.send(JSON.stringify({method:"account/updated",params:{reason:"logout"}}));
       await expect(pane).toBeHidden();
+      await expect(excerpt).toBeHidden();
+      await expect(excerpt).toHaveText("");
       await expect(title).not.toContainText(openChild === working ? "Type samples" : "Earlier sketches");
     } else {
       await ready.click();

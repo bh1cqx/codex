@@ -1147,6 +1147,7 @@ fn startup_initialize(headers: &HeaderMap) -> Option<String> {
         "webArchivePreview": true,
         "webTurnLocation": true,
         "webSideLinkOpen": true,
+        "webSideOpeningReply": true,
         "webSideResume": true,
         "webSavedOpening": true,
         "webDaemonDrain": true,
@@ -1784,11 +1785,11 @@ async fn relay(
                     Ok(Some(BrowserRequest::SavedOpening(id, thread, preview, resume))) => {
                         next_saved_opening = Some((id, thread, preview, resume));
                     }
-                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home, for_open))) => {
+                    Ok(Some(BrowserRequest::LinkedSide(id, parent, child, home, for_open, preview))) => {
                         if side_lookups.is_empty() {
                             let socket = state.socket.clone();
                             side_lookups.spawn(async move {
-                                (id, account_generation, side::linked_side(&socket, &home, parent, child, for_open).await)
+                                (id, account_generation, side::linked_side(&socket, &home, parent, child, for_open, preview).await)
                             });
                         } else {
                             browser.send(BrowserMessage::text(rpc_error(Some(&id), -32000, "A side chat lookup is in progress."))).await?;
@@ -2666,7 +2667,7 @@ enum BrowserRequest {
     ProjectStart(JSONRPCRequest),
     ModelStart(JSONRPCRequest, PathBuf),
     CatalogViews(RequestId, catalog_views::Operation, PathBuf),
-    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf, bool),
+    LinkedSide(RequestId, ThreadId, ThreadId, PathBuf, bool, bool),
     RecentSides(RequestId, side_recent::Scope, PathBuf),
     AgentParent(RequestId, agent_parent::Relation),
 }
@@ -3968,6 +3969,10 @@ fn client_message(
                 .params
                 .as_ref()
                 .is_some_and(|p| p["webSideResume"] == true);
+            tab.requested_side_opening_reply = req
+                .params
+                .as_ref()
+                .is_some_and(|p| p["webSideOpeningReply"] == true);
             tab.requested_side_link_open = req
                 .params
                 .as_ref()
@@ -4084,10 +4089,20 @@ fn client_message(
                 if for_open && (!tab.requested_side_link_open || params["forOpen"] != true) {
                     return None;
                 }
-                (params.len() == 2 + usize::from(for_open) && parent != child)
-                    .then_some((parent, child, for_open))
+                let preview = params.get("preview").is_some();
+                if preview
+                    && (!for_open
+                        || !tab.requested_side_opening_reply
+                        || !tab.matching_daemon_build
+                        || params["preview"] != true)
+                {
+                    return None;
+                }
+                (params.len() == 2 + usize::from(for_open) + usize::from(preview)
+                    && parent != child)
+                    .then_some((parent, child, for_open, preview))
             };
-            let (parent, child, for_open) = parse().ok_or_else(|| {
+            let (parent, child, for_open, preview) = parse().ok_or_else(|| {
                 rpc_error(
                     Some(&req.id),
                     -32602,
@@ -4111,6 +4126,7 @@ fn client_message(
                 child,
                 home,
                 for_open,
+                preview,
             )));
         }
         JSONRPCMessage::Request(req)
@@ -4744,6 +4760,7 @@ struct BrowserTab {
     requested_catalog_occurrence_search: bool,
     requested_turn_location: bool,
     requested_side_link_open: bool,
+    requested_side_opening_reply: bool,
     requested_side_resume: bool,
     requested_saved_opening: bool,
     requested_archive_preview: bool,
@@ -6000,10 +6017,14 @@ fn browser_daemon_envelope<'a>(
         } else {
             result.remove("webSideResume");
         }
+        result.remove("webSideOpeningReply");
         if tab.requested_side_link_open
             && tab.account_lookup == catalog_membership::AccountLookup::Indexed
         {
             result.insert("webSideLinkOpen".into(), true.into());
+            if tab.requested_side_opening_reply && tab.matching_daemon_build {
+                result.insert("webSideOpeningReply".into(), true.into());
+            }
         } else {
             result.remove("webSideLinkOpen");
         }

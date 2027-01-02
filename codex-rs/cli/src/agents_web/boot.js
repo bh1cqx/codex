@@ -403,6 +403,7 @@ const ccxBoot = (() => {
       webArchivePreview: true,
       webTurnLocation: true,
       webSideLinkOpen: true,
+      webSideOpeningReply: true,
       webSideResume: true,
       webQueuePreview: true,
       webModelSummary: true,
@@ -441,7 +442,7 @@ const ccxBoot = (() => {
   const child = params.get("side");
   const sideRoute = parentLink && params.getAll("side").length === 1 && params.getAll("view").length <= 1 &&
     sessionIdPattern.test(child ?? "") && child.toLowerCase() !== parentLink;
-  let sideLink;
+  let sideLink, sideOpeningReply = false;
   const initialSearch = location.search;
   let openingSearch = initialSearch;
   const wantsPreview = !params.has("focusTurn");
@@ -573,8 +574,8 @@ const ccxBoot = (() => {
       const preview = document.getElementById("opening-message");
       if (!preview) return;
       const label = document.getElementById("conversation-empty");
-      label.textContent = side ? "Opening side conversation…" :
-        message ? "Latest saved reply · Opening conversation…" : "Opening conversation…";
+      label.textContent = (message ? "Latest saved reply · " : "") +
+        (side ? "Opening side conversation…" : "Opening conversation…");
       label.hidden = false;
       preview.textContent = message;
       preview.hidden = !message;
@@ -910,7 +911,8 @@ const ccxBoot = (() => {
     url.searchParams.set("side", child);
     openingSearch = url.search;
     history.pushState({}, "", url);
-    sideLink = { id: "web-boot-side", method: "web/catalog/linkedSide", params: { threadId: parent, sideThreadId: child, forOpen: true } };
+    sideLink = { id: "web-boot-side", method: "web/catalog/linkedSide",
+      params: { threadId: parent, sideThreadId: child, forOpen: true, ...(sideOpeningReply && { preview: true }) } };
     pending.send(JSON.stringify(sideLink));
   }
   function openCatalogTab(parent, child) {
@@ -1687,7 +1689,8 @@ const ccxBoot = (() => {
       if (chat && side?.id === sideThreadId && side.attachedToThreadId === threadId) {
         confirmed = true;
         openingTitle = recentSideTitle(chat, siblings);
-        watchPreview("", true);
+        const message = sideLink.params.preview && typeof side.message === "string" ? side.message : "";
+        watchPreview(message, true);
       }
     }
     // Refresh account, membership and order from the live connection after an intervening change.
@@ -1740,6 +1743,7 @@ const ccxBoot = (() => {
         } else if (ordinaryCatalog && msg.result?.webCatalogBoot === true) {
           boundedCatalog = msg.result.webBoundedCatalogPages === true;
           earlySideLinks = msg.result.webSideLinkOpen === true;
+          sideOpeningReply = msg.result.webSideOpeningReply === true;
           const pages = catalogPages();
           pendingCatalogPages = new Map(pages.map(q => [q.id, q]));
           catalog = [...pages, ...["thread/loaded/list", "web/scheduledWakes"].map((method, i) =>
