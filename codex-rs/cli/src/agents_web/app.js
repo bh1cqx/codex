@@ -6714,7 +6714,8 @@ function reconcile(container, entries, detachedRows) {
   let next = container.firstElementChild;
   const prefixEnd = container.id === "messages" ? next : null;
   let fragment;
-  for (const { key, version, build, update, group, toolState } of entries) {
+  for (const entry of entries) {
+    const { key, version, build, update, group, toolState } = entry;
     const previous = remaining.get(key);
     if (fragment && previous) {
       container.insertBefore(fragment, next);
@@ -6767,7 +6768,7 @@ function reconcile(container, entries, detachedRows) {
     if (!sameVersion) {
       structureChanged = true;
       if (record && toolState && !toolState.live && !toolChoices.has(key))
-        reserveActivitySpace(record.node);
+        reserveActivitySpace(record.node, activityFinished(entry));
       const node = build();
       if (record) {
         if (record.node.contains(document.activeElement))
@@ -6819,7 +6820,7 @@ function reconcile(container, entries, detachedRows) {
         restoreCommandOutput(record.node);
     }
     if (toolState) {
-      applyToolDisclosure(record.node, key, toolState);
+      applyToolDisclosure(record.node, key, entry);
       if (version?.type === "commandExecution" && isExecutingTool(version))
         renderedCommands.set(version, record);
     }
@@ -12972,22 +12973,26 @@ let lastFollowedHeight = 0;
 let lastViewportHeight = 0;
 let settleLatest = false;
 const historyBody = scroller.querySelector(".reading-width");
-let reservedHistoryTop = 0;
+let reservedHistoryTop;
+// A browser clamp moves toward the start. Only a scroll toward the end resumes after a fold.
+let activityScrollTop;
 
 function clearActivitySpace() {
-  if (!reservedHistoryTop) return;
-  reservedHistoryTop = 0;
+  activityScrollTop = undefined;
+  if (reservedHistoryTop === undefined) return;
+  reservedHistoryTop = undefined;
   historyResize.unobserve($("messages"));
   historyBody.style.removeProperty("min-block-size");
 }
 
 // Hold the viewport's top as live activity folds. New output fills the space below it.
-function reserveActivitySpace(box) {
+function reserveActivitySpace(box, finished) {
   if (!box.open || !box.hasAttribute("data-live") || !box.offsetHeight) return;
-  const top = scroller.scrollTop, height = scroller.clientHeight;
-  if (top <= 0 || !height) return;
-  if (!reservedHistoryTop) historyResize.observe($("messages"));
+  const top = Math.max(0, scroller.scrollTop), height = scroller.clientHeight;
+  if (!height) return;
+  if (reservedHistoryTop === undefined) historyResize.observe($("messages"));
   reservedHistoryTop = top;
+  if (finished) activityScrollTop = top;
   historyBody.style.minBlockSize = Math.ceil(top + height) + "px";
 }
 
@@ -13018,12 +13023,20 @@ function lastMessageLineTop(row) {
 }
 
 function fitActivitySpace() {
-  if (!reservedHistoryTop) return;
+  if (reservedHistoryTop === undefined) return;
   const height = scroller.clientHeight;
   if (!height) return;
   const bodyTop = historyBody.getBoundingClientRect().top;
-  if ($("requests").getBoundingClientRect().bottom - bodyTop >= reservedHistoryTop + height)
-    return clearActivitySpace();
+  if ($("requests").getBoundingClientRect().bottom - bodyTop >= reservedHistoryTop + height) {
+    const hold = activityScrollTop !== undefined;
+    clearActivitySpace();
+    if (hold) {
+      activityScrollTop = scroller.scrollTop;
+      followingLatest = false;
+      $("jump").hidden = false;
+    }
+    return;
+  }
   let last = $("requests").lastElementChild ?? $("messages").lastElementChild;
   while (last?.matches(".turn-actions, .history-turn-anchor")) last = last.previousElementSibling;
   if (!last) return clearActivitySpace();
@@ -13039,9 +13052,7 @@ function fitActivitySpace() {
     const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
     visibleTop = Math.max(rect.top, rect.bottom - parseFloat(style.paddingBottom) - lineHeight);
   }
-  const top = Math.min(reservedHistoryTop, Math.floor(visibleTop - bodyTop - pinned));
-  if (top <= 0) return clearActivitySpace();
-  reservedHistoryTop = top;
+  reservedHistoryTop = Math.max(0, Math.min(reservedHistoryTop, Math.floor(visibleTop - bodyTop - pinned)));
   const minimum = Math.ceil(reservedHistoryTop + height) + "px";
   if (historyBody.style.minBlockSize !== minimum) historyBody.style.minBlockSize = minimum;
 }
@@ -13129,11 +13140,13 @@ function alignHistoryBottom() {
   }
   if (!followingLatest || touchingHistory || !scroller.clientHeight) return;
   updateNewMessageNotice();
-  scroller.scrollTop = scroller.scrollHeight;
+  // Bottom padding can overflow before the last row fills the reserved space.
+  scroller.scrollTop = activityScrollTop !== undefined && reservedHistoryTop !== undefined
+    ? reservedHistoryTop : scroller.scrollHeight;
   lastFollowedTop = scroller.scrollTop;
   lastFollowedHeight = scroller.scrollHeight;
   lastViewportHeight = scroller.clientHeight;
-  $("jump").hidden = true;
+  $("jump").hidden = activityScrollTop === undefined;
 }
 // The composer can change the viewport height, and images and tool output can grow after render.
 const historyResize = new ResizeObserver((entries) => {
@@ -13967,8 +13980,11 @@ scroller.onscroll = () => {
   if (!scroller.clientHeight || restoreDuoReading()) return;
   const top = scroller.scrollTop;
   const gap = scroller.scrollHeight - scroller.clientHeight - top;
+  const canFollowEnd = activityScrollTop === undefined || top > activityScrollTop;
+  if (activityScrollTop !== undefined) activityScrollTop = top;
   // A linked turn can briefly sit at the bottom before the rest of history arrives.
-  if ((gap <= 1 && !pendingTurnLink && !pendingReading) || historyIsEmpty()) {
+  if ((gap <= 1 && canFollowEnd && !pendingTurnLink && !pendingReading) || historyIsEmpty()) {
+    if (!followingLatest) clearActivitySpace();
     followingLatest = true;
     lastFollowedTop = top;
     lastViewportHeight = scroller.clientHeight;
@@ -13990,7 +14006,7 @@ scroller.onscroll = () => {
     if (layoutShift) alignHistoryBottom();
     else followingLatest = false;
   }
-  $("jump").hidden = followingLatest;
+  $("jump").hidden = followingLatest && activityScrollTop === undefined;
   rememberDuoReading();
   updateNewMessageNotice();
   checkViewedResult();
@@ -14158,7 +14174,11 @@ function restoreCommandOutput(box) {
     delete box.outputPosition;
   }
 }
-function applyToolDisclosure(node, key, { live, progress }) {
+function activityFinished({ activity, toolState }) {
+  return !toolState || toolState.turnFinished || !isExecutingTool(activity);
+}
+function applyToolDisclosure(node, key, entry) {
+  const { live, progress } = entry.toolState;
   node.dataset.disclosureKey = key;
   if (progress) {
     if (!node.progressLabel) {
@@ -14184,7 +14204,7 @@ function applyToolDisclosure(node, key, { live, progress }) {
     node.outputPosition === undefined
   )
     rememberCommandOutput(node);
-  if (node.open && !open && !live && !toolChoices.has(key)) reserveActivitySpace(node);
+  if (node.open && !open && !live && !toolChoices.has(key)) reserveActivitySpace(node, activityFinished(entry));
   node.toggleAttribute("data-live", live);
   if (node.open !== open) {
     node.open = open;
@@ -14366,7 +14386,8 @@ function addActivityRun(entries, rows, mode) {
         (mode === "expanded" || (mode === "live" && live));
       if (box.open !== open) {
         if (!open) {
-          if (mode === "live" && !live && !groupChoices.has(key)) reserveActivitySpace(box);
+          if (mode === "live" && !live && !groupChoices.has(key))
+            reserveActivitySpace(box, rows.every(activityFinished));
           box.querySelectorAll(openCommands).forEach(rememberCommandOutput);
         }
         box.open = open;
@@ -16021,6 +16042,7 @@ function renderHistory(changedThread, deferFirstAlignment = false) {
             activity: item,
             toolState: {
               live: Boolean(liveTool && item.id === liveTool),
+              turnFinished: finished,
               progress:
                 mcpProgress && item.type === "mcpToolCall" && isExecutingTool(item)
                   ? mcpProgress.get(item.id) : undefined,

@@ -57,8 +57,8 @@ async function run(browser) {
     });
     await p.evaluate(() => {
       const history = document.getElementById("history");
-      const bottom = () =>
-        history.scrollHeight - history.clientHeight - history.scrollTop;
+      const bottom = () => document.getElementById("jump").hidden
+        ? history.scrollHeight - history.clientHeight - history.scrollTop : null;
       window.followSamples = [];
       window.transition = "";
       window.frameBarrier = () =>
@@ -107,12 +107,14 @@ async function run(browser) {
     const data = await p.evaluate(() =>
       window.followSamples.filter((v) => v.phase),
     );
+    assert(data.some(v => v.phase === "second tool" && v.at !== null),
+      "a newer running tool must keep following until an activity finishes");
     for (const { at, after, phase } of data) {
       assert(
-        Math.abs(at) <= 1,
+        at === null || Math.abs(at) <= 1,
         `rAF during ${phase} left ${at}px below the viewport`,
       );
-      if (after !== undefined)
+      if (after != null)
         assert(
           Math.abs(after) <= 1,
           `The following task during ${phase} left ${after}px below the viewport`,
@@ -131,19 +133,23 @@ async function checkCollapse(browser, width, mode) {
     const prefs = mockPreferences();
     const formatted = mode === "formatted" || mode === "scrollable-code";
     const recap = mode === "recap";
+    const shortHistory = mode === "short-history";
+    const pin = formatted || recap || mode === "following";
     prefs.replaceOnDisk({
       ...prefs.current, desktopActivityGroups: "collapsed", mobileActivityGroups: "collapsed",
-      desktopPinTurnPrompt: formatted || recap, mobilePinTurnPrompt: formatted || recap,
+      desktopPinTurnPrompt: pin, mobilePinTurnPrompt: pin,
     });
     const oversized = formatted || recap || mode === "oversized" || mode === "resize";
     const count = oversized ? 44 : 2;
+    const currentOutput = mode === "following" ? "Current output" : "Current output 0\nCurrent output 1\nCurrent output 2";
     const commands = Array.from({ length: count }, (_, i) => ({
       ...tool("step-" + i, i === count - 1 ? "inProgress" : "completed"),
-      aggregatedOutput: i === count - 1 ? Array.from({ length: 3 }, (_, n) => "Current output " + n).join("\n") : "",
+      aggregatedOutput: i === count - 1 ? currentOutput : "",
     }));
     const prompt = { id: "question", type: "userMessage", content: [{ type: "text", text: "Check the output." }] };
     if (recap) Object.assign(commands[0], { status: "failed", exitCode: 1 });
-    const items = [prompt, ...earlierAnswers(recap ? "commentary" : undefined), ...commands];
+    const previous = shortHistory ? [] : earlierAnswers(recap ? "commentary" : undefined);
+    const items = [prompt, ...previous, ...commands];
     if (formatted) {
       const code = mode === "scrollable-code" ? "output\n".repeat(80) : "ready\n";
       items.push({ id: "formatted", type: "agentMessage", text: "```\n" + code + "```\n\n---" });
@@ -151,10 +157,11 @@ async function checkCollapse(browser, width, mode) {
     const send = await openSession(page, items, prefs);
     const live = commands.at(-1);
     await page.locator('#messages .activity-group[open] [data-item-id="' + live.id + '"] .command-output').waitFor();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(shortHistory => {
       const h = document.getElementById("history");
-      return h.scrollTop > 0 && Math.abs(h.scrollHeight - h.scrollTop - h.clientHeight) <= 1;
-    });
+      return (shortHistory ? h.scrollTop === 0 : h.scrollTop > 0) &&
+        Math.abs(h.scrollHeight - h.scrollTop - h.clientHeight) <= 1;
+    }, shortHistory);
     const measure = () => page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const history = document.getElementById("history"), messages = document.getElementById("messages");
@@ -162,11 +169,12 @@ async function checkCollapse(browser, width, mode) {
       const line = new Range();
       line.selectNodeContents(group.querySelector(".activity-count"));
       const summary = line.getBoundingClientRect();
+      const previous = messages.querySelector('[data-item-id="m18"]');
       const reply = messages.querySelector('[data-item-id="reply"] .rich p:last-child');
       return {
         top: history.scrollTop, gap: history.scrollHeight - history.clientHeight - history.scrollTop,
         height: history.clientHeight, groupHeight: group.offsetHeight,
-        previous: messages.querySelector('[data-item-id="m18"]').getBoundingClientRect().top - view.top,
+        previous: previous && previous.getBoundingClientRect().top - view.top,
         summaryTop: summary.top - view.top, summaryBottom: summary.bottom - view.top,
         replyBottom: reply && reply.getBoundingClientRect().bottom - view.top,
       };
@@ -257,7 +265,7 @@ async function checkCollapse(browser, width, mode) {
     } else {
       assert(tops.every(top => Math.abs(before.top - top) <= 1),
         `automatic collapse moved the viewport from ${before.top} through ${tops.join(", ")} px`);
-      assert(Math.abs(before.previous - after.previous) <= 1);
+      if (!shortHistory) assert(Math.abs(before.previous - after.previous) <= 1);
       if (mode === "following") {
         assert(after.height - after.summaryBottom >= (before.groupHeight - after.groupHeight) / 2);
       }
@@ -295,14 +303,44 @@ async function checkCollapse(browser, width, mode) {
       assert(short.replyBottom > after.summaryBottom + 1 && short.replyBottom < short.height,
         "new reply text must occupy the gap below the transcript");
     }
+    if (mode === "following") {
+      for (let n = 1; n <= 8; n++) {
+        const line = `Progress ${n}.`;
+        send("item/agentMessage/delta", { itemId: "reply", delta: "\n\n" + line });
+        await page.getByText(line, { exact: true }).waitFor({ state: "attached" });
+        const partial = await measure();
+        assert(Math.abs(partial.top - short.top) <= 1,
+          `a streamed paragraph moved the held viewport from ${short.top} to ${partial.top}`);
+      }
+    }
     send("item/agentMessage/delta", { itemId: "reply", delta: "\n\n" + ("The next output line.\n\n").repeat(64) });
     await page.waitForFunction(() => document.querySelector('[data-item-id="reply"]').innerText.includes("The next output line."));
     const long = await measure();
+    assert(Math.abs(long.top - short.top) <= 1 && long.gap > 1,
+      "overflowing the space after an automatic fold must keep the viewport still");
+    assert(await page.locator("#jump").isVisible());
     if (mode === "older") {
       assert(Math.abs(before.previous - long.previous) <= 1);
-      assert(await page.locator("#jump").isVisible());
-    } else {
-      assert(long.top > short.top && long.gap <= 1, "overflowing the saved space resumes following the tail");
+    } else if (mode === "following" || shortHistory) {
+      if (shortHistory) await page.locator("#jump").click();
+      else {
+        send("item/completed", { item: { id: "reply", type: "agentMessage", text: "Short final line." } });
+        await page.getByText("Short final line.", { exact: true }).waitFor();
+        const clamped = await measure();
+        assert(clamped.gap <= 1 && clamped.top < long.top,
+          "a shorter final snapshot must clamp the scroll position to the bottom");
+        send("item/agentMessage/delta", { itemId: "next-reply", delta: "New output.\n\n".repeat(64) });
+        await page.waitForFunction(() => document.querySelector('[data-item-id="next-reply"]'));
+        const regrown = await measure();
+        assert(Math.abs(clamped.top - regrown.top) <= 1 && regrown.gap > 1,
+          "a browser clamp must not resume following");
+        await page.locator("#history").press("End");
+      }
+      await page.waitForFunction(() => document.getElementById("jump").hidden);
+      send("item/agentMessage/delta", { itemId: "resumed", delta: "More output.\n\n".repeat(16) });
+      await page.waitForFunction(() => document.querySelector('[data-item-id="resumed"]'));
+      const resumed = await measure();
+      assert(resumed.top > long.top && resumed.gap <= 1, "scrolling to the end or choosing Latest must resume following");
     }
   } finally {
     await page.close();
@@ -320,7 +358,7 @@ if (require.main === module)
     try {
       await run(b);
       for (const width of [1200, 390])
-        for (const mode of ["following", "oversized", "formatted", "scrollable-code", "recap", "resize", "older", "manual"])
+        for (const mode of ["following", "short-history", "oversized", "formatted", "scrollable-code", "recap", "resize", "older", "manual"])
           await checkCollapse(b, width, mode);
     } finally {
       await b.close();
