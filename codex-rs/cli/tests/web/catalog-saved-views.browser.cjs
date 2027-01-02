@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit, expect } = require("playwright/test");
 const { fixture, origin } = require("./row-actions.browser.cjs");
 
 const blue = {
@@ -992,11 +992,57 @@ async function keyboardNavigation(browser, width) {
   }
 }
 
+async function loadEditor(browser, action) {
+  const page = await browser.newPage();
+  const service = host();
+  const release = Promise.withResolvers();
+  const requests = [];
+  try {
+    await service.setup(page);
+    await page.route("**/saved-views.js*", async route => {
+      requests.push(new URL(route.request().url()).search);
+      if (requests.length === 1) {
+        await release.promise;
+        if (action === "retry") return route.abort();
+      }
+      return route.fallback();
+    });
+    await page.goto(origin + "/#token=test");
+    await page.locator("#session-list .session-row").first().waitFor();
+    assert.deepEqual(requests, []);
+    await savedButton(page).click();
+    await picker(page).getByText("Loading controls…").waitFor();
+    await Promise.all([
+      expect.poll(() => requests.length).toBe(1),
+      expect.poll(() => service.reads()).toBe(1),
+    ]);
+    if (action === "retry") {
+      release.resolve();
+      await picker(page).getByRole("button", { name: "Retry", exact: true }).click();
+      await picker(page).getByText("No saved views yet.").waitFor();
+      assert.deepEqual(requests, ["", "?retry=1"]);
+      assert.equal(service.reads(), 2);
+    } else {
+      service.switchOwner(owners[1]);
+      await picker(page).waitFor({ state: "hidden" });
+      release.resolve();
+      await savedButton(page).click();
+      await choice(page, secondWorkspace).waitFor();
+      assert.deepEqual(requests, [""]);
+      assert.equal(service.reads(), 2);
+    }
+  } finally {
+    release.resolve();
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await (
     process.argv.includes("--webkit") ? webkit : chromium
   ).launch();
   try {
+    for (const action of ["retry", "switch"]) await loadEditor(browser, action);
     for (const width of [1360, 320]) {
       await keyboardNavigation(browser, width);
       await renameView(browser, width === 320);

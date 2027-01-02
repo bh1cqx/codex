@@ -124,6 +124,7 @@ fn write_pages(out: &Path, assets: &Path, urls: &BTreeMap<String, String>) -> io
                     | "/diff-panel.js"
                     | "/diff-patch.js"
                     | "/preferences.js"
+                    | "/saved-views.js"
                     | "/session-tools.js"
             )
         {
