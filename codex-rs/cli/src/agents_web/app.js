@@ -19003,20 +19003,23 @@ async function waitForImageRoom(threadId, entry, bytes) {
     await new Promise(resolve => attachmentReadChanges.addEventListener(threadId, resolve, { once: true }));
   }
 }
+function promptFilePart(file) {
+  return { type: "file", name: file.name, blob: file.slice(0, file.size, "application/octet-stream") };
+}
 async function readAttachment(file, replacement, threadId, entry, checkRoom) {
   const header = new Uint8Array(await readFilePart(() => file.slice(0, 12).arrayBuffer()));
   const mime = rasterMime(String.fromCharCode(...header));
-  if (!mime) {
+  if (!mime || (checkRoom && !await waitForImageRoom(threadId, entry, encodedImageSize(file, mime)))) {
     const binary = client.binaryPromptFiles;
     if (!promptUploadFits(threadId, file, binary))
       throw new Error(`Skipped “${file.name}”. Each file must fit in a 16 MiB upload message.`);
-    const blob = file.slice(0, file.size, "application/octet-stream");
-    const body = !binary && file.size <= SMALL_DRAFT_FILE_BYTES
-      ? { url: await fileDataUrl(blob) } : { blob };
-    return { part: { type: "file", name: file.name, ...body }, size: 0 };
+    const part = promptFilePart(file);
+    if (!binary && file.size <= SMALL_DRAFT_FILE_BYTES) {
+      const { blob, ...metadata } = part;
+      return { part: { ...metadata, url: await fileDataUrl(blob) }, size: 0 };
+    }
+    return { part, size: 0 };
   }
-  if (checkRoom && !await waitForImageRoom(threadId, entry, encodedImageSize(file, mime)))
-    throw new Error(`Skipped “${file.name}”. The selected images exceed the 16 MiB encoded message limit.`);
   const url = await fileDataUrl(file.slice(0, file.size, mime));
   const part = replacement?.missingInput?.type === "image" ? { ...replacement.missingInput, url } : undefined;
   return { part, url, size: url.length };
@@ -19067,6 +19070,10 @@ function addFiles(files, replacementId) {
         if (attached) size += file.size;
         return file;
       }
+      // Undo can restore another image while this one is being read.
+      const original = file && pendingAttachmentFiles.get(entry);
+      if (original && promptUploadFits(id, original, client.binaryPromptFiles))
+        return { ...entry, part: promptFilePart(original), size: 0 };
       if (attached && selected === id)
         showError(error ?? "These images exceed the 16 MiB encoded message limit. Remove an image or choose a smaller file.");
       return replacement;

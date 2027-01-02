@@ -39,14 +39,22 @@ function binaryFileHeader(id, threadId, name) {
   return JSON.stringify({ id, threadId, name }) + "\n";
 }
 
-export function promptUploadFits(threadId, file, binary = false) {
-  if (binary) return fitsWebFrame(binaryFileHeader(longestWebRequestId, threadId, file.name), file.size);
-  const dataBytes = 4 * Math.ceil(file.size / 3);
+function promptFrameFits(id, threadId, name, dataBytes, binary) {
   if (dataBytes >= MAX_WEB_FRAME_BYTES) return false;
-  // The request ID can grow between selection and Send.
-  const params = { threadId, name: file.name, dataBase64: "" };
-  const envelope = JSON.stringify({ id: longestWebRequestId, method: promptUploadMethod, params });
+  if (binary) return fitsWebFrame(binaryFileHeader(id, threadId, name), dataBytes);
+  const params = { threadId, name, dataBase64: "" };
+  const envelope = JSON.stringify({ id, method: promptUploadMethod, params });
   return fitsWebFrame(envelope, dataBytes);
+}
+
+export function promptUploadFits(threadId, file, binary = false) {
+  // The request ID can grow between selection and Send.
+  const bytes = binary ? file.size : 4 * Math.ceil(file.size / 3);
+  return promptFrameFits(longestWebRequestId, threadId, file.name, bytes, binary);
+}
+
+function uploadLimit(name, binary) {
+  return `“${name}” exceeds the 16 MiB ${binary ? "" : "encoded "}upload limit. Choose a smaller file.`;
 }
 
 // Browser-only ordering stays out of tool payloads displayed as JSON.
@@ -3294,7 +3302,7 @@ export function createAgentClient({
           if (header.size > 4096) throw new Error("Choose a filename of up to 255 bytes.");
           const frame = new Blob([header, params.blob]);
           if (frame.size > MAX_WEB_FRAME_BYTES)
-            throw new Error(`“${params.name}” exceeds the 16 MiB upload limit. Choose a smaller file.`);
+            throw new Error(uploadLimit(params.name, true));
           socket.send(frame);
           return;
         }
@@ -3304,7 +3312,7 @@ export function createAgentClient({
           !fitsWebFrame(message)
         ) {
           throw new Error(method === promptUploadMethod
-            ? `“${params.name}” exceeds the 16 MiB encoded upload limit. Choose a smaller file.`
+            ? uploadLimit(params.name, false)
             : "The message exceeds the 16 MiB encoded message limit. Remove an attachment or shorten the text.");
         }
         socket.send(message);
@@ -14099,6 +14107,19 @@ export function createAgentClient({
     }
     checkDelivery();
     if (parts.some(part => part?.type === "file")) {
+      const nextId = `web-${serial + 1}`;
+      for (const part of parts) {
+        if (part?.type !== "file") continue;
+        const blob = part.blob instanceof Blob;
+        const binary = binaryPromptFiles && blob;
+        if (!blob && (typeof part.url !== "string" || !part.url.startsWith(PROMPT_FILE_URL)))
+          throw new Error(`Reattach “${part.name}” before sending.`);
+        const bytes = blob
+          ? (binary ? part.blob.size : 4 * Math.ceil(part.blob.size / 3))
+          : part.url.length - PROMPT_FILE_URL.length;
+        if (!promptFrameFits(nextId, threadId, part.name, bytes, binary))
+          throw new Error(uploadLimit(part.name, binary));
+      }
       const entries = parts.entries();
       let uploadError;
       async function uploadNext() {
